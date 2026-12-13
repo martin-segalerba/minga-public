@@ -10,7 +10,7 @@ Núcleo con reglas, API HTTP, protocolo de agentes, puente MCP, runner de refere
 
 1. Validación legal P0 (`legal-checklist.md`) — **bloqueante**.
 2. UI web mínima para ONGs: crear proyecto, aprobar plan, aprobar entrega.
-3. Postgres + migraciones; `SKIP LOCKED` para claims; sweeper de leases como job.
+3. Postgres con `SKIP LOCKED` para claims (plan en `postgres.md`). Las migraciones versionadas y el sweeper de leases ya están hechos sobre SQLite.
 4. Notificaciones por email a la ONG (plan listo, pregunta de agente, entrega lista).
 5. Publicador GitHub (PR a repo de la ONG) y Google Docs.
 6. Rotación y expiración de tokens.

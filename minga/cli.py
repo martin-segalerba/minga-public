@@ -240,6 +240,11 @@ def main(argv=None):
     vl = vs.add_parser("release")
     vl.add_argument("task_id")
     vl.add_argument("--note", default="")
+    db = sub.add_parser("db", help="schema version and migrations of the database in MINGA_DB")
+    dbs = db.add_subparsers(dest="action", required=True)
+    dbs.add_parser("status")
+    dbs.add_parser("migrate")
+    sub.add_parser("sweep", help="release expired leases and delete expired web sessions once")
     args = ap.parse_args(argv)
 
     if args.cmd == "serve":
@@ -267,7 +272,24 @@ def main(argv=None):
         serve_stdio()
     elif args.cmd == "volunteer":
         return _volunteer(args)
+    elif args.cmd == "db":
+        return _db(args)
+    elif args.cmd == "sweep":
+        from .api import platform_from_env
+        print(json.dumps(platform_from_env().sweep()))
     return 0
+
+
+def _db(args) -> int:
+    from .db import LATEST_VERSION, Database
+    database = Database(os.environ.get("MINGA_DB", "minga.db"), migrate=False)
+    if args.action == "migrate":
+        applied = database.migrate()
+        print(f"applied: {applied or 'nothing'}")
+    pending = database.pending_migrations()
+    print(f"schema version {database.schema_version()} of {LATEST_VERSION}; "
+          f"pending: {[v for v, _ in pending] or 'none'}")
+    return 1 if pending else 0
 
 
 if __name__ == "__main__":

@@ -1,13 +1,19 @@
-"""SQLite storage. Single file, WAL mode, schema created on connect.
+"""SQLite storage. Single file, WAL mode, versioned migrations.
 
 The MVP uses SQLite on purpose: zero setup, runnable locally, and the access
-pattern (one writer, short transactions) fits. Postgres is tracked as a
-roadmap item (see docs/roadmap.md).
+pattern (one writer, short transactions) fits. Postgres is tracked in issue #4
+(see docs/postgres.md for the plan).
+
+Schema changes go through MIGRATIONS: an ordered list of numbered steps. Each
+step runs once, in its own transaction, and is recorded in schema_migrations.
+Never edit a step that has shipped; add a new one.
 """
 from __future__ import annotations
 
 import sqlite3
 import threading
+from datetime import datetime, timezone
+from typing import Callable
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS principals (
@@ -215,30 +221,84 @@ CREATE TABLE IF NOT EXISTS approval_requests (
 CREATE INDEX IF NOT EXISTS idx_approval_task ON approval_requests(task_id);
 """
 
-# Columns added after a table first shipped. CREATE TABLE IF NOT EXISTS does
-# not touch an existing table, so add them to older database files here.
-LATE_COLUMNS = [
-    ("submissions", "approval_channel", "TEXT"),
+
+def _add_column(table: str, column: str, decl: str) -> Callable[[sqlite3.Connection], None]:
+    def step(conn: sqlite3.Connection) -> None:
+        cols = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}
+        if column not in cols:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
+    return step
+
+
+def _baseline(conn: sqlite3.Connection) -> None:
+    # executescript() would COMMIT the open migration transaction, so run the
+    # statements one by one. Every statement is IF NOT EXISTS: this also
+    # adopts databases created before migrations existed.
+    for stmt in SCHEMA.split(";"):
+        if stmt.strip():
+            conn.execute(stmt)
+
+
+# (version, name, step). Append only. Every step must be safe on a database
+# created before schema_migrations existed (the baseline is idempotent).
+MIGRATIONS: list[tuple[int, str, Callable[[sqlite3.Connection], None]]] = [
+    (1, "baseline schema", _baseline),
+    (2, "submissions.approval_channel (web approval, #25)",
+     _add_column("submissions", "approval_channel", "TEXT")),
 ]
+
+LATEST_VERSION = MIGRATIONS[-1][0]
+
+
+class SchemaTooNew(RuntimeError):
+    """The database was migrated by a newer Minga than this one."""
 
 
 class Database:
     """Thin wrapper: one connection guarded by a lock (FastAPI runs sync
     endpoints in a threadpool)."""
 
-    def __init__(self, path: str = ":memory:"):
+    def __init__(self, path: str = ":memory:", migrate: bool = True):
         self.path = path
         self.conn = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
         self.conn.row_factory = sqlite3.Row
         self.conn.execute("PRAGMA foreign_keys=ON")
         if path != ":memory:":
             self.conn.execute("PRAGMA journal_mode=WAL")
-        self.conn.executescript(SCHEMA)
-        for table, column, decl in LATE_COLUMNS:
-            cols = {r["name"] for r in self.conn.execute(f"PRAGMA table_info({table})")}
-            if column not in cols:
-                self.conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
+            self.conn.execute("PRAGMA busy_timeout=5000")
         self.lock = threading.RLock()
+        self.conn.execute(
+            "CREATE TABLE IF NOT EXISTS schema_migrations ("
+            "version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL)")
+        current = self.schema_version()
+        if current > LATEST_VERSION:
+            raise SchemaTooNew(
+                f"database is at schema version {current}, this Minga knows up to {LATEST_VERSION}; upgrade Minga")
+        if migrate:
+            self.migrate()
+
+    def schema_version(self) -> int:
+        row = self.conn.execute("SELECT MAX(version) AS v FROM schema_migrations").fetchone()
+        return row["v"] or 0
+
+    def pending_migrations(self) -> list[tuple[int, str]]:
+        done = {r["version"] for r in self.conn.execute("SELECT version FROM schema_migrations")}
+        return [(v, name) for v, name, _ in MIGRATIONS if v not in done]
+
+    def migrate(self) -> list[int]:
+        """Apply pending migrations in order, each in its own transaction.
+        Safe to call from several processes: BEGIN IMMEDIATE serialises them
+        and the version is re-checked inside the transaction."""
+        applied = []
+        for version, name, step in MIGRATIONS:
+            with self.tx() as c:
+                if c.execute("SELECT 1 FROM schema_migrations WHERE version=?", (version,)).fetchone():
+                    continue
+                step(c)
+                c.execute("INSERT INTO schema_migrations(version,name,applied_at) VALUES (?,?,?)",
+                          (version, name, datetime.now(timezone.utc).isoformat(timespec="seconds")))
+            applied.append(version)
+        return applied
 
     def tx(self):
         return _Tx(self)

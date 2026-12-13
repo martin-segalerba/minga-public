@@ -4,7 +4,9 @@ Platform. OpenAPI docs at /docs when running.
 from __future__ import annotations
 
 import os
+import threading
 import time
+from contextlib import asynccontextmanager
 from collections import defaultdict, deque
 from typing import Any, Literal
 
@@ -162,8 +164,36 @@ class RateLimiter:
         q.append(now)
 
 
-def create_app(platform: Platform, rate_per_minute: int = 240, cookie_secure: bool = True) -> FastAPI:
-    app = FastAPI(title="Minga — agentic volunteering for NGOs", version="0.1.0")
+def _sweeper(platform: Platform, every_seconds: float, stop: threading.Event) -> None:
+    while not stop.wait(every_seconds):
+        try:
+            platform.sweep()
+        except Exception:  # never let housekeeping kill the server
+            import logging
+            logging.getLogger("minga").exception("sweep failed")
+
+
+def create_app(platform: Platform, rate_per_minute: int = 240, cookie_secure: bool = True,
+               sweep_seconds: float = 0) -> FastAPI:
+    """sweep_seconds > 0 runs Platform.sweep() in a background thread while
+    the app is up (lease expiry, stale web sessions)."""
+
+    @asynccontextmanager
+    async def lifespan(_app):
+        stop = threading.Event()
+        worker = None
+        if sweep_seconds > 0:
+            worker = threading.Thread(target=_sweeper, args=(platform, sweep_seconds, stop),
+                                      name="minga-sweeper", daemon=True)
+            worker.start()
+        try:
+            yield
+        finally:
+            stop.set()
+            if worker:
+                worker.join(timeout=5)
+
+    app = FastAPI(title="Minga — agentic volunteering for NGOs", version="0.1.0", lifespan=lifespan)
     limiter = RateLimiter(rate_per_minute)
 
     @app.middleware("http")
@@ -400,4 +430,7 @@ def platform_from_env() -> Platform:
 def app_from_env() -> FastAPI:
     # Session cookies are Secure by default (HTTPS). MINGA_INSECURE_COOKIES=1
     # only for local testing over plain http on a LAN (e.g. from your phone).
-    return create_app(platform_from_env(), cookie_secure=os.environ.get("MINGA_INSECURE_COOKIES") != "1")
+    # MINGA_SWEEP_SECONDS=0 turns the background sweeper off (e.g. when a
+    # cron job runs `minga sweep` instead).
+    return create_app(platform_from_env(), cookie_secure=os.environ.get("MINGA_INSECURE_COOKIES") != "1",
+                      sweep_seconds=float(os.environ.get("MINGA_SWEEP_SECONDS", "60")))

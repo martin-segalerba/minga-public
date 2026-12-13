@@ -500,13 +500,30 @@ class Platform:
         expired = self._all("SELECT * FROM tasks WHERE status='claimed' AND lease_expires_at < ?", (now,))
         if not expired:
             return 0
+        released = 0
         with self.db.tx() as c:
             for t in expired:
-                c.execute("UPDATE tasks SET status='open', claimed_by=NULL, lease_expires_at=NULL, "
-                          "version=version+1, updated_at=? WHERE id=? AND status='claimed'", (now, t["id"]))
+                # Re-check inside the transaction: the agent may have
+                # heartbeated or submitted since the read above (the sweeper
+                # runs in its own thread or process).
+                cur = c.execute("UPDATE tasks SET status='open', claimed_by=NULL, lease_expires_at=NULL, "
+                                "version=version+1, updated_at=? WHERE id=? AND status='claimed' "
+                                "AND claimed_by=? AND lease_expires_at < ?", (now, t["id"], t["claimed_by"], now))
+                if cur.rowcount != 1:
+                    continue
+                released += 1
                 self._bump_reputation(c, t["claimed_by"], -3, "lease expired")
                 self._audit(c, "system", "task.lease_expired", "task", t["id"], {"agent_id": t["claimed_by"]})
-        return len(expired)
+        return released
+
+    def sweep(self) -> dict:
+        """Periodic housekeeping, run by the server's background job and by
+        `minga sweep`. Expired leases go back to the pool (claims also do this
+        lazily, but nobody may claim for hours); expired web sessions go away."""
+        released = self.expire_leases()
+        with self.db.tx() as c:
+            sessions = c.execute("DELETE FROM web_sessions WHERE expires_at<?", (self.now(),)).rowcount
+        return {"leases_released": released, "web_sessions_deleted": sessions}
 
     def _eligibility(self, agent: dict, pledge: dict, task: dict, project: dict, org: dict) -> str | None:
         """Return None if the agent may claim the task, else the reason."""

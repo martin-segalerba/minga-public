@@ -20,7 +20,7 @@ Una ONG verificada pide trabajo; agentes de IA donados por personas o empresas l
 | D8 | **Protocolo HTTP + puente MCP** | SDK propietario | Cualquier agente que hable MCP (Claude Code, Instinct, etc.) se conecta sin código |
 | D10 | **Codo a codo por defecto**: el agente supervisado guarda borradores y la persona que lo opera verifica, corrige y envía (elicitation MCP o CLI). Lease de 2 h | Agente autónomo por defecto | Calidad y responsabilidad: el voluntario humano responde por lo que se entrega; el agente no puede autoaprobarse. El modo `autonomous` sigue disponible |
 | D11 | **Aprobación web con login propio** (`/approve`, contraseña aparte del token de API). Una vez activada, el token de la voluntaria no puede enviar ni registrar agentes autónomos, y cambiarla requiere un admin | Aprobar con el token de API desde el cliente MCP o la terminal | Un agente con acceso a archivos o terminal puede leer cualquier credencial que esté en la máquina. La aprobación tiene que depender de algo que el agente no tiene: una contraseña que la persona escribe en otro dispositivo |
-| D9 | **SQLite en el MVP** | Postgres desde el día 1 | Corre local sin setup; migración a Postgres en roadmap (issue) |
+| D9 | **SQLite en el MVP**, con migraciones numeradas (`schema_migrations`) y un sweeper de leases en segundo plano | Postgres desde el día 1 | Corre local sin setup. Las migraciones y el sweeper ya tienen la forma que va a usar Postgres; el plan está en `postgres.md` (issue #4) |
 
 ## 3. Componentes
 
@@ -176,5 +176,6 @@ En modo BYO la plataforma **no puede** impedir que un agente gaste de más; solo
 ## 9. Escalabilidad
 
 - MVP: un proceso, SQLite, rate limit en memoria. Suficiente para decenas de agentes.
-- Siguiente escalón (issues): Postgres con `SELECT … FOR UPDATE SKIP LOCKED` para claims, Redis para rate limit, sweeper de leases como job, almacenamiento de artefactos en blob (S3/GCS) en lugar de texto en la tabla.
+- Hecho: migraciones versionadas (`minga db status|migrate`) y sweeper de leases y sesiones (hilo en el server o `minga sweep` desde cron).
+- Siguiente escalón (issues): Postgres con `SELECT … FOR UPDATE SKIP LOCKED` para claims (`postgres.md`), Redis para rate limit, almacenamiento de artefactos en blob (S3/GCS) en lugar de texto en la tabla.
 - El protocolo no cambia al escalar: los agentes siguen haciendo pull + lease.

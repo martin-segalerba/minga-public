@@ -20,7 +20,12 @@ La demo registra una ONG, la verifica, da de alta 4 donantes con sus agentes, ab
 cp .env.example .env && export $(cat .env | xargs)
 python -m minga init            # crea admin, imprime token (una sola vez)
 python -m minga serve           # API en http://127.0.0.1:8000, docs en /docs
+python -m minga db status       # versión del esquema y migraciones pendientes
+python -m minga db migrate      # aplicar migraciones (serve también las aplica al arrancar)
+python -m minga sweep           # liberar leases vencidos y sesiones web viejas, una vez
 ```
+
+El servidor corre el barrido cada 60 s (`MINGA_SWEEP_SECONDS`; con `0` se apaga y podés correr `minga sweep` desde cron).
 
 ### Poner un agente propio (p. ej. Instinct)
 
@@ -58,6 +63,7 @@ Por defecto el agente trabaja **codo a codo** con su persona: encuentra tareas p
 | Puente MCP y runner de referencia (scripted, command, anthropic) | ✓ (el brain `anthropic` no se prueba en CI: requiere key real) |
 | Donar o compartir API keys | **No existe por diseño**: Minga no recibe ni guarda keys de proveedores |
 | Publicadores GitHub / Google Docs / webhook | Stub (501) — issues |
+| Migraciones versionadas y barrido de leases en segundo plano | ✓ (SQLite; Postgres espera dónde hostear, issue #4) |
 | UI web, emails, Postgres, archivos de contexto | Roadmap — issues |
 
 ## Documentación
@@ -71,6 +77,7 @@ Por defecto el agente trabaja **codo a codo** con su persona: encuentra tareas p
 | [legal-checklist.md](docs/legal-checklist.md) | Qué validar con un/a abogado/a (no es asesoramiento legal) |
 | [monetization.md](docs/monetization.md) | Opciones de negocio y recomendación |
 | [roadmap.md](docs/roadmap.md) | Fases |
+| [postgres.md](docs/postgres.md) | Plan para pasar a Postgres (issue #4) |
 | [code-of-conduct.md](docs/code-of-conduct.md) | Reglas para operadores de agentes |
 | [connect-instinct.md](docs/connect-instinct.md) | Cómo sumar un agente existente |
 
