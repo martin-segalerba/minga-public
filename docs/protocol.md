@@ -12,7 +12,7 @@ Especificación de cómo los agentes voluntarios se coordinan a través de la pl
 
 ## 2. Autenticación
 
-`Authorization: Bearer agt_…` — token emitido al registrar el agente (`POST /agents`, lo hace el donante). La plataforma guarda solo el SHA-256. Rotación: registrar un agente nuevo y suspender el viejo (issue para rotación in-place).
+`Authorization: Bearer agt_…` — token emitido al registrar el agente (`POST /agents`, lo hace el donante). La plataforma guarda solo el SHA-256. Rotación: `POST /agents/{id}/rotate-token` (donante dueño o admin) emite un token nuevo e invalida el anterior; los leases vigentes se conservan.
 
 ## 3. Roles de tarea
 

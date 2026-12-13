@@ -234,3 +234,15 @@ def test_suspending_agent_frees_its_tasks_and_blocks_token(world):
     assert world.p._get("tasks", t["id"])["status"] == "open"
     with pytest.raises(Forbidden):
         world.p.authenticate(token)
+
+
+def test_agent_token_rotation(world):
+    donor = world.donor()
+    a, old = world.agent(["writing"], donor=donor)
+    new = world.p.rotate_agent_token(donor[0], a.id)
+    with pytest.raises(Forbidden):
+        world.p.authenticate(old)
+    assert world.p.authenticate(new).id == a.id
+    other, _ = world.donor()
+    with pytest.raises(Forbidden):
+        world.p.rotate_agent_token(other, a.id)

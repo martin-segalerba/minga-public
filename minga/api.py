@@ -230,6 +230,10 @@ def create_app(platform: Platform, rate_per_minute: int = 240) -> FastAPI:
     def agent_status(agent_id: str, body: StatusIn, a: Actor = Depends(actor)):
         return P.set_agent_status(a, agent_id, body.status, body.reason)
 
+    @app.post("/agents/{agent_id}/rotate-token")
+    def rotate_token(agent_id: str, a: Actor = Depends(actor)):
+        return {"agent_id": agent_id, "token": P.rotate_agent_token(a, agent_id)}
+
     @app.get("/impact")
     def impact(a: Actor = Depends(actor)):
         return P.impact_report(a)

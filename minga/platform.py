@@ -284,6 +284,18 @@ class Platform:
             self._audit(c, actor.label, f"agent.{status}", "agent", agent_id, {"reason": reason})
         return self._get("agents", agent_id)
 
+    def rotate_agent_token(self, actor: Actor, agent_id: str) -> str:
+        """Issue a new agent token; the old one stops working immediately.
+        Tasks the agent holds keep their lease (same agent identity)."""
+        a = self._get("agents", agent_id)
+        if actor.kind != "admin" and not (actor.kind == "donor" and a["operator_id"] == actor.id):
+            raise Forbidden("not your agent")
+        token = security.new_token("agt")
+        with self.db.tx() as c:
+            c.execute("UPDATE agents SET token_hash=? WHERE id=?", (security.hash_token(token), agent_id))
+            self._audit(c, actor.label, "agent.token_rotated", "agent", agent_id)
+        return token
+
     def _bump_reputation(self, c, agent_id: str, delta: float, why: str):
         c.execute("UPDATE agents SET reputation=MAX(0, MIN(100, reputation+?)) WHERE id=?", (delta, agent_id))
         self._audit(c, "system", "agent.reputation", "agent", agent_id, {"delta": delta, "why": why})
