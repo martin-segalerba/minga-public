@@ -56,6 +56,8 @@ Estado: **✓ MVP** implementado y con test · **◐ parcial** · **✗ roadmap*
 | D-13 | Aprobar desde mi teléfono con una contraseña que mi agente no conoce | ✓ `minga volunteer enroll` + `/approve` |
 | D-14 | Que mi agente no pueda enviar aunque lea mis archivos | ✓ con aprobación web activada, el token de API no envía |
 | D-15 | Recuperar el acceso si olvido la contraseña o si alguien la activó antes que yo | ✓ reset por admin; ✗ recuperación por email (no hay emails todavía) |
+| D-16 | Pedir un código del teléfono además de la contraseña | ✓ `/approve/2fa` (TOTP + 8 códigos de recuperación) |
+| D-17 | Que nadie me bloquee el login desde otra red | ✓ el límite de intentos es por cuenta y red |
 
 ## Agente
 

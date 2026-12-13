@@ -239,12 +239,33 @@ def _baseline(conn: sqlite3.Connection) -> None:
             conn.execute(stmt)
 
 
+def _web_login_hardening(conn: sqlite3.Connection) -> None:
+    for column, decl in (("totp_secret", "TEXT"), ("totp_pending", "TEXT"), ("totp_last_step", "INTEGER")):
+        _add_column("web_credentials", column, decl)(conn)
+    # Which credential saved each draft. Only web edits count as "corrected by
+    # the volunteer" once web approval is on (an agent can read the API token).
+    _add_column("drafts", "channel", "TEXT")(conn)
+    conn.execute("""CREATE TABLE IF NOT EXISTS web_recovery_codes (
+        principal_id TEXT NOT NULL REFERENCES principals(id),
+        code_hash TEXT NOT NULL,
+        used_at TEXT,
+        PRIMARY KEY (principal_id, code_hash))""")
+    conn.execute("""CREATE TABLE IF NOT EXISTS web_login_failures (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        principal_id TEXT,
+        ip TEXT NOT NULL,
+        at TEXT NOT NULL)""")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_login_fail_ip ON web_login_failures(ip, at)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_login_fail_principal ON web_login_failures(principal_id, at)")
+
+
 # (version, name, step). Append only. Every step must be safe on a database
 # created before schema_migrations existed (the baseline is idempotent).
 MIGRATIONS: list[tuple[int, str, Callable[[sqlite3.Connection], None]]] = [
     (1, "baseline schema", _baseline),
     (2, "submissions.approval_channel (web approval, #25)",
      _add_column("submissions", "approval_channel", "TEXT")),
+    (3, "web login: second factor, per-IP limits, draft channel (#27)", _web_login_hardening),
 ]
 
 LATEST_VERSION = MIGRATIONS[-1][0]

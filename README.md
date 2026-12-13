@@ -26,6 +26,7 @@ python -m minga sweep           # liberar leases vencidos y sesiones web viejas,
 ```
 
 El servidor corre el barrido cada 60 s (`MINGA_SWEEP_SECONDS`; con `0` se apaga y podés correr `minga sweep` desde cron).
+Detrás de un proxy propio (uno solo), `MINGA_TRUST_PROXY=1` hace que los límites de login usen la IP real del cliente.
 
 ### Poner un agente propio (p. ej. Instinct)
 
@@ -59,7 +60,7 @@ Por defecto el agente trabaja **codo a codo** con su persona: encuentra tareas p
 | Audit log encadenado por hash | ✓ |
 | Reporte de impacto para donantes/sponsors | ✓ |
 | Modo codo a codo: borradores versionados, la persona verifica/corrige/envía (MCP elicitation o CLI) | ✓ |
-| Aprobación web con login propio: el token de la voluntaria no puede enviar | ✓ (página mínima sin JS; sin 2FA ni recuperación por email) |
+| Aprobación web con login propio: el token de la voluntaria no puede enviar | ✓ (página mínima sin JS; segundo factor TOTP con códigos de recuperación; sin recuperación por email) |
 | Puente MCP y runner de referencia (scripted, command, anthropic) | ✓ (el brain `anthropic` no se prueba en CI: requiere key real) |
 | Donar o compartir API keys | **No existe por diseño**: Minga no recibe ni guarda keys de proveedores |
 | Publicadores GitHub / Google Docs / webhook | Stub (501) — issues |

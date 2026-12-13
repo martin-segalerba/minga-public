@@ -10,8 +10,10 @@ Design rules (see docs/security.md):
 """
 from __future__ import annotations
 
+import base64
 import hashlib
 import hmac
+import struct
 import re
 import secrets
 
@@ -56,6 +58,53 @@ def verify_password(password: str, stored: str) -> bool:
 
 # Patterns for credentials that must never be published. Conservative on
 # purpose: a false positive blocks a submission and the agent retries.
+# ---------------------------------------------------------------- TOTP (RFC 6238)
+TOTP_STEP_SECONDS = 30
+TOTP_DIGITS = 6
+
+
+def new_totp_secret() -> str:
+    """160-bit secret, base32 without padding (what authenticator apps expect)."""
+    return base64.b32encode(secrets.token_bytes(20)).decode().rstrip("=")
+
+
+def totp_code(secret: str, step: int) -> str:
+    key = base64.b32decode(secret + "=" * (-len(secret) % 8))
+    digest = hmac.new(key, struct.pack(">Q", step), hashlib.sha1).digest()
+    offset = digest[-1] & 0x0F
+    value = struct.unpack(">I", digest[offset:offset + 4])[0] & 0x7FFFFFFF
+    return str(value % 10 ** TOTP_DIGITS).zfill(TOTP_DIGITS)
+
+
+def totp_match(secret: str, code: str, unix_time: float, window: int = 1) -> int | None:
+    """Return the matching time step (to block reuse) or None. Accepts one
+    step of clock drift each way."""
+    code = re.sub(r"\s", "", code or "")
+    if not re.fullmatch(r"\d{%d}" % TOTP_DIGITS, code):
+        return None
+    now_step = int(unix_time // TOTP_STEP_SECONDS)
+    for step in range(now_step - window, now_step + window + 1):
+        if hmac.compare_digest(totp_code(secret, step), code):
+            return step
+    return None
+
+
+def totp_uri(secret: str, account: str, issuer: str = "Minga") -> str:
+    from urllib.parse import quote
+    return (f"otpauth://totp/{quote(issuer)}:{quote(account)}?secret={secret}&issuer={quote(issuer)}"
+            f"&algorithm=SHA1&digits={TOTP_DIGITS}&period={TOTP_STEP_SECONDS}")
+
+
+def new_recovery_codes(n: int = 8) -> list[str]:
+    """One-time codes like 'k7q2-9xfm-3hdp'. Stored hashed."""
+    alphabet = "abcdefghjkmnpqrstuvwxyz23456789"
+    return ["-".join("".join(secrets.choice(alphabet) for _ in range(4)) for _ in range(3)) for _ in range(n)]
+
+
+def normalize_recovery_code(code: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", (code or "").lower())
+
+
 _SECRET_PATTERNS = [
     ("anthropic_key", re.compile(r"sk-ant-[A-Za-z0-9_\-]{20,}")),
     ("openai_key", re.compile(r"\bsk-(?:proj-)?[A-Za-z0-9]{20,}")),

@@ -174,7 +174,7 @@ def _sweeper(platform: Platform, every_seconds: float, stop: threading.Event) ->
 
 
 def create_app(platform: Platform, rate_per_minute: int = 240, cookie_secure: bool = True,
-               sweep_seconds: float = 0) -> FastAPI:
+               sweep_seconds: float = 0, trust_proxy: bool = False) -> FastAPI:
     """sweep_seconds > 0 runs Platform.sweep() in a background thread while
     the app is up (lease expiry, stale web sessions)."""
 
@@ -416,7 +416,7 @@ def create_app(platform: Platform, rate_per_minute: int = 240, cookie_secure: bo
         return P.request_approval(a, task_id)
 
     from .web import register_web
-    register_web(app, P, cookie_secure=cookie_secure)
+    register_web(app, P, cookie_secure=cookie_secure, trust_proxy=trust_proxy)
 
     return app
 
@@ -433,4 +433,6 @@ def app_from_env() -> FastAPI:
     # MINGA_SWEEP_SECONDS=0 turns the background sweeper off (e.g. when a
     # cron job runs `minga sweep` instead).
     return create_app(platform_from_env(), cookie_secure=os.environ.get("MINGA_INSECURE_COOKIES") != "1",
-                      sweep_seconds=float(os.environ.get("MINGA_SWEEP_SECONDS", "60")))
+                      sweep_seconds=float(os.environ.get("MINGA_SWEEP_SECONDS", "60")),
+                      # Set only when exactly one reverse proxy you control sits in front.
+                      trust_proxy=os.environ.get("MINGA_TRUST_PROXY") == "1")

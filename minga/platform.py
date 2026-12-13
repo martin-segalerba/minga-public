@@ -36,8 +36,14 @@ SUPERVISED_WORKFLOW = (
 AUTONOMOUS_WORKFLOW = "Do the work, report usage, then submit."
 # Volunteer web approval (issue #25)
 WEB_SESSION_HOURS = 12
-WEB_MAX_FAILED_LOGINS = 5
-WEB_LOCK_MINUTES = 15
+# Failed web logins inside WEB_FAIL_WINDOW_MINUTES. The per-account limit is
+# counted per (account, IP), so someone who knows a volunteer's login cannot
+# lock them out from their own network; a higher limit across all IPs stops a
+# distributed guess, and a per-IP limit stops one network trying many accounts.
+WEB_FAIL_WINDOW_MINUTES = 15
+WEB_MAX_FAILED_LOGINS = 5          # same account, same IP
+WEB_MAX_FAILS_PER_ACCOUNT = 30     # same account, any IP
+WEB_MAX_FAILS_PER_IP = 20          # any account (known or not), same IP
 MIN_PASSWORD_LEN = 10
 _DUMMY_PASSWORD_HASH = security.hash_password("timing-equaliser-not-a-real-password")
 REVIEW_FORMAT = (
@@ -861,7 +867,8 @@ class Platform:
         return self._one("SELECT * FROM drafts WHERE task_id=? AND agent_id=? ORDER BY version DESC LIMIT 1",
                          (task_id, agent_id))
 
-    def _insert_draft(self, c, t: dict, author_kind: str, author_id: str, content: str, notes: str) -> dict:
+    def _insert_draft(self, c, t: dict, author_kind: str, author_id: str, content: str, notes: str,
+                      channel: str = "token") -> dict:
         if not content or not content.strip():
             raise Invalid("empty draft")
         if len(content) > 200_000:
@@ -874,9 +881,9 @@ class Platform:
                         (t["id"], agent_id)).fetchone()
         version = row["v"] + 1
         did = _id()
-        c.execute("INSERT INTO drafts(id,task_id,agent_id,author_kind,author_id,version,content,notes,created_at) "
-                  "VALUES (?,?,?,?,?,?,?,?,?)", (did, t["id"], agent_id, author_kind, author_id, version, content,
-                                                 notes, self.now()))
+        c.execute("INSERT INTO drafts(id,task_id,agent_id,author_kind,author_id,version,content,notes,created_at,"
+                  "channel) VALUES (?,?,?,?,?,?,?,?,?,?)", (did, t["id"], agent_id, author_kind, author_id, version,
+                                                            content, notes, self.now(), channel))
         c.execute("UPDATE tasks SET lease_expires_at=?, updated_at=? WHERE id=?",
                   (self._lease_for(agent_id), self.now(), t["id"]))
         self._audit(c, f"{author_kind}:{author_id}", "draft.saved", "task", t["id"], {"version": version})
@@ -933,7 +940,7 @@ class Platform:
     def volunteer_edit_draft(self, actor: Actor, task_id: str, content: str, notes: str = "") -> dict:
         t = self._volunteer_task(actor, task_id)
         with self.db.tx() as c:
-            return self._insert_draft(c, t, "volunteer", actor.id, content, notes)
+            return self._insert_draft(c, t, "volunteer", actor.id, content, notes, channel=actor.channel)
 
     def volunteer_submit(self, actor: Actor, task_id: str, draft_version: int) -> dict:
         """The human volunteer verifies a specific draft version and submits it.
@@ -947,8 +954,12 @@ class Platform:
             raise Conflict("no draft to submit")
         if d["version"] != draft_version:
             raise Conflict(f"draft changed: latest is v{d['version']}, you reviewed v{draft_version}")
-        edited = self.db.conn.execute("SELECT 1 FROM drafts WHERE task_id=? AND agent_id=? AND author_kind='volunteer' "
-                                      "LIMIT 1", (t["id"], t["claimed_by"])).fetchone() is not None
+        # With web approval on, an edit made with the API token may have come
+        # from the agent itself (it can read the token), so only web edits
+        # count as corrections by the volunteer.
+        only_web = " AND channel='web'" if actor.channel == "web" else ""
+        edited = self.db.conn.execute("SELECT 1 FROM drafts WHERE task_id=? AND agent_id=? AND author_kind='volunteer'"
+                                      + only_web + " LIMIT 1", (t["id"], t["claimed_by"])).fetchone() is not None
         agent_actor = Actor(kind="agent", id=t["claimed_by"], operator_id=actor.id)
         res = self._submit_core(agent_actor, t, d["content"], d["notes"] or "", verified_by=actor.id,
                                 human_edited=edited, approval_channel=actor.channel)
@@ -976,7 +987,10 @@ class Platform:
     def volunteer_me(self, actor: Actor) -> dict:
         self._require(actor, "donor")
         p = self._get("principals", actor.id)
-        return {"id": p["id"], "name": p["name"], "web_approval": self.web_approval_enabled(actor.id)}
+        cred = self.db.conn.execute("SELECT totp_secret FROM web_credentials WHERE principal_id=?",
+                                    (actor.id,)).fetchone()
+        return {"id": p["id"], "name": p["name"], "web_approval": cred is not None,
+                "second_factor": bool(cred and cred["totp_secret"])}
 
     def enroll_web_approval(self, actor: Actor, password: str) -> dict:
         """Turn on web approval. Can be done once with the API token; changing
@@ -1013,14 +1027,47 @@ class Platform:
         with self.db.tx() as c:
             c.execute("DELETE FROM web_sessions WHERE principal_id=?", (principal_id,))
             c.execute("DELETE FROM web_credentials WHERE principal_id=?", (principal_id,))
+            c.execute("DELETE FROM web_recovery_codes WHERE principal_id=?", (principal_id,))
+            c.execute("DELETE FROM web_login_failures WHERE principal_id=?", (principal_id,))
             c.execute("UPDATE principals SET token_hash=? WHERE id=?", (security.hash_token(token), principal_id))
             self._audit(c, actor.label, "volunteer.web_approval_reset", "principal", principal_id,
                         {"token_replaced": True})
         return {"principal_id": principal_id, "web_approval": False, "new_token": token}
 
-    def web_login(self, login: str, password: str) -> dict:
-        """Returns a session token and CSRF token. Same error for unknown user
-        and wrong password; locks the login after repeated failures."""
+    def _login_failures(self, where: str, args: tuple) -> int:
+        since = _iso(self.clock() - timedelta(minutes=WEB_FAIL_WINDOW_MINUTES))
+        return self.db.conn.execute(f"SELECT COUNT(*) FROM web_login_failures WHERE at>=? AND {where}",
+                                    (since, *args)).fetchone()[0]
+
+    def _record_login_failure(self, principal_id: str | None, ip: str, reason: str) -> None:
+        with self.db.tx() as c:
+            c.execute("INSERT INTO web_login_failures(principal_id, ip, at) VALUES (?,?,?)",
+                      (principal_id, ip, self.now()))
+            c.execute("DELETE FROM web_login_failures WHERE at<?",
+                      (_iso(self.clock() - timedelta(days=1)),))
+            if principal_id and not principal_id.startswith("unknown:"):
+                self._audit(c, "web", "volunteer.web_login_failed", "principal", principal_id,
+                            {"reason": reason, "ip": ip})
+
+    def _check_second_factor(self, cred, code: str) -> tuple[str, int | None] | None:
+        """('totp', step) or ('recovery', None) if the code is valid, else None."""
+        step = security.totp_match(cred["totp_secret"], code, self.clock().timestamp())
+        if step is not None and step > (cred["totp_last_step"] or -1):
+            return "totp", step
+        norm = security.normalize_recovery_code(code)
+        if norm and self.db.conn.execute(
+                "SELECT 1 FROM web_recovery_codes WHERE principal_id=? AND code_hash=? AND used_at IS NULL",
+                (cred["principal_id"], security.sha256(norm))).fetchone():
+            return "recovery", None
+        return None
+
+    def web_login(self, login: str, password: str, code: str = "", ip: str = "unknown") -> dict:
+        """Returns a session token and CSRF token. Same error for unknown user,
+        wrong password and wrong second-factor code. Limits failures per
+        (account, IP), per account and per IP (see WEB_* constants)."""
+        ip = (ip or "unknown")[:64]
+        if self._login_failures("ip=?", (ip,)) >= WEB_MAX_FAILS_PER_IP:
+            raise Forbidden("too many failed attempts from this network; try again later")
         login = (login or "").strip()
         rows = self._all("SELECT p.id FROM principals p JOIN web_credentials w ON w.principal_id=p.id "
                          "WHERE p.kind='donor' AND (p.id=? OR lower(p.email)=lower(?))", (login, login))
@@ -1028,31 +1075,113 @@ class Platform:
         if len(rows) == 1:
             cred = self.db.conn.execute("SELECT * FROM web_credentials WHERE principal_id=?",
                                         (rows[0]["id"],)).fetchone()
+        # Unknown logins are counted under a stand-in key, so the "too many
+        # attempts" answer shows up the same way and does not reveal which
+        # logins exist.
+        key = cred["principal_id"] if cred else "unknown:" + security.sha256(login.lower())
+        if (self._login_failures("principal_id=? AND ip=?", (key, ip)) >= WEB_MAX_FAILED_LOGINS
+                or self._login_failures("principal_id=?", (key,)) >= WEB_MAX_FAILS_PER_ACCOUNT):
+            raise Forbidden("too many failed attempts; try again later")
         if cred is None:
             security.verify_password(password or "", _DUMMY_PASSWORD_HASH)
-            raise Forbidden("invalid login or password")
+            self._record_login_failure(key, ip, "unknown login")
+            raise Forbidden("invalid login, password or code")
         pid = cred["principal_id"]
-        if cred["locked_until"] and cred["locked_until"] > self.now():
-            raise Forbidden("too many failed attempts; try again later")
         if not security.verify_password(password or "", cred["password_hash"]):
-            failed = cred["failed_logins"] + 1
-            locked = None
-            if failed >= WEB_MAX_FAILED_LOGINS:
-                locked, failed = _iso(self.clock() + timedelta(minutes=WEB_LOCK_MINUTES)), 0
-            with self.db.tx() as c:
-                c.execute("UPDATE web_credentials SET failed_logins=?, locked_until=? WHERE principal_id=?",
-                          (failed, locked, pid))
-                self._audit(c, "web", "volunteer.web_login_failed", "principal", pid, {"locked": bool(locked)})
-            raise Forbidden("invalid login or password")
+            self._record_login_failure(pid, ip, "password")
+            raise Forbidden("invalid login, password or code")
+        factor = None
+        if cred["totp_secret"]:
+            factor = self._check_second_factor(cred, code)
+            if factor is None:
+                self._record_login_failure(pid, ip, "second factor")
+                raise Forbidden("invalid login, password or code")
         token, csrf = security.new_token("web"), security.new_token("csrf")
         expires = _iso(self.clock() + timedelta(hours=WEB_SESSION_HOURS))
         with self.db.tx() as c:
-            c.execute("UPDATE web_credentials SET failed_logins=0, locked_until=NULL WHERE principal_id=?", (pid,))
+            if factor and factor[0] == "totp":
+                # Conditional update: a code is good for one login only, even
+                # if two logins race with the same code.
+                cur = c.execute("UPDATE web_credentials SET totp_last_step=? WHERE principal_id=? "
+                                "AND COALESCE(totp_last_step,-1) < ?", (factor[1], pid, factor[1]))
+                if cur.rowcount != 1:
+                    raise Forbidden("invalid login, password or code")
+            elif factor:
+                cur = c.execute("UPDATE web_recovery_codes SET used_at=? WHERE principal_id=? AND code_hash=? "
+                                "AND used_at IS NULL",
+                                (self.now(), pid, security.sha256(security.normalize_recovery_code(code))))
+                if cur.rowcount != 1:
+                    raise Forbidden("invalid login, password or code")
+            c.execute("DELETE FROM web_login_failures WHERE principal_id=? AND ip=?", (pid, ip))
             c.execute("DELETE FROM web_sessions WHERE expires_at<?", (self.now(),))
             c.execute("INSERT INTO web_sessions(token_hash,principal_id,csrf,created_at,expires_at) VALUES (?,?,?,?,?)",
                       (security.hash_token(token), pid, csrf, self.now(), expires))
-            self._audit(c, f"donor:{pid}", "volunteer.web_login", "principal", pid)
+            self._audit(c, f"donor:{pid}", "volunteer.web_login", "principal", pid,
+                        {"second_factor": factor[0] if factor else None})
         return {"token": token, "csrf": csrf, "expires_at": expires}
+
+    # ------------------------------------------------ second factor (TOTP, #27)
+    def web_totp_begin(self, actor: Actor) -> dict:
+        """Start enrolling an authenticator app. Web session only: an agent
+        holding the API token must not be able to add a factor it controls."""
+        self._require_web(actor)
+        cred = self.db.conn.execute("SELECT totp_secret FROM web_credentials WHERE principal_id=?",
+                                    (actor.id,)).fetchone()
+        if cred["totp_secret"]:
+            raise Conflict("second factor already on")
+        secret = security.new_totp_secret()
+        with self.db.tx() as c:
+            c.execute("UPDATE web_credentials SET totp_pending=? WHERE principal_id=?", (secret, actor.id))
+        p = self._get("principals", actor.id)
+        return {"secret": secret, "uri": security.totp_uri(secret, p["email"] or p["id"])}
+
+    def web_totp_confirm(self, actor: Actor, code: str, current_session: str = "") -> dict:
+        """Turn the second factor on once the app shows a valid code. Returns
+        one-time recovery codes, shown once. Ends every other web session:
+        one opened with a stolen password should not outlive the new factor."""
+        self._require_web(actor)
+        cred = self.db.conn.execute("SELECT * FROM web_credentials WHERE principal_id=?", (actor.id,)).fetchone()
+        if cred["totp_secret"]:
+            raise Conflict("second factor already on")
+        if not cred["totp_pending"]:
+            raise Conflict("start the setup first")
+        step = security.totp_match(cred["totp_pending"], code, self.clock().timestamp())
+        if step is None:
+            raise Invalid("that code does not match; check the time on your phone and try again")
+        codes = security.new_recovery_codes()
+        with self.db.tx() as c:
+            cur = c.execute("UPDATE web_credentials SET totp_secret=totp_pending, totp_pending=NULL, "
+                            "totp_last_step=? WHERE principal_id=? AND totp_secret IS NULL AND totp_pending=?",
+                            (step, actor.id, cred["totp_pending"]))
+            if cur.rowcount != 1:
+                raise Conflict("the setup changed; start again")
+            c.execute("DELETE FROM web_sessions WHERE principal_id=? AND token_hash<>?",
+                      (actor.id, security.hash_token(current_session or "")))
+            c.execute("DELETE FROM web_recovery_codes WHERE principal_id=?", (actor.id,))
+            for rc in codes:
+                c.execute("INSERT INTO web_recovery_codes(principal_id, code_hash) VALUES (?,?)",
+                          (actor.id, security.sha256(security.normalize_recovery_code(rc))))
+            self._audit(c, actor.label, "volunteer.second_factor_on", "principal", actor.id)
+        return {"second_factor": True, "recovery_codes": codes}
+
+    def web_totp_disable(self, actor: Actor, code: str) -> dict:
+        self._require_web(actor)
+        cred = self.db.conn.execute("SELECT * FROM web_credentials WHERE principal_id=?", (actor.id,)).fetchone()
+        if not cred["totp_secret"]:
+            raise Conflict("second factor is not on")
+        if self._check_second_factor(cred, code) is None:
+            raise Invalid("that code does not match")
+        with self.db.tx() as c:
+            c.execute("UPDATE web_credentials SET totp_secret=NULL, totp_pending=NULL, totp_last_step=NULL "
+                      "WHERE principal_id=?", (actor.id,))
+            c.execute("DELETE FROM web_recovery_codes WHERE principal_id=?", (actor.id,))
+            self._audit(c, actor.label, "volunteer.second_factor_off", "principal", actor.id)
+        return {"second_factor": False}
+
+    def web_recovery_codes_left(self, actor: Actor) -> int:
+        self._require_web(actor)
+        return self.db.conn.execute("SELECT COUNT(*) FROM web_recovery_codes WHERE principal_id=? "
+                                    "AND used_at IS NULL", (actor.id,)).fetchone()[0]
 
     def web_authenticate(self, token: str) -> tuple[Actor, str]:
         r = self.db.conn.execute(

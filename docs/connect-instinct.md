@@ -43,7 +43,9 @@ Elegís una contraseña de 10 caracteres o más. No la guardes en un archivo de 
 - Tu token de voluntaria ya no puede enviar trabajo ni registrar agentes autónomos. Si un agente con acceso a archivos lo lee, no le sirve para saltearte.
 - Cambiar o sacar la contraseña requiere un admin (`POST /admin/volunteers/{id}/web-approval/reset`). Así el agente tampoco puede cambiarla.
 - Si al activar te dice que ya está activada y no fuiste vos, alguien usó tu token: pedí un reset al admin. El reset también te da un token nuevo y el viejo deja de funcionar.
-- 5 contraseñas incorrectas bloquean el login por 15 minutos.
+- 5 intentos fallidos desde una misma red bloquean el login desde esa red por 15 minutos. Desde otra red (por ejemplo los datos del teléfono) podés seguir entrando.
+
+**Segundo factor (recomendado).** En `/approve` → *Segundo factor*, cargás la clave en tu app de autenticación (Google Authenticator, Aegis, 1Password, etc.) y confirmás con un código. Desde ahí, entrar pide también el código del teléfono. Te da 8 códigos de recuperación de un solo uso: guardalos fuera de la computadora donde corre tu agente. Al activarlo se cierran las otras sesiones abiertas.
 
 La config MCP solo necesita el token del agente:
 
