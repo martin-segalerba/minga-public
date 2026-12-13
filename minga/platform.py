@@ -14,7 +14,7 @@ from typing import Callable
 from . import notify, security
 from .db import Database
 from .errors import Conflict, Forbidden, Invalid, NotFound, RateLimited
-from . import formats
+from . import formats, templates
 from .publishers import AI_DISCLOSURE, Bundle, _slug, check_target, drive_from_env, get_publisher, manifest_hash
 
 MAX_ATTEMPTS = 3
@@ -784,6 +784,29 @@ class Platform:
         view = self.project_view(pid)
         if secret:
             view["webhook_secret"] = secret  # shown once; rotate to get a new one
+        return view
+
+    def list_templates(self) -> list[dict]:
+        return templates.list_templates()
+
+    def create_project_from_template(self, actor: Actor, template_id: str, *, title: str,
+                                     answers: dict | None = None, brief: str | None = None,
+                                     open_now: bool = True, deliverable_format: str | None = None,
+                                     **kwargs) -> dict:
+        """Create a project from a template (#18): the brief comes from the template's questions and,
+        with open_now, the project opens with the template's base plan (no planner task)."""
+        t = templates.get_template(template_id)
+        text = (brief or "").strip() or templates.build_brief(template_id, answers or {})
+        view = self.create_project(actor, title=title, brief=text, deliverable_type=t["deliverable_type"],
+                                   deliverable_format=deliverable_format or t["deliverable_format"], **kwargs)
+        secret = view.get("webhook_secret")
+        with self.db.tx() as c:
+            self._audit(c, actor.label, "project.from_template", "project", view["id"], {"template": template_id})
+        if open_now:
+            view = self.open_project(actor, view["id"], mode="manual", tasks=t["plan"])
+        if secret:
+            view["webhook_secret"] = secret
+        view["template"] = template_id
         return view
 
     def rotate_webhook_secret(self, actor: Actor, project_id: str) -> dict:

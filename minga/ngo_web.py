@@ -19,7 +19,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import RedirectResponse, Response
 from starlette.concurrency import run_in_threadpool
 
-from . import security
+from . import security, templates
 from .errors import DomainError
 from .platform import Platform
 from .web import _e, _form, _page, client_ip, register_second_factor
@@ -152,12 +152,24 @@ def register_ngo_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = 
                          'Vas a poder crear proyectos cuando un administrador la verifique.</p>', 403)
         checked = "" if v and not v.get("open_now") else " checked"
         human = " checked" if v.get("require_human_verified") else ""
-        body = (err + nav(csrf) + f'<form method="post" action="{BASE}/new">{hidden(csrf)}'
+        tpl_id = v.get("template", "")
+        tpl = templates.TEMPLATES.get(tpl_id)
+        if tpl:
+            picker = (f'<p>Plantilla: <strong>{_e(tpl["name"])}</strong>. Completá las preguntas del cuadro. '
+                      f'<a href="{BASE}/new">Empezar sin plantilla</a></p>'
+                      f'<input type="hidden" name="template" value="{_e(tpl_id)}">')
+            open_label = "Abrir ahora con el plan de la plantilla"
+        else:
+            links = " · ".join(f'<a href="{BASE}/new?template={_e(k)}">{_e(t["name"])}</a>'
+                               for k, t in templates.TEMPLATES.items())
+            picker = f'<p>Empezar desde una plantilla: {links}</p>'
+            open_label = "Pedir el plan a los agentes ahora"
+        body = (err + nav(csrf) + f'<form method="post" action="{BASE}/new">{hidden(csrf)}' + picker +
                 f'<label>Título<br><input name="title" required maxlength="200" value="{_e(v.get("title"))}"></label><br>'
                 '<label>Qué necesitan (contalo como se lo contarías a un voluntario)<br>'
                 f'<textarea name="brief" required>{_e(v.get("brief"))}</textarea></label><br>'
-                f'<label>Tipo de trabajo<br>{_select("deliverable_type", TYPES, v.get("deliverable_type", "document"))}'
-                '</label><br>'
+                + ("" if tpl else f'<label>Tipo de trabajo<br>'
+                   f'{_select("deliverable_type", TYPES, v.get("deliverable_type", "document"))}</label><br>') +
                 f'<label>Causa (opcional, por ejemplo education)<br><input name="cause" value="{_e(v.get("cause"))}">'
                 '</label><br>'
                 f'<label>En qué formato lo quieren recibir<br>'
@@ -174,16 +186,22 @@ def register_ngo_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = 
                 f'value="{_e(v.get("budget_cap_usd", "50"))}"></label><br>'
                 f'<label><input type="checkbox" name="require_human_verified" value="1"{human}> Que solo trabajen '
                 'voluntarios que revisan lo que produce su agente</label><br>'
-                f'<label><input type="checkbox" name="open_now" value="1"{checked}> Pedir el plan a los agentes '
-                'ahora</label><br><button type="submit">Crear proyecto</button></form>')
+                f'<label><input type="checkbox" name="open_now" value="1"{checked}> {open_label}</label><br>'
+                '<button type="submit">Crear proyecto</button></form>')
         return _page("Nuevo proyecto", body, status)
 
     @app.get(f"{BASE}/new", include_in_schema=False)
-    def new_project(request: Request):
+    def new_project(request: Request, template: str = ""):
         s = session(request)
         if not s:
             return _login_page()
-        return new_form(*s)
+        tpl = templates.TEMPLATES.get(template)
+        if not tpl:
+            return new_form(*s)
+        return new_form(*s, values={"template": template, "title": tpl["name"], "open_now": "1",
+                                    "brief": templates.brief_scaffold(template),
+                                    "deliverable_type": tpl["deliverable_type"],
+                                    "deliverable_format": tpl["deliverable_format"]})
 
     @app.post(f"{BASE}/new", include_in_schema=False)
     async def new_project_post(request: Request):
@@ -207,19 +225,28 @@ def register_ngo_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = 
             budget = float(form.get("budget_cap_usd", "50").replace(",", "."))
         except ValueError:
             return new_form(actor, csrf, "El tope de gasto tiene que ser un número.", form, 400)
-        if form.get("deliverable_type") not in TYPES:
+        tpl_id = form.get("template", "")
+        if tpl_id in templates.TEMPLATES:
+            if form.get("brief", "").replace("\r\n", "\n").strip() == templates.brief_scaffold(tpl_id).strip():
+                return new_form(actor, csrf, "Completá al menos una de las preguntas de la plantilla.", form, 400)
+        elif form.get("deliverable_type") not in TYPES:
             return new_form(actor, csrf, "Elegí un tipo de trabajo de la lista.", form, 400)
         if len(form.get("brief", "").strip()) < 20:
             return new_form(actor, csrf, "Contá un poco más qué necesitan (al menos 20 caracteres).", form, 400)
+        common = dict(title=form.get("title", "").strip()[:200], brief=form.get("brief", "").strip(),
+                      cause=form.get("cause", "").strip() or None, sensitivity=form.get("sensitivity", "public"),
+                      publish_target=target, budget_cap_usd=budget,
+                      require_human_verified=bool(form.get("require_human_verified")),
+                      deliverable_format=form.get("deliverable_format", "markdown"))
         try:
-            proj = await run_in_threadpool(lambda: P.create_project(
-                actor, title=form.get("title", "").strip()[:200], brief=form.get("brief", "").strip(),
-                deliverable_type=form["deliverable_type"], cause=form.get("cause", "").strip() or None,
-                sensitivity=form.get("sensitivity", "public"), publish_target=target, budget_cap_usd=budget,
-                require_human_verified=bool(form.get("require_human_verified")),
-                deliverable_format=form.get("deliverable_format", "markdown")))
-            if form.get("open_now"):
-                await run_in_threadpool(P.open_project, actor, proj["id"])
+            if tpl_id in templates.TEMPLATES:
+                proj = await run_in_threadpool(lambda: P.create_project_from_template(
+                    actor, tpl_id, open_now=bool(form.get("open_now")), **common))
+            else:
+                proj = await run_in_threadpool(lambda: P.create_project(
+                    actor, deliverable_type=form["deliverable_type"], **common))
+                if form.get("open_now"):
+                    await run_in_threadpool(P.open_project, actor, proj["id"])
         except DomainError as exc:
             return new_form(actor, csrf, exc.message, form, exc.status)
         if proj.get("webhook_secret"):

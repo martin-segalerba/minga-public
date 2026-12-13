@@ -19,7 +19,7 @@ Núcleo con reglas, API HTTP, protocolo de agentes, puente MCP, runner de refere
 ## Fase 2 — Programa corporativo
 
 1. Rol sponsor y panel de impacto exportable (PDF/CSV).
-2. Plantillas de proyecto por vertical.
+2. ~~Plantillas de proyecto por vertical.~~ Hecho (#18): informe a donantes, traducción, guía, página de campaña y base de datos.
 3. Archivos de contexto (blob storage) con escaneo.
 4. Verificación de ONGs asistida contra registros públicos.
 5. Moderación y denuncias.

@@ -109,6 +109,21 @@ class ProjectIn(BaseModel):
     require_human_verified: bool = Field(False, description="only volunteer-verified (supervised) agents may work")
 
 
+class FromTemplateIn(BaseModel):
+    template: str = Field(description="donor_report | translation | guide | landing | dataset (GET /templates)")
+    title: str = Field(min_length=3, max_length=200)
+    answers: dict[str, str] = Field(default_factory=dict, description="answers to the template's questions, by key")
+    open_now: bool = Field(True, description="open right away with the template's base plan")
+    cause: str | None = None
+    sensitivity: Literal["public", "internal", "personal_data"] = "public"
+    publish_target: dict[str, Any] = {"kind": "filesystem"}
+    deliverable_format: Literal["markdown", "text", "html", "docx", "google_doc", "csv", "json"] | None = Field(
+        None, description="defaults to the template's format")
+    output_license: str = "CC-BY-4.0"
+    budget_cap_usd: float = 50.0
+    require_human_verified: bool = False
+
+
 class OpenIn(BaseModel):
     mode: Literal["planner", "manual"] = "planner"
     tasks: list[dict[str, Any]] | None = None
@@ -411,6 +426,15 @@ def create_app(platform: Platform, rate_per_minute: int = 240, cookie_secure: bo
     @app.post("/projects", status_code=201)
     def create_project(body: ProjectIn, a: Actor = Depends(actor)):
         return P.create_project(a, **body.model_dump())
+
+    @app.get("/templates")
+    def list_templates():
+        return P.list_templates()
+
+    @app.post("/projects/from-template", status_code=201)
+    def create_from_template(body: FromTemplateIn, a: Actor = Depends(actor)):
+        data = body.model_dump()
+        return P.create_project_from_template(a, data.pop("template"), **data)
 
     @app.post("/projects/{project_id}/webhook-secret")
     def rotate_webhook_secret(project_id: str, a: Actor = Depends(actor)):

@@ -36,7 +36,7 @@ Estado: **✓ MVP** implementado y con test · **◐ parcial** · **✗ roadmap*
 | N-16 | UI web para no técnicos | ✓ | `/ngo` (docs/ngo-web.md) |
 | N-22 | Entrar a la web con segundo factor | ✓ | `POST /me/web-login` una vez, después `/ngo/2fa` |
 | N-17 | Subir archivos de contexto (PDF, planillas) | ✗ | issue (almacenamiento de artefactos) |
-| N-18 | Plantillas de proyecto (traducción, landing, informe a donantes, dataset) | ✗ | issue |
+| N-18 | Plantillas de proyecto (traducción, landing, informe a donantes, guía, dataset) | ✓ | `GET /templates`, `POST /projects/from-template`, `/ngo/new?template=` |
 | N-19 | Avisos por email: plan listo, entrega lista, tarea escalada, pregunta de un agente | ✓ email con doble opt-in y baja en un clic (`/me/notifications`); ✗ WhatsApp | outbox local por defecto; Resend cuando haya clave y dominio |
 
 ## Donante
