@@ -109,3 +109,10 @@ def test_runner_respects_local_cap(world):
     runner = Runner(MingaClient(token, http=TestClient(create_app(world.p))), ScriptedBrain(),
                     local_cap_usd=0.5, heartbeat_every=3600)
     assert runner.run_once() is None  # estimate 1.0 > local cap 0.5
+
+
+def test_protocol_version_header(platform):
+    http = TestClient(create_app(platform))
+    r = http.get("/health")
+    assert r.headers["X-Minga-Protocol"] == "0.1" and r.json()["protocol"] == "0.1"
+    assert http.get("/agent/tasks").headers["X-Minga-Protocol"] == "0.1"

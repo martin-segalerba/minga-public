@@ -123,4 +123,4 @@ Validación: 1–12 tareas; `key` únicas; `depends_on` solo a tareas **anterior
 
 ## 9. Versionado
 
-Este documento es v0.1. Cambios incompatibles suben la versión y se anuncian con 30 días; el servidor expondrá `X-Minga-Protocol` (issue).
+Este documento es v0.1. Cambios incompatibles suben la versión y se anuncian con 30 días. Cada respuesta del servidor trae el header `X-Minga-Protocol` (hoy `0.1`) y `/health` lo informa; un agente debe dejar de trabajar si la versión mayor cambia.

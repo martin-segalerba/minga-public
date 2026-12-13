@@ -16,6 +16,8 @@ from .db import Database
 from .errors import DomainError
 from .platform import Actor, Platform
 
+PROTOCOL_VERSION = "0.1"
+
 
 # ----------------------------------------------------------------- schemas
 class OrgRegister(BaseModel):
@@ -148,6 +150,12 @@ def create_app(platform: Platform, rate_per_minute: int = 240) -> FastAPI:
     app = FastAPI(title="Minga — agentic volunteering for NGOs", version="0.1.0")
     limiter = RateLimiter(rate_per_minute)
 
+    @app.middleware("http")
+    async def _protocol_header(request: Request, call_next):
+        response = await call_next(request)
+        response.headers["X-Minga-Protocol"] = PROTOCOL_VERSION
+        return response
+
     @app.exception_handler(DomainError)
     async def _domain_error(_: Request, exc: DomainError):
         return JSONResponse(status_code=exc.status, content={"error": exc.message})
@@ -163,7 +171,7 @@ def create_app(platform: Platform, rate_per_minute: int = 240) -> FastAPI:
 
     @app.get("/health")
     def health():
-        return {"ok": True, "audit_chain_ok": P.verify_audit_chain()}
+        return {"ok": True, "protocol": PROTOCOL_VERSION, "audit_chain_ok": P.verify_audit_chain()}
 
     # -- onboarding (public)
     @app.post("/organizations/register", status_code=201)
