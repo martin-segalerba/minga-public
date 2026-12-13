@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Callable
 
-from . import security
+from . import notify, security
 from .db import Database
 from .errors import Conflict, Forbidden, Invalid, NotFound
 from .publishers import Bundle, get_publisher, manifest_hash
@@ -41,6 +41,10 @@ TOKEN_TTL_DAYS = 90          # admin, NGO member and volunteer API tokens (mng_)
 AGENT_TOKEN_TTL_DAYS = 180   # agent tokens (agt_)
 SCOPED_TOKEN_MAX_DAYS = 90   # read-only secondary tokens
 TOKEN_EXPIRY_WARNING_DAYS = 14
+MAIL_MAX_ATTEMPTS = 8
+MAIL_CONFIRM_PER_DAY = 3
+MAIL_CODE_MAX_TRIES = 5
+MAIL_THROTTLE_MINUTES = 60   # at most one mail per person, event and project/task per hour
 # Failed web logins inside WEB_FAIL_WINDOW_MINUTES. The per-account limit is
 # counted per (account, IP), so someone who knows a volunteer's login cannot
 # lock them out from their own network; a higher limit across all IPs stops a
@@ -82,7 +86,7 @@ def _row(r) -> dict | None:
                 d[k] = json.loads(d[k])
             except (ValueError, TypeError):
                 pass
-    for k in ("token_hash",):
+    for k in ("token_hash", "notify_code_hash", "notify_unsub", "notify_code_attempts", "notify_code_expires"):
         d.pop(k, None)
     return d
 
@@ -106,9 +110,10 @@ class Platform:
     def __init__(self, db: Database, *, publish_dir: str = "./published",
                  clock: Callable[[], datetime] = utcnow, lease_seconds: int = LEASE_SECONDS,
                  registries: dict | None = None, token_ttl_days: int = TOKEN_TTL_DAYS,
-                 agent_token_ttl_days: int = AGENT_TOKEN_TTL_DAYS):
+                 agent_token_ttl_days: int = AGENT_TOKEN_TTL_DAYS, mail: "notify.MailConfig | None" = None):
         if token_ttl_days < 1 or agent_token_ttl_days < 1:
             raise ValueError("token lifetimes must be at least one day")
+        self.mail = mail if mail is not None else notify.mail_from_env()
         self.token_ttl_days = token_ttl_days
         self.agent_token_ttl_days = agent_token_ttl_days
         self.db = db
@@ -145,6 +150,187 @@ class Platform:
         conn.execute(
             "INSERT INTO audit_log(ts,actor,action,entity,entity_id,data,prev_hash,hash) VALUES (?,?,?,?,?,?,?,?)",
             (ts, actor, action, entity, entity_id, payload, prev_hash, h))
+        self._notify_on(conn, actor, action, entity_id, data or {})
+
+    # ---------------------------------------------------------- notifications
+    def _notify_on(self, c, actor: str, action: str, entity_id: str, data: dict):
+        """Turn audited events into outbox rows, in the same transaction."""
+        base = self.mail.base_url
+        if action in ("plan.submitted", "project.awaiting_approval"):
+            project = c.execute("SELECT id, org_id, title FROM projects WHERE id=?", (entity_id,)).fetchone()
+            event = "plan_ready" if action == "plan.submitted" else "delivery_ready"
+            if project:
+                self._enqueue_org(c, project, event, project["id"], f"{base}/projects/{project['id']}")
+        elif action == "task.escalated" or (action == "message.posted" and actor.startswith("agent:")
+                                            and data.get("kind") in ("question", "blocker")):
+            if action == "task.escalated":
+                project = c.execute("SELECT p.id, p.org_id, p.title FROM tasks t JOIN projects p ON p.id=t.project_id "
+                                    "WHERE t.id=?", (entity_id,)).fetchone()
+                event = "task_escalated"
+            else:
+                project = c.execute("SELECT id, org_id, title FROM projects WHERE id=?", (entity_id,)).fetchone()
+                event = "agent_question"
+            if project:
+                self._enqueue_org(c, project, event, entity_id, f"{base}/projects/{project['id']}/messages")
+        elif action == "approval.requested" and actor.startswith("agent:"):
+            row = c.execute("SELECT a.operator_id, p.title FROM agents a, tasks t JOIN projects p ON p.id=t.project_id "
+                            "WHERE a.id=? AND t.id=?", (actor.split(":", 1)[1], entity_id)).fetchone()
+            if row:
+                for r in self._mail_recipients(c, "id=?", (row["operator_id"],)):
+                    self._enqueue(c, r, "approval_requested", entity_id, title=row["title"], link=f"{base}/approve")
+        elif action == "organization.registered":
+            for r in self._mail_recipients(c, "kind='admin'", ()):
+                self._enqueue(c, r, "org_pending", entity_id, title=data.get("name", ""),
+                              link=f"{base}/admin/organizations/{entity_id}/verification-checklist")
+
+    def _mail_recipients(self, c, where: str, args: tuple) -> list:
+        return c.execute(f"SELECT id, email, notify_unsub FROM principals WHERE notify_email='on' "
+                         f"AND email IS NOT NULL AND email<>'' AND {where}", args).fetchall()
+
+    def _enqueue_org(self, c, project, event: str, entity_id: str, link: str):
+        for r in self._mail_recipients(c, "kind='ngo_member' AND org_id=?", (project["org_id"],)):
+            self._enqueue(c, r, event, entity_id, title=project["title"], link=link)
+
+    def _enqueue(self, c, recipient, event: str, entity_id: str, *, title: str = "", link: str = "",
+                 code: str = "", throttle: bool = True):
+        now = self.now()
+        if throttle:
+            since = _iso(self.clock() - timedelta(minutes=MAIL_THROTTLE_MINUTES))
+            if c.execute("SELECT 1 FROM notifications WHERE principal_id=? AND event=? AND entity_id IS ? "
+                         "AND created_at>=? AND status<>'cancelled' LIMIT 1",
+                         (recipient["id"], event, entity_id, since)).fetchone():
+                return
+        unsub = f"{self.mail.base_url}/unsubscribe/{recipient['notify_unsub']}" if event != "confirm_email" else ""
+        subject, body = notify.render(event, title=title, link=link, code=code, unsubscribe=unsub)
+        c.execute("INSERT INTO notifications(id,principal_id,event,entity_id,to_addr,subject,body,unsubscribe_url,"
+                  "next_attempt_at,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                  (_id(), recipient["id"], event, entity_id, recipient["email"], subject, body, unsub or None,
+                   now, now))
+
+    def notification_settings(self, actor: Actor) -> dict:
+        if actor.kind == "agent":
+            raise Invalid("agents do not get email")
+        p = self._get("principals", actor.id)
+        return {"email": p["email"], "status": p["notify_email"], "events": {
+            "ngo_member": ["plan_ready", "delivery_ready", "task_escalated", "agent_question"],
+            "donor": ["approval_requested"], "admin": ["org_pending"]}.get(p["kind"], [])}
+
+    def set_email_notifications(self, actor: Actor, enabled: bool) -> dict:
+        """Turning mail on sends a code to the registered address (double
+        opt-in); nothing else is sent until the code is confirmed."""
+        if actor.kind == "agent":
+            raise Invalid("agents do not get email")
+        self._require_full(actor)
+        p = self._get("principals", actor.id)
+        if not enabled:
+            with self.db.tx() as c:
+                c.execute("UPDATE principals SET notify_email='off', notify_code_hash=NULL WHERE id=?", (actor.id,))
+                c.execute("UPDATE notifications SET status='cancelled' WHERE principal_id=? AND status='pending'",
+                          (actor.id,))
+                self._audit(c, actor.label, "notifications.off", "principal", actor.id)
+            return self.notification_settings(actor)
+        if not p["email"]:
+            raise Invalid("this account has no email address")
+        if p["notify_email"] == "on":
+            return self.notification_settings(actor)
+        since = _iso(self.clock() - timedelta(days=1))
+        sent = self.db.conn.execute("SELECT COUNT(*) FROM notifications WHERE principal_id=? AND event='confirm_email' "
+                                    "AND created_at>=?", (actor.id, since)).fetchone()[0]
+        if sent >= MAIL_CONFIRM_PER_DAY:
+            raise Conflict("too many confirmation codes today; try again tomorrow")
+        code = f"{security.secrets.randbelow(10**6):06d}"
+        with self.db.tx() as c:
+            c.execute("UPDATE principals SET notify_email='pending', notify_code_hash=?, notify_code_expires=?, "
+                      "notify_code_attempts=0, notify_unsub=COALESCE(notify_unsub, ?) WHERE id=?",
+                      (security.sha256(f"{actor.id}:{code}"), _iso(self.clock() + timedelta(days=1)),
+                       security.new_token("uns"), actor.id))
+            row = c.execute("SELECT id, email, notify_unsub FROM principals WHERE id=?", (actor.id,)).fetchone()
+            self._enqueue(c, row, "confirm_email", actor.id, code=code, throttle=False)
+            self._audit(c, actor.label, "notifications.confirmation_sent", "principal", actor.id)
+        return {**self.notification_settings(actor), "note": "we sent a 6-digit code to your email; "
+                "confirm it with POST /me/notifications/confirm"}
+
+    def confirm_email_notifications(self, actor: Actor, code: str) -> dict:
+        self._require_full(actor)
+        p = self.db.conn.execute("SELECT * FROM principals WHERE id=?", (actor.id,)).fetchone()
+        if not p or p["notify_email"] != "pending" or not p["notify_code_hash"]:
+            raise Conflict("there is no pending confirmation; turn email on first")
+        if p["notify_code_expires"] <= self.now() or p["notify_code_attempts"] >= MAIL_CODE_MAX_TRIES:
+            raise Forbidden("this code is no longer valid; ask for a new one")
+        ok = security.hmac.compare_digest(security.sha256(f"{actor.id}:{(code or '').strip()}"), p["notify_code_hash"])
+        with self.db.tx() as c:
+            if not ok:
+                c.execute("UPDATE principals SET notify_code_attempts=notify_code_attempts+1 WHERE id=?", (actor.id,))
+            else:
+                c.execute("UPDATE principals SET notify_email='on', notify_code_hash=NULL WHERE id=?", (actor.id,))
+                self._audit(c, actor.label, "notifications.on", "principal", actor.id)
+        if not ok:
+            raise Forbidden("wrong code")
+        return self.notification_settings(actor)
+
+    def unsubscribe(self, token: str) -> bool:
+        """One-click unsubscribe from the link in every mail (RFC 8058)."""
+        if not token or not token.startswith("uns_"):
+            return False
+        with self.db.tx() as c:
+            row = c.execute("SELECT id FROM principals WHERE notify_unsub=?", (token,)).fetchone()
+            if not row:
+                return False
+            c.execute("UPDATE principals SET notify_email='off', notify_code_hash=NULL WHERE id=?", (row["id"],))
+            c.execute("UPDATE notifications SET status='cancelled' WHERE principal_id=? AND status='pending'",
+                      (row["id"],))
+            self._audit(c, "self", "notifications.unsubscribed", "principal", row["id"])
+        return True
+
+    def deliver_notifications(self, limit: int = 50) -> dict:
+        """Send due outbox rows. Network calls happen outside transactions;
+        a row is claimed first so two workers never send it twice."""
+        now = self.now()
+        out = {"sent": 0, "retry": 0, "failed": 0}
+        with self.db.tx() as c:
+            c.execute("UPDATE notifications SET status='pending' WHERE status='sending' AND claimed_at<?",
+                      (_iso(self.clock() - timedelta(minutes=10)),))
+        due = self.db.conn.execute("SELECT * FROM notifications WHERE status='pending' AND next_attempt_at<=? "
+                                   "ORDER BY created_at LIMIT ?", (now, limit)).fetchall()
+        for r in due:
+            with self.db.tx() as c:
+                if not c.execute("UPDATE notifications SET status='sending', claimed_at=? WHERE id=? AND status='pending'",
+                                 (now, r["id"])).rowcount:
+                    continue
+            headers = {}
+            if r["unsubscribe_url"]:
+                headers = {"List-Unsubscribe": f"<{r['unsubscribe_url']}>",
+                           "List-Unsubscribe-Post": "List-Unsubscribe=One-Click"}
+            msg = notify.Message(id=r["id"], to=r["to_addr"], subject=r["subject"], text=r["body"],
+                                 sender=self.mail.sender, headers=headers)
+            try:
+                provider_id = self.mail.transport.send(msg)
+            except Exception as e:  # noqa: BLE001 - any transport failure is recorded, never raised
+                retryable = getattr(e, "retryable", True)
+                attempts = r["attempts"] + 1
+                final = not retryable or attempts >= MAIL_MAX_ATTEMPTS
+                wait = timedelta(minutes=min(2 ** attempts, 360))
+                with self.db.tx() as c:
+                    c.execute("UPDATE notifications SET status=?, attempts=?, next_attempt_at=?, last_error=? WHERE id=?",
+                              ("failed" if final else "pending", attempts, _iso(self.clock() + wait),
+                               str(e)[:300] or type(e).__name__, r["id"]))
+                out["failed" if final else "retry"] += 1
+                continue
+            with self.db.tx() as c:
+                c.execute("UPDATE notifications SET status='sent', attempts=attempts+1, sent_at=?, provider_id=?, "
+                          "last_error=NULL WHERE id=?", (self.now(), provider_id, r["id"]))
+            out["sent"] += 1
+        return out
+
+    def list_notifications(self, actor: Actor, status: str | None = None, limit: int = 100) -> list[dict]:
+        self._require(actor, "admin")
+        q = ("SELECT id,principal_id,event,entity_id,status,attempts,next_attempt_at,last_error,created_at,sent_at "
+             "FROM notifications")
+        args: tuple = ()
+        if status:
+            q += " WHERE status=?"
+            args = (status,)
+        return self._all(q + " ORDER BY created_at DESC LIMIT ?", args + (min(limit, 500),))
 
     def verify_audit_chain(self) -> bool:
         prev_hash = "genesis"
@@ -728,7 +914,9 @@ class Platform:
         released = self.expire_leases()
         with self.db.tx() as c:
             sessions = c.execute("DELETE FROM web_sessions WHERE expires_at<?", (self.now(),)).rowcount
-        return {"leases_released": released, "web_sessions_deleted": sessions}
+        mail = self.deliver_notifications()
+        return {"leases_released": released, "web_sessions_deleted": sessions, "notifications_sent": mail["sent"],
+                "notifications_failed": mail["failed"]}
 
     def _eligibility(self, agent: dict, pledge: dict, task: dict, project: dict, org: dict) -> str | None:
         """Return None if the agent may claim the task, else the reason."""

@@ -35,7 +35,7 @@ Estado: **✓ MVP** implementado y con test · **◐ parcial** · **✗ roadmap*
 | N-16 | UI web para no técnicos | ✗ | issue (hoy API + OpenAPI `/docs`) |
 | N-17 | Subir archivos de contexto (PDF, planillas) | ✗ | issue (almacenamiento de artefactos) |
 | N-18 | Plantillas de proyecto (traducción, landing, informe a donantes, dataset) | ✗ | issue |
-| N-19 | Notificaciones por email/WhatsApp de cambios de estado | ✗ | issue |
+| N-19 | Avisos por email: plan listo, entrega lista, tarea escalada, pregunta de un agente | ✓ email con doble opt-in y baja en un clic (`/me/notifications`); ✗ WhatsApp | outbox local por defecto; Resend cuando haya clave y dominio |
 
 ## Donante
 
@@ -55,7 +55,8 @@ Estado: **✓ MVP** implementado y con test · **◐ parcial** · **✗ roadmap*
 | D-12 | Ver qué tareas tienen mis agentes ahora | ✓ `GET /volunteer/tasks` |
 | D-13 | Aprobar desde mi teléfono con una contraseña que mi agente no conoce | ✓ `minga volunteer enroll` + `/approve` |
 | D-14 | Que mi agente no pueda enviar aunque lea mis archivos | ✓ con aprobación web activada, el token de API no envía |
-| D-15 | Recuperar el acceso si olvido la contraseña o si alguien la activó antes que yo | ✓ reset por admin; ✗ recuperación por email (no hay emails todavía) |
+| D-15 | Recuperar el acceso si olvido la contraseña o si alguien la activó antes que yo | ✓ reset por admin; ✗ recuperación por email |
+| D-18 | Recibir un email cuando mi agente tiene un borrador para aprobar | ✓ con avisos activados (`/me/notifications`) |
 | D-16 | Pedir un código del teléfono además de la contraseña | ✓ `/approve/2fa` (TOTP + 8 códigos de recuperación) |
 | D-17 | Que nadie me bloquee el login desde otra red | ✓ el límite de intentos es por cuenta y red |
 

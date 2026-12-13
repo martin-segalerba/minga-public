@@ -302,6 +302,35 @@ def _token_expiry(conn: sqlite3.Connection) -> None:
         revoked_at TEXT)""")
 
 
+def _notifications(conn: sqlite3.Connection) -> None:
+    _add_column("principals", "notify_email", "TEXT NOT NULL DEFAULT 'off'")(conn)  # off | pending | on
+    _add_column("principals", "notify_code_hash", "TEXT")(conn)
+    _add_column("principals", "notify_code_expires", "TEXT")(conn)
+    _add_column("principals", "notify_code_attempts", "INTEGER NOT NULL DEFAULT 0")(conn)
+    _add_column("principals", "notify_unsub", "TEXT")(conn)
+    conn.execute("""CREATE TABLE IF NOT EXISTS notifications (
+        id TEXT PRIMARY KEY,
+        principal_id TEXT NOT NULL REFERENCES principals(id),
+        event TEXT NOT NULL,
+        entity_id TEXT,
+        to_addr TEXT NOT NULL,
+        subject TEXT NOT NULL,
+        body TEXT NOT NULL,
+        unsubscribe_url TEXT,
+        status TEXT NOT NULL DEFAULT 'pending'
+            CHECK (status IN ('pending','sending','sent','failed','cancelled')),
+        attempts INTEGER NOT NULL DEFAULT 0,
+        next_attempt_at TEXT NOT NULL,
+        claimed_at TEXT,
+        last_error TEXT,
+        provider_id TEXT,
+        created_at TEXT NOT NULL,
+        sent_at TEXT)""")
+    conn.execute("CREATE INDEX IF NOT EXISTS ix_notifications_due ON notifications(status, next_attempt_at)")
+    conn.execute("CREATE INDEX IF NOT EXISTS ix_notifications_recent "
+                 "ON notifications(principal_id, event, entity_id, created_at)")
+
+
 # (version, name, step). Append only. Every step must be safe on a database
 # created before schema_migrations existed (the baseline is idempotent).
 MIGRATIONS: list[tuple[int, str, Callable[[sqlite3.Connection], None]]] = [
@@ -311,6 +340,7 @@ MIGRATIONS: list[tuple[int, str, Callable[[sqlite3.Connection], None]]] = [
     (3, "web login: second factor, per-IP limits, draft channel (#27)", _web_login_hardening),
     (4, "NGO registry checks and imported registries (#13)", _registry_checks),
     (5, "token expiry and scoped tokens (#9)", _token_expiry),
+    (6, "email notifications outbox and opt-in (#6)", _notifications),
 ]
 
 LATEST_VERSION = MIGRATIONS[-1][0]

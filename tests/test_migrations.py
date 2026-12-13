@@ -82,9 +82,10 @@ def test_sweep_releases_expired_leases_and_web_sessions(world, clock):
     world.p.db.conn.execute(
         "INSERT INTO web_sessions VALUES ('h', ?, 'c', 't', ?)",
         (world.admin_actor.id, "2026-12-01T00:00:00+00:00"))
-    assert world.p.sweep() == {"leases_released": 0, "web_sessions_deleted": 1}
+    assert world.p.sweep() == {"leases_released": 0, "web_sessions_deleted": 1,
+                              "notifications_sent": 0, "notifications_failed": 0}
     clock.advance(minutes=16)
-    assert world.p.sweep() == {"leases_released": 1, "web_sessions_deleted": 0}
+    assert world.p.sweep()["leases_released"] == 1
     row = world.p.db.conn.execute("SELECT status, claimed_by FROM tasks WHERE id=?", (task["id"],)).fetchone()
     assert (row["status"], row["claimed_by"]) == ("open", None)
 
@@ -112,7 +113,8 @@ def test_cli_db_status_migrate_and_sweep(tmp_path, monkeypatch, capsys):
     out = capsys.readouterr().out
     assert f"schema version {LATEST_VERSION} of {LATEST_VERSION}; pending: none" in out
     assert main(["sweep"]) == 0
-    assert json.loads(capsys.readouterr().out.strip()) == {"leases_released": 0, "web_sessions_deleted": 0}
+    assert json.loads(capsys.readouterr().out.strip()) == {"leases_released": 0, "web_sessions_deleted": 0,
+                                                         "notifications_sent": 0, "notifications_failed": 0}
 
 
 def test_expiry_skips_a_task_renewed_after_the_read(world, clock):

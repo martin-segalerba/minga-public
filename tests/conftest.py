@@ -3,6 +3,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from minga.db import Database
+from minga.notify import MailConfig, MemoryTransport
 from minga.platform import Platform
 
 
@@ -24,7 +25,8 @@ def clock():
 
 @pytest.fixture
 def platform(clock, tmp_path):
-    return Platform(Database(":memory:"), clock=clock, publish_dir=str(tmp_path / "pub"))
+    return Platform(Database(":memory:"), clock=clock, publish_dir=str(tmp_path / "pub"),
+                    mail=MailConfig(transport=MemoryTransport()))
 
 
 class World:

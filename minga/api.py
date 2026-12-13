@@ -11,11 +11,12 @@ from collections import defaultdict, deque
 from typing import Any, Literal
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
-from fastapi.responses import JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from .db import Database
 from .errors import DomainError
+from .notify import mail_from_env
 from .platform import Actor, Platform
 
 PROTOCOL_VERSION = "0.1"
@@ -31,6 +32,14 @@ class OrgRegister(BaseModel):
     causes: list[str] = []
     contact_name: str
     contact_email: str | None = None
+
+
+class NotifyIn(BaseModel):
+    email: bool
+
+
+class CodeIn(BaseModel):
+    code: str = Field(min_length=1, max_length=12)
 
 
 class ScopedTokenIn(BaseModel):
@@ -268,6 +277,41 @@ def create_app(platform: Platform, rate_per_minute: int = 240, cookie_secure: bo
     def revoke_scoped_token(token_id: str, a: Actor = Depends(actor)):
         return P.revoke_scoped_token(a, token_id)
 
+    # -- email notifications (opt-in, confirmed by a code)
+    @app.get("/me/notifications")
+    def notification_settings(a: Actor = Depends(actor)):
+        return P.notification_settings(a)
+
+    @app.put("/me/notifications")
+    def set_notifications(body: NotifyIn, a: Actor = Depends(actor)):
+        return P.set_email_notifications(a, body.email)
+
+    @app.post("/me/notifications/confirm")
+    def confirm_notifications(body: CodeIn, a: Actor = Depends(actor)):
+        return P.confirm_email_notifications(a, body.code)
+
+    @app.get("/admin/notifications")
+    def admin_notifications(status: str | None = None, a: Actor = Depends(actor)):
+        return {"notifications": P.list_notifications(a, status)}
+
+    _unsub_headers = {"Content-Security-Policy": "default-src 'none'; form-action 'self'",
+                      "Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
+
+    @app.get("/unsubscribe/{token}", response_class=HTMLResponse)
+    def unsubscribe_page(token: str):
+        # A GET never unsubscribes: mail scanners open links.
+        return HTMLResponse('<!doctype html><meta charset="utf-8"><title>Minga</title>'
+                            '<p>¿Dejar de recibir los avisos de Minga por email?</p>'
+                            '<form method="post"><button>Sí, no quiero más avisos</button></form>',
+                            headers=_unsub_headers)
+
+    @app.post("/unsubscribe/{token}", response_class=HTMLResponse)
+    def unsubscribe(token: str):
+        done = P.unsubscribe(token)
+        text = "Listo, no vas a recibir más avisos." if done else "Este enlace no es válido."
+        return HTMLResponse(f'<!doctype html><meta charset="utf-8"><title>Minga</title><p>{text}</p>',
+                            status_code=200 if done else 404, headers=_unsub_headers)
+
     @app.post("/admin/principals/{principal_id}/reset-token")
     def reset_principal_token(principal_id: str, a: Actor = Depends(actor)):
         return P.reset_principal_token(a, principal_id)
@@ -476,7 +520,8 @@ def platform_from_env() -> Platform:
     return Platform(db,
                     publish_dir=os.environ.get("MINGA_PUBLISH_DIR", "./published"),
                     token_ttl_days=int(os.environ.get("MINGA_TOKEN_TTL_DAYS", "90")),
-                    agent_token_ttl_days=int(os.environ.get("MINGA_AGENT_TOKEN_TTL_DAYS", "180")))
+                    agent_token_ttl_days=int(os.environ.get("MINGA_AGENT_TOKEN_TTL_DAYS", "180")),
+                    mail=mail_from_env())
 
 
 def app_from_env() -> FastAPI:

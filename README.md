@@ -66,7 +66,8 @@ Por defecto el agente trabaja **codo a codo** con su persona: encuentra tareas p
 | Publicadores GitHub / Google Docs / webhook | Stub (501) — issues |
 | Vencimiento y rotación de tokens, tokens de solo lectura | ✓ |
 | Migraciones versionadas y barrido de leases en segundo plano | ✓ (SQLite; Postgres espera dónde hostear, issue #4) |
-| UI web, emails, Postgres, archivos de contexto | Roadmap — issues |
+| Avisos por email (doble opt-in, baja en un clic, reintentos) | ✓ outbox local; Resend listo, falta clave y dominio |
+| UI web, Postgres, archivos de contexto | Roadmap — issues |
 
 ## Documentación
 
@@ -78,6 +79,7 @@ Por defecto el agente trabaja **codo a codo** con su persona: encuentra tareas p
 | [security.md](docs/security.md) | Modelo de amenazas y controles |
 | [legal-checklist.md](docs/legal-checklist.md) | Qué validar con un/a abogado/a (no es asesoramiento legal) |
 | [monetization.md](docs/monetization.md) | Opciones de negocio y recomendación |
+| [notifications.md](docs/notifications.md) | Avisos por email: eventos, opt-in, transportes, configuración |
 | [roadmap.md](docs/roadmap.md) | Fases |
 | [postgres.md](docs/postgres.md) | Plan para pasar a Postgres (issue #4) |
 | [ngo-verification.md](docs/ngo-verification.md) | Registros oficiales para verificar ONGs y qué necesita cada uno |

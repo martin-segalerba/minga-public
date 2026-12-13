@@ -244,7 +244,11 @@ def main(argv=None):
     dbs = db.add_subparsers(dest="action", required=True)
     dbs.add_parser("status")
     dbs.add_parser("migrate")
-    sub.add_parser("sweep", help="release expired leases and delete expired web sessions once")
+    sub.add_parser("sweep", help="release expired leases, delete expired web sessions and send due mail, once")
+    nt = sub.add_parser("notify", help="email notifications outbox")
+    nts = nt.add_subparsers(dest="action", required=True)
+    nts.add_parser("deliver", help="send due notifications now with MINGA_MAIL_TRANSPORT")
+    nts.add_parser("status", help="count notifications by status")
     rg = sub.add_parser("registry", help="official NGO registries used as evidence for verification")
     rgs = rg.add_subparsers(dest="action", required=True)
     rgs.add_parser("status")
@@ -284,6 +288,13 @@ def main(argv=None):
         return _db(args)
     elif args.cmd == "registry":
         return _registry(args)
+    elif args.cmd == "notify":
+        from .api import platform_from_env
+        platform = platform_from_env()
+        if args.action == "deliver":
+            print(json.dumps(platform.deliver_notifications(limit=500)))
+        rows = platform.db.conn.execute("SELECT status, COUNT(*) n FROM notifications GROUP BY status").fetchall()
+        print(json.dumps({"transport": platform.mail.transport.name, **{r["status"]: r["n"] for r in rows}}))
     elif args.cmd == "sweep":
         from .api import platform_from_env
         print(json.dumps(platform_from_env().sweep()))
