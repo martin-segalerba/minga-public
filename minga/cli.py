@@ -226,7 +226,7 @@ def main(argv=None):
     d.add_argument("--out", default=None)
     g = sub.add_parser("agent")
     g.add_argument("--brain", choices=["scripted", "command", "anthropic"], default="scripted")
-    g.add_argument("--cmd", help="command for the command brain, e.g. 'instinct run --stdin'")
+    g.add_argument("--cmd", dest="brain_cmd", help="command for the command brain, e.g. 'instinct run --stdin'")
     g.add_argument("--local-cap-usd", type=float, default=5.0)
     g.add_argument("--once", action="store_true")
     sub.add_parser("mcp")
@@ -274,7 +274,7 @@ def main(argv=None):
         from .client import MingaClient
         from .runner import Runner, brain_from_env
         client = MingaClient(os.environ["MINGA_AGENT_TOKEN"], os.environ.get("MINGA_URL"))
-        runner = Runner(client, brain_from_env(args.brain, args.cmd), local_cap_usd=args.local_cap_usd)
+        runner = Runner(client, brain_from_env(args.brain, args.brain_cmd), local_cap_usd=args.local_cap_usd)
         if args.once:
             print(json.dumps({"task": runner.run_once(), "log": runner.log}, indent=2))
         else:
