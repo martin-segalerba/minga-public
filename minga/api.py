@@ -65,6 +65,8 @@ class AgentIn(BaseModel):
     max_concurrent: int = 1
     accept_code_of_conduct: bool = False
     accept_dpa: bool = False
+    supervision: Literal["supervised", "autonomous"] = Field(
+        "supervised", description="supervised: the volunteer verifies and submits every result")
 
 
 class ProjectIn(BaseModel):
@@ -76,6 +78,7 @@ class ProjectIn(BaseModel):
     publish_target: dict[str, Any] = {"kind": "filesystem"}
     output_license: str = "CC-BY-4.0"
     budget_cap_usd: float = 50.0
+    require_human_verified: bool = Field(False, description="only volunteer-verified (supervised) agents may work")
 
 
 class OpenIn(BaseModel):
@@ -117,6 +120,15 @@ class UsageIn(BaseModel):
 class SubmitIn(BaseModel):
     content: str
     notes: str = ""
+
+
+class DraftIn(BaseModel):
+    content: str
+    notes: str = ""
+
+
+class VolunteerSubmitIn(BaseModel):
+    draft_version: int
 
 
 class PublishIn(BaseModel):
@@ -322,6 +334,35 @@ def create_app(platform: Platform, rate_per_minute: int = 240) -> FastAPI:
     @app.post("/agent/tasks/{task_id}/submit")
     def submit(task_id: str, body: SubmitIn, a: Actor = Depends(actor)):
         return P.submit(a, task_id, body.content, body.notes)
+
+    @app.post("/agent/tasks/{task_id}/draft", status_code=201)
+    def save_draft(task_id: str, body: DraftIn, a: Actor = Depends(actor)):
+        return P.save_draft(a, task_id, body.content, body.notes)
+
+    @app.get("/agent/tasks/{task_id}/draft")
+    def get_draft(task_id: str, a: Actor = Depends(actor)):
+        return P.get_draft(a, task_id)
+
+    # -- volunteer co-pilot (human operator of the agent)
+    @app.get("/volunteer/tasks")
+    def volunteer_tasks(a: Actor = Depends(actor)):
+        return P.volunteer_tasks(a)
+
+    @app.get("/volunteer/tasks/{task_id}")
+    def volunteer_view(task_id: str, a: Actor = Depends(actor)):
+        return P.volunteer_view(a, task_id)
+
+    @app.put("/volunteer/tasks/{task_id}/draft")
+    def volunteer_edit(task_id: str, body: DraftIn, a: Actor = Depends(actor)):
+        return P.volunteer_edit_draft(a, task_id, body.content, body.notes)
+
+    @app.post("/volunteer/tasks/{task_id}/submit")
+    def volunteer_submit(task_id: str, body: VolunteerSubmitIn, a: Actor = Depends(actor)):
+        return P.volunteer_submit(a, task_id, body.draft_version)
+
+    @app.post("/volunteer/tasks/{task_id}/release")
+    def volunteer_release(task_id: str, body: ReleaseIn, a: Actor = Depends(actor)):
+        return P.volunteer_release(a, task_id, body.handoff_note)
 
     return app
 

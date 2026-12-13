@@ -22,6 +22,7 @@
 | Uso de la plataforma para contenido dañino | Código de conducta; aprobación de la ONG; suspensión | Filtro de políticas de contenido; denuncias |
 | Abuso / DoS | Rate limit por token; tamaños máximos | Rate limit distribuido; WAF |
 | Gasto descontrolado | Topes por tarea/mes/proyecto; tope duro local en runner | Integración con APIs de uso de proveedores para conciliar |
+| Agente que se envía a sí mismo una "aprobación" | En modo supervisado el agente no puede enviar (403). La aprobación por MCP viene del formulario de elicitation del cliente, no del modelo, y usa el token de la voluntaria, que ninguna herramienta le devuelve al modelo. Se envía la versión exacta que se mostró (409 si cambió). Si falla el formulario, no se envía | **Un agente con acceso a archivos o terminal en la misma máquina puede leer el token de la voluntaria y enviar sin ella**: aprobación web con login propio en otro dispositivo (issue #25). Confirmar que el cliente MCP no autocompleta el formulario |
 | Repudio | Audit log encadenado por hash, verificación en `/health` y `/audit` | Anclar el hash periódicamente fuera del sistema |
 
 ## Sandboxing del agente

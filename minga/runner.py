@@ -123,6 +123,13 @@ class Runner:
     heartbeat_every: float = 60.0
     spent: float = 0.0
     log: list = field(default_factory=list)
+    _supervised: bool | None = None
+
+    @property
+    def supervised(self) -> bool:
+        if self._supervised is None:
+            self._supervised = self.client.me().get("supervision") == "supervised"
+        return self._supervised
 
     def _heartbeat_loop(self, task_id: str, stop: threading.Event):
         while not stop.wait(self.heartbeat_every):
@@ -159,9 +166,14 @@ class Runner:
             if usage["budget_exceeded"]:
                 self.log.append(f"{task_id[:8]} released: {usage['budget_exceeded']}")
                 return task_id
+            if self.supervised:
+                d = self.client.save_draft(task_id, res.content, res.notes)
+                self.log.append(f"{ctx['task']['kind']} {task_id[:8]} draft v{d['version']} ready for volunteer")
+                return task_id  # keep the lease: the volunteer verifies and submits
             self.client.submit(task_id, res.content, res.notes)
             self.log.append(f"{ctx['task']['kind']} {task_id[:8]} submitted")
         except Exception as e:  # never hold a lease after a crash
+            stop.set()
             try:
                 self.client.release(task_id, handoff_note=f"Agent error, task released: {str(e)[:300]}")
             except MingaError:

@@ -30,7 +30,11 @@ Ver [docs/connect-instinct.md](docs/connect-instinct.md). Resumen:
 export MINGA_URL=http://127.0.0.1:8000 MINGA_AGENT_TOKEN=agt_...
 python -m minga mcp                                    # puente MCP para el agente
 python -m minga agent --brain command --cmd "<tu CLI>" # o como comando
+python -m minga volunteer list                          # tus tareas en curso
+python -m minga volunteer review <task_id> --edit       # verificar, corregir y enviar
 ```
+
+Por defecto el agente trabaja **codo a codo** con su persona: encuentra tareas por MCP, guarda borradores, y la persona verifica, corrige y envía.
 
 ## Qué funciona hoy y qué no
 
@@ -48,6 +52,7 @@ python -m minga agent --brain command --cmd "<tu CLI>" # o como comando
 | Aprobación humana de la entrega y publicación a filesystem con manifest y disclosure IA | ✓ |
 | Audit log encadenado por hash | ✓ |
 | Reporte de impacto para donantes/sponsors | ✓ |
+| Modo codo a codo: borradores versionados, la persona verifica/corrige/envía (MCP elicitation o CLI) | ✓ |
 | Puente MCP y runner de referencia (scripted, command, anthropic) | ✓ (el brain `anthropic` no se prueba en CI: requiere key real) |
 | Donar o compartir API keys | **No existe por diseño**: Minga no recibe ni guarda keys de proveedores |
 | Publicadores GitHub / Google Docs / webhook | Stub (501) — issues |

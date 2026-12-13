@@ -49,10 +49,11 @@ class World:
                                       causes=causes or [])
         return d, pledge
 
-    def agent(self, caps, donor=None, dpa=False, **kw):
+    def agent(self, caps, donor=None, dpa=False, supervision="autonomous", **kw):
         d, pledge = donor or self.donor()
         a, token = self.p.register_agent(d, pledge_id=pledge["id"], name=f"agent-{'-'.join(caps)}",
-                                         capabilities=caps, accept_code_of_conduct=True, accept_dpa=dpa, **kw)
+                                         capabilities=caps, accept_code_of_conduct=True, accept_dpa=dpa,
+                                         supervision=supervision, **kw)
         return self.p.authenticate(token), token
 
     def manual_project(self, member, tasks=None, **kw):

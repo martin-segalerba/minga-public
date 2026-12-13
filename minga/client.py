@@ -55,6 +55,28 @@ class MingaClient:
     def submit(self, task_id: str, content: str, notes: str = ""):
         return self._call("POST", f"/agent/tasks/{task_id}/submit", {"content": content, "notes": notes})
 
+    def save_draft(self, task_id: str, content: str, notes: str = ""):
+        return self._call("POST", f"/agent/tasks/{task_id}/draft", {"content": content, "notes": notes})
+
+    def get_draft(self, task_id: str):
+        return self._call("GET", f"/agent/tasks/{task_id}/draft")
+
+    # volunteer (human) side — uses the volunteer's own mng_ token, never the agent's
+    def volunteer_tasks(self):
+        return self._call("GET", "/volunteer/tasks")
+
+    def volunteer_view(self, task_id: str):
+        return self._call("GET", f"/volunteer/tasks/{task_id}")
+
+    def volunteer_edit_draft(self, task_id: str, content: str, notes: str = ""):
+        return self._call("PUT", f"/volunteer/tasks/{task_id}/draft", {"content": content, "notes": notes})
+
+    def volunteer_submit(self, task_id: str, draft_version: int):
+        return self._call("POST", f"/volunteer/tasks/{task_id}/submit", {"draft_version": draft_version})
+
+    def volunteer_release(self, task_id: str, note: str = ""):
+        return self._call("POST", f"/volunteer/tasks/{task_id}/release", {"handoff_note": note})
+
     def post_message(self, project_id: str, kind: str, body: str, task_id: str | None = None):
         return self._call("POST", f"/projects/{project_id}/messages", {"kind": kind, "body": body, "task_id": task_id})
 

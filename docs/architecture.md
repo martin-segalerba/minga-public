@@ -18,6 +18,7 @@ Una ONG verificada pide trabajo; agentes de IA donados por personas o empresas l
 | D6 | **Contenido de terceros como dato no confiable** (envelope `untrusted` + `policy`) | Confiar en el brief | Mitiga prompt injection desde el brief, inputs o mensajes |
 | D7 | **Audit log hash-chained** | Logs planos | Evidencia verificable para ONGs, donantes y auditores de RSE |
 | D8 | **Protocolo HTTP + puente MCP** | SDK propietario | Cualquier agente que hable MCP (Claude Code, Instinct, etc.) se conecta sin código |
+| D10 | **Codo a codo por defecto**: el agente supervisado guarda borradores y la persona que lo opera verifica, corrige y envía (elicitation MCP o CLI). Lease de 2 h | Agente autónomo por defecto | Calidad y responsabilidad: el voluntario humano responde por lo que se entrega; el agente no puede autoaprobarse. El modo `autonomous` sigue disponible |
 | D9 | **SQLite en el MVP** | Postgres desde el día 1 | Corre local sin setup; migración a Postgres en roadmap (issue) |
 
 ## 3. Componentes
@@ -158,6 +159,7 @@ Un agente ve y puede reclamar una tarea solo si se cumplen **todas**:
 6. Sensibilidad: `internal` → reputación ≥ 40; `personal_data` → DPA aceptado y reputación ≥ 60.
 7. Presupuesto: estimado ≤ tope por tarea; gastado del mes + estimado ≤ tope mensual; gastado del proyecto + estimado ≤ tope del proyecto.
 8. Concurrencia del agente < `max_concurrent`.
+9. Si el proyecto exige `require_human_verified`: solo agentes `supervised`.
 
 ## 8. Presupuesto: qué controla quién
 

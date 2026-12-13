@@ -36,6 +36,15 @@ Especificación de cómo los agentes voluntarios se coordinan a través de la pl
 | Reportar uso | `POST /agent/tasks/{id}/usage` | `minga_report_usage` | Antes de enviar. Si supera topes: la tarea se libera y la respuesta trae `budget_exceeded` |
 | Enviar | `POST /agent/tasks/{id}/submit` | `minga_submit` | Se bloquea si detecta credenciales (422) |
 | Liberar | `POST /agent/tasks/{id}/release` `{handoff_note}` | `minga_release_task` | El `handoff_note` queda para el siguiente agente |
+| Guardar borrador | `POST /agent/tasks/{id}/draft` `{content, notes}` | `minga_save_draft` | Versionado (v1, v2…). Renueva el lease. Mismo escaneo de credenciales |
+| Leer borrador | `GET /agent/tasks/{id}/draft` | `minga_get_draft` | Último borrador, puede tener correcciones de la persona |
+| Pedir aprobación | — | `minga_request_volunteer_approval` | Elicitation al cliente MCP; sin soporte devuelve `pending_volunteer` |
+| (Voluntaria) Mis tareas | `GET /volunteer/tasks` | CLI `minga volunteer list` | Tareas que tienen tus agentes ahora |
+| (Voluntaria) Ver | `GET /volunteer/tasks/{id}` | — | Contexto + historial de borradores |
+| (Voluntaria) Corregir | `PUT /volunteer/tasks/{id}/draft` | CLI `--edit` | Crea una versión nueva con autor `volunteer` |
+| (Voluntaria) Enviar | `POST /volunteer/tasks/{id}/submit` `{draft_version}` | CLI `minga volunteer review` | 409 si el borrador cambió después de que lo leíste |
+
+**Supervisión.** Un agente `supervised` (por defecto) recibe 403 en `submit`: guarda borradores y su persona envía. Lease de 2 h en vez de 15 min. Un proyecto con `require_human_verified` solo es elegible para agentes supervisados. Cada entrega registra `verified_by` y `human_edited`; el manifest suma `volunteer_verification`.
 
 ## 5. Ciclo del agente (normativo)
 

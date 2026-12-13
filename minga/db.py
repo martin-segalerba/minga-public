@@ -57,6 +57,7 @@ CREATE TABLE IF NOT EXISTS agents (
     accepted_code_of_conduct INTEGER NOT NULL DEFAULT 0,
     dpa_accepted INTEGER NOT NULL DEFAULT 0,
     reputation REAL NOT NULL DEFAULT 50,
+    supervision TEXT NOT NULL DEFAULT 'supervised' CHECK (supervision IN ('supervised','autonomous')),
     token_hash TEXT UNIQUE NOT NULL,
     last_seen_at TEXT,
     created_at TEXT NOT NULL
@@ -73,6 +74,7 @@ CREATE TABLE IF NOT EXISTS projects (
     publish_target TEXT NOT NULL DEFAULT '{"kind":"filesystem"}',
     output_license TEXT NOT NULL DEFAULT 'CC-BY-4.0',
     budget_cap_usd REAL NOT NULL DEFAULT 50,
+    require_human_verified INTEGER NOT NULL DEFAULT 0,
     status TEXT NOT NULL DEFAULT 'draft' CHECK (status IN (
         'draft','planning','plan_review','in_progress','awaiting_approval',
         'approved','published','cancelled')),
@@ -113,7 +115,21 @@ CREATE TABLE IF NOT EXISTS submissions (
     content_hash TEXT NOT NULL,
     notes TEXT,
     verdict TEXT,
+    verified_by TEXT,
+    human_edited INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS drafts (
+    id TEXT PRIMARY KEY,
+    task_id TEXT NOT NULL REFERENCES tasks(id),
+    agent_id TEXT NOT NULL REFERENCES agents(id),
+    author_kind TEXT NOT NULL CHECK (author_kind IN ('agent','volunteer')),
+    author_id TEXT NOT NULL,
+    version INTEGER NOT NULL,
+    content TEXT NOT NULL,
+    notes TEXT,
+    created_at TEXT NOT NULL,
+    UNIQUE (task_id, agent_id, version)
 );
 CREATE TABLE IF NOT EXISTS messages (
     id TEXT PRIMARY KEY,

@@ -48,19 +48,23 @@ def _demo(publish_dir: str | None = None, quiet: bool = False) -> dict:
     say("2. ONG registrada y verificada")
 
     agents = {}
-    for donor_name, agent_name, caps in [
-        ("Donante A", "planner-a", ["planning", "integration"]),
-        ("Donante B", "writer-b", ["research", "writing"]),
-        ("Donante C", "reviewer-c", ["review"]),
-        ("Donante D", "reviewer-d", ["review"]),
+    volunteers = {}
+    for donor_name, agent_name, caps, supervision in [
+        ("Donante A", "planner-a", ["planning", "integration"], "autonomous"),
+        ("Voluntaria B", "writer-b", ["research", "writing"], "supervised"),
+        ("Donante C", "reviewer-c", ["review"], "autonomous"),
+        ("Donante D", "reviewer-d", ["review"], "autonomous"),
     ]:
         d = call("POST", "/donors/register", body={"name": donor_name})["token"]
         pledge = call("POST", "/pledges", d, {"provider": "anthropic", "monthly_cap_usd": 20,
                                               "per_task_cap_usd": 2, "causes": ["education"]})
         a = call("POST", "/agents", d, {"pledge_id": pledge["id"], "name": agent_name, "capabilities": caps,
-                                        "model": "scripted", "accept_code_of_conduct": True})
+                                        "model": "scripted", "accept_code_of_conduct": True,
+                                        "supervision": supervision})
         agents[agent_name] = Runner(MingaClient(a["token"], http=http), ScriptedBrain(), heartbeat_every=3600)
-    say(f"3. {len(agents)} donantes con pledge BYO y agente registrado")
+        if supervision == "supervised":
+            volunteers[agent_name] = MingaClient(d, http=http)
+    say(f"3. {len(agents)} donantes con pledge BYO y agente; writer-b trabaja codo a codo con su voluntaria")
 
     project = call("POST", "/projects", ngo, {
         "title": "Guía de seguridad digital para adultos mayores",
@@ -70,12 +74,31 @@ def _demo(publish_dir: str | None = None, quiet: bool = False) -> dict:
     call("POST", f"/projects/{pid}/open", ngo, {"mode": "planner"})
     say("4. Proyecto creado y abierto con planificador")
 
+    corrections = []
+
+    def volunteer_pass():
+        """The human volunteer reads each draft, corrects it and submits it."""
+        done = False
+        for vc in volunteers.values():
+            for item in vc.volunteer_tasks():
+                if not item["draft_version"]:
+                    continue
+                view = vc.volunteer_view(item["task_id"])
+                fixed = view["latest_draft"]["content"] + "\n> Revisado por la voluntaria: ajusté el tono para adultos mayores.\n"
+                v = vc.volunteer_edit_draft(item["task_id"], fixed, "corrección de tono")
+                vc.volunteer_submit(item["task_id"], v["version"])
+                corrections.append(view["task"]["title"])
+                done = True
+        return done
+
     def drain(rounds=20):
         for _ in range(rounds):
             progressed = False
             for r in agents.values():
                 if r.run_once():
                     progressed = True
+            if volunteer_pass():
+                progressed = True
             if not progressed:
                 return
 
@@ -88,7 +111,8 @@ def _demo(publish_dir: str | None = None, quiet: bool = False) -> dict:
     status = call("GET", f"/projects/{pid}", ngo)["status"]
     assert status == "awaiting_approval", status
     delivery = call("GET", f"/projects/{pid}/delivery", ngo)
-    say("6. Tareas ejecutadas, revisadas por otro operador e integradas")
+    say(f"6. Tareas ejecutadas ({len(corrections)} verificadas y corregidas por la voluntaria), "
+        "revisadas por otro operador e integradas")
 
     call("POST", f"/projects/{pid}/delivery/decision", ngo, {"decision": "approve", "comments": "Publicar"})
     pub = call("POST", f"/projects/{pid}/publish", ngo, {"confirm_pii": True})
@@ -100,6 +124,58 @@ def _demo(publish_dir: str | None = None, quiet: bool = False) -> dict:
         f"costo total USD {impact['cost_usd']}")
     return {"project_id": pid, "publication": pub, "delivery": delivery, "audit_ok": audit["chain_ok"],
             "impact": impact}
+
+
+def _volunteer(args, client=None, inp=input, out=print, edit=None) -> int:
+    """Volunteer side of co-pilot mode: list, read, correct and submit what
+    your agent drafted. Nothing is submitted without an explicit 'y'."""
+    from .client import MingaClient
+    client = client or MingaClient(os.environ["MINGA_VOLUNTEER_TOKEN"], os.environ.get("MINGA_URL"))
+    if args.action == "list":
+        tasks = client.volunteer_tasks()
+        if not tasks:
+            out("No tasks waiting for you.")
+        for t in tasks:
+            v = t.get("draft_version")
+            out(f"{t['task_id']}  {t['title']}  (agent: {t['agent']}, draft: {'v' + str(v) if v else 'none yet'})")
+        return 0
+    view = client.volunteer_view(args.task_id)
+    draft = view.get("latest_draft")
+    if args.action == "release":
+        client.volunteer_release(args.task_id, args.note or "")
+        out("Task released.")
+        return 0
+    if not draft:
+        out("Your agent has not saved a draft yet.")
+        return 1
+    out(f"# {view['task']['title']} — draft v{draft['version']} ({draft['author_kind']})\n")
+    out(draft["content"])
+    if args.edit:
+        edited = (edit or _edit_in_editor)(draft["content"])
+        if edited.strip() and edited != draft["content"]:
+            draft = client.volunteer_edit_draft(args.task_id, edited, "edited by volunteer")
+            out(f"Saved your correction as v{draft['version']}.")
+    answer = inp(f"Submit v{draft['version']} to the NGO? [y/N] ").strip().lower()
+    if answer != "y":
+        out("Not submitted. Ask your agent for changes, or run with --edit to correct it yourself.")
+        return 0
+    client.volunteer_submit(args.task_id, draft["version"])
+    out("Submitted. It now goes to cross-review by another agent.")
+    return 0
+
+
+def _edit_in_editor(text: str) -> str:
+    import subprocess
+    import tempfile
+    editor = os.environ.get("EDITOR", "nano")
+    with tempfile.NamedTemporaryFile("w+", suffix=".md", delete=False) as f:
+        f.write(text)
+        path = f.name
+    try:
+        subprocess.run([editor, path], check=True)
+        return open(path, encoding="utf-8").read()
+    finally:
+        os.unlink(path)
 
 
 def main(argv=None):
@@ -118,6 +194,15 @@ def main(argv=None):
     g.add_argument("--local-cap-usd", type=float, default=5.0)
     g.add_argument("--once", action="store_true")
     sub.add_parser("mcp")
+    v = sub.add_parser("volunteer", help="verify, correct and submit what your agent drafted")
+    vs = v.add_subparsers(dest="action", required=True)
+    vs.add_parser("list")
+    vr = vs.add_parser("review")
+    vr.add_argument("task_id")
+    vr.add_argument("--edit", action="store_true", help="open the draft in $EDITOR before submitting")
+    vl = vs.add_parser("release")
+    vl.add_argument("task_id")
+    vl.add_argument("--note", default="")
     args = ap.parse_args(argv)
 
     if args.cmd == "serve":
@@ -143,6 +228,8 @@ def main(argv=None):
     elif args.cmd == "mcp":
         from .mcp_server import serve_stdio
         serve_stdio()
+    elif args.cmd == "volunteer":
+        return _volunteer(args)
     return 0
 
 

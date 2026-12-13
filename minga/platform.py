@@ -17,6 +17,7 @@ from .publishers import Bundle, get_publisher, manifest_hash
 
 MAX_ATTEMPTS = 3
 LEASE_SECONDS = 15 * 60
+SUPERVISED_LEASE_SECONDS = 2 * 60 * 60  # a human is in the loop: give them time
 REPUTATION_MIN_INTERNAL = 40
 REPUTATION_MIN_PERSONAL_DATA = 60
 ROLE_SKILL = {"plan": "planning", "review": "review", "integrate": "integration"}
@@ -27,6 +28,12 @@ PLAN_FORMAT = (
     '"estimate_usd": 1.0}]}. Keys must be unique; depends_on lists keys of '
     "earlier tasks; 1 to 12 tasks; keep each task completable by one agent."
 )
+SUPERVISED_WORKFLOW = (
+    "You work side by side with your volunteer (the human who operates you). Do the work, then save it "
+    "with save_draft and show it to them. Apply their corrections and save a new draft. You cannot submit: "
+    "your volunteer verifies and submits (in MCP, call minga_request_volunteer_approval)."
+)
+AUTONOMOUS_WORKFLOW = "Do the work, report usage, then submit."
 REVIEW_FORMAT = (
     'Respond with JSON only: {"verdict": "approve" | "request_changes", '
     '"comments": "..."}. Check the work against the task instructions and the '
@@ -248,8 +255,11 @@ class Platform:
     # ----------------------------------------------------------------- agents
     def register_agent(self, actor: Actor, *, pledge_id: str, name: str, capabilities: list[str],
                        model: str | None = None, max_concurrent: int = 1,
-                       accept_code_of_conduct: bool = False, accept_dpa: bool = False) -> tuple[dict, str]:
+                       accept_code_of_conduct: bool = False, accept_dpa: bool = False,
+                       supervision: str = "supervised") -> tuple[dict, str]:
         self._require(actor, "donor")
+        if supervision not in {"supervised", "autonomous"}:
+            raise Invalid("supervision must be supervised or autonomous")
         p = self._get("pledges", pledge_id)
         if p["donor_id"] != actor.id:
             raise Forbidden("pledge belongs to another donor")
@@ -261,12 +271,13 @@ class Platform:
         aid = _id()
         with self.db.tx() as c:
             c.execute("INSERT INTO agents(id,operator_id,pledge_id,name,capabilities,model,max_concurrent,"
-                      "accepted_code_of_conduct,dpa_accepted,token_hash,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                      "accepted_code_of_conduct,dpa_accepted,supervision,token_hash,created_at) "
+                      "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
                       (aid, actor.id, pledge_id, name, json.dumps(sorted(set(capabilities))), model,
-                       max(1, min(max_concurrent, 10)), 1, 1 if accept_dpa else 0,
+                       max(1, min(max_concurrent, 10)), 1, 1 if accept_dpa else 0, supervision,
                        security.hash_token(token), self.now()))
             self._audit(c, actor.label, "agent.registered", "agent", aid,
-                        {"name": name, "capabilities": capabilities, "dpa": accept_dpa})
+                        {"name": name, "capabilities": capabilities, "dpa": accept_dpa, "supervision": supervision})
         return self._get("agents", aid), token
 
     def set_agent_status(self, actor: Actor, agent_id: str, status: str, reason: str = "") -> dict:
@@ -304,7 +315,7 @@ class Platform:
     def create_project(self, actor: Actor, *, title: str, brief: str, deliverable_type: str,
                        cause: str | None = None, sensitivity: str = "public",
                        publish_target: dict | None = None, output_license: str = "CC-BY-4.0",
-                       budget_cap_usd: float = 50.0) -> dict:
+                       budget_cap_usd: float = 50.0, require_human_verified: bool = False) -> dict:
         self._require(actor, "ngo_member")
         org = self._get("organizations", actor.org_id)
         if org["status"] != "verified":
@@ -318,10 +329,11 @@ class Platform:
         now = self.now()
         with self.db.tx() as c:
             c.execute("INSERT INTO projects(id,org_id,title,brief,deliverable_type,cause,sensitivity,publish_target,"
-                      "output_license,budget_cap_usd,created_by,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                      "output_license,budget_cap_usd,require_human_verified,created_by,created_at,updated_at) "
+                      "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                       (pid, actor.org_id, title, brief, deliverable_type, cause, sensitivity,
                        json.dumps(publish_target or {"kind": "filesystem"}), output_license, budget_cap_usd,
-                       actor.id, now, now))
+                       1 if require_human_verified else 0, actor.id, now, now))
             self._audit(c, actor.label, "project.created", "project", pid, {"title": title, "sensitivity": sensitivity})
         return self.project_view(pid)
 
@@ -504,6 +516,8 @@ class Platform:
             return "cause not in pledge"
         if pledge["org_allowlist"] and project["org_id"] not in pledge["org_allowlist"]:
             return "organization not in pledge allowlist"
+        if project["require_human_verified"] and agent["supervision"] != "supervised":
+            return "project requires volunteer-verified work (supervised agents only)"
         if agent["operator_id"] in task["excluded_operators"]:
             return "operator excluded (cannot review own work)"
         if project["sensitivity"] == "personal_data":
@@ -563,7 +577,7 @@ class Platform:
             why = self._eligibility(agent, pledge, t, project, org)
             if why:
                 raise Conflict(f"cannot claim: {why}")
-            lease = _iso(self.clock() + timedelta(seconds=self.lease_seconds))
+            lease = self._lease_for(actor.id)
             cur = c.execute("UPDATE tasks SET status='claimed', claimed_by=?, lease_expires_at=?, version=version+1, "
                             "updated_at=? WHERE id=? AND status='open' AND version=?",
                             (actor.id, lease, self.now(), task_id, t["version"]))
@@ -571,6 +585,11 @@ class Platform:
                 raise Conflict("task was claimed by someone else")
             self._audit(c, actor.label, "task.claimed", "task", task_id, {"lease_expires_at": lease})
         return self._get("tasks", task_id)
+
+    def _lease_for(self, agent_id: str) -> str:
+        a = self.db.conn.execute("SELECT supervision FROM agents WHERE id=?", (agent_id,)).fetchone()
+        seconds = SUPERVISED_LEASE_SECONDS if a and a["supervision"] == "supervised" else self.lease_seconds
+        return _iso(self.clock() + timedelta(seconds=seconds))
 
     def _owned_task(self, actor: Actor, task_id: str) -> dict:
         self._require(actor, "agent")
@@ -584,7 +603,7 @@ class Platform:
 
     def heartbeat(self, actor: Actor, task_id: str) -> dict:
         self._owned_task(actor, task_id)
-        lease = _iso(self.clock() + timedelta(seconds=self.lease_seconds))
+        lease = self._lease_for(actor.id)
         with self.db.tx() as c:
             c.execute("UPDATE tasks SET lease_expires_at=?, updated_at=? WHERE id=?", (lease, self.now(), task_id))
         self._touch(actor.id)
@@ -601,7 +620,10 @@ class Platform:
         return self._get("tasks", task_id)
 
     def task_context(self, actor: Actor, task_id: str) -> dict:
-        t = self._owned_task(actor, task_id)
+        return self._context_for(self._owned_task(actor, task_id))
+
+    def _context_for(self, t: dict) -> dict:
+        agent = self._get("agents", t["claimed_by"])
         project = self._get("projects", t["project_id"])
         inputs = []
         for dep_id in t["depends_on"]:
@@ -621,6 +643,9 @@ class Platform:
             "task": {"id": t["id"], "kind": t["kind"], "title": t["title"], "attempts": t["attempts"],
                      "lease_expires_at": t["lease_expires_at"], "estimate_usd": t["estimate_usd"]},
             "response_format": {"plan": PLAN_FORMAT, "review": REVIEW_FORMAT}.get(t["kind"], "Markdown"),
+            "supervision": agent["supervision"],
+            "workflow": (SUPERVISED_WORKFLOW if agent["supervision"] == "supervised" else AUTONOMOUS_WORKFLOW),
+            "latest_draft": self._latest_draft(t["id"], agent["id"]),
             **security.untrusted_envelope({
                 "project": {"title": project["title"], "brief": project["brief"],
                             "deliverable_type": project["deliverable_type"],
@@ -667,6 +692,15 @@ class Platform:
 
     def submit(self, actor: Actor, task_id: str, content: str, notes: str = "") -> dict:
         t = self._owned_task(actor, task_id)
+        agent = self._get("agents", actor.id)
+        if agent["supervision"] == "supervised":
+            raise Forbidden("supervised agent: save a draft (save_draft); your volunteer verifies, corrects "
+                            "and submits it")
+        return self._submit_core(actor, t, content, notes)
+
+    def _submit_core(self, actor: Actor, t: dict, content: str, notes: str = "",
+                     verified_by: str | None = None, human_edited: bool = False) -> dict:
+        task_id = t["id"]
         if not content or not content.strip():
             raise Invalid("empty submission")
         if len(content) > 200_000:
@@ -693,8 +727,10 @@ class Platform:
                 c.execute("UPDATE projects SET status='plan_review', plan=?, updated_at=? WHERE id=?",
                           (json.dumps(plan), self.now(), project["id"]))
                 self._audit(c, actor.label, "plan.submitted", "project", project["id"], {"tasks": len(plan["tasks"])})
+                self._mark_verified(c, sid, verified_by, human_edited)
             elif t["kind"] == "review":
                 self._apply_review(c, actor, agent, t, content, sid)
+                self._mark_verified(c, sid, verified_by, human_edited)
             else:
                 c.execute("INSERT INTO submissions(id,task_id,agent_id,content,content_hash,notes,created_at) "
                           "VALUES (?,?,?,?,?,?,?)", (sid, task_id, actor.id, content, security.sha256(content), notes,
@@ -706,6 +742,7 @@ class Platform:
                                   reviews_task_id=task_id, reviews_submission_id=sid,
                                   excluded_operators=[agent["operator_id"]], estimate_usd=0.5)
                 self._audit(c, actor.label, "task.submitted", "task", task_id, {"submission_id": sid})
+                self._mark_verified(c, sid, verified_by, human_edited)
         return {"submission_id": sid, "task": self._get("tasks", task_id)}
 
     def _apply_review(self, c, actor: Actor, reviewer: dict, review_task: dict, content: str, sid: str):
@@ -784,6 +821,121 @@ class Platform:
                 raise Invalid("action must be retry or cancel")
             self._audit(c, actor.label, f"escalation.{action}", "task", task_id, {"comments": comments})
         return self._get("tasks", task_id)
+
+    # ------------------------------------------------- volunteer co-pilot mode
+    def _mark_verified(self, c, submission_id: str, verified_by: str | None, human_edited: bool):
+        if verified_by:
+            c.execute("UPDATE submissions SET verified_by=?, human_edited=? WHERE id=?",
+                      (verified_by, 1 if human_edited else 0, submission_id))
+
+    def _latest_draft(self, task_id: str, agent_id: str) -> dict | None:
+        return self._one("SELECT * FROM drafts WHERE task_id=? AND agent_id=? ORDER BY version DESC LIMIT 1",
+                         (task_id, agent_id))
+
+    def _insert_draft(self, c, t: dict, author_kind: str, author_id: str, content: str, notes: str) -> dict:
+        if not content or not content.strip():
+            raise Invalid("empty draft")
+        if len(content) > 200_000:
+            raise Invalid("draft too large (200k chars max)")
+        leaks = security.scan_for_secrets(content + "\n" + (notes or ""))
+        if leaks:
+            raise Invalid(f"draft blocked: looks like it contains credentials ({', '.join(leaks)})")
+        agent_id = t["claimed_by"]
+        row = c.execute("SELECT COALESCE(MAX(version),0) v FROM drafts WHERE task_id=? AND agent_id=?",
+                        (t["id"], agent_id)).fetchone()
+        version = row["v"] + 1
+        did = _id()
+        c.execute("INSERT INTO drafts(id,task_id,agent_id,author_kind,author_id,version,content,notes,created_at) "
+                  "VALUES (?,?,?,?,?,?,?,?,?)", (did, t["id"], agent_id, author_kind, author_id, version, content,
+                                                 notes, self.now()))
+        c.execute("UPDATE tasks SET lease_expires_at=?, updated_at=? WHERE id=?",
+                  (self._lease_for(agent_id), self.now(), t["id"]))
+        self._audit(c, f"{author_kind}:{author_id}", "draft.saved", "task", t["id"], {"version": version})
+        return {"task_id": t["id"], "version": version, "author_kind": author_kind}
+
+    def save_draft(self, actor: Actor, task_id: str, content: str, notes: str = "") -> dict:
+        """Agent saves its work for the volunteer to verify (any agent may use
+        drafts; supervised agents must)."""
+        t = self._owned_task(actor, task_id)
+        with self.db.tx() as c:
+            return self._insert_draft(c, t, "agent", actor.id, content, notes)
+
+    def get_draft(self, actor: Actor, task_id: str) -> dict | None:
+        t = self._owned_task(actor, task_id)
+        return self._latest_draft(t["id"], actor.id)
+
+    def _volunteer_task(self, actor: Actor, task_id: str) -> dict:
+        self._require(actor, "donor")
+        t = self._get("tasks", task_id)
+        if t["status"] != "claimed" or not t["claimed_by"]:
+            raise Conflict("task is not being worked on by one of your agents")
+        agent = self._get("agents", t["claimed_by"])
+        if agent["operator_id"] != actor.id:
+            raise Forbidden("this task is held by an agent you do not operate")
+        if t["lease_expires_at"] < self.now():
+            self.expire_leases()
+            raise Conflict("lease expired")
+        return t
+
+    def volunteer_tasks(self, actor: Actor) -> list[dict]:
+        """Tasks my agents hold right now, with their latest draft."""
+        self._require(actor, "donor")
+        self.expire_leases()
+        rows = self._all("SELECT t.*, a.name AS agent_name, a.supervision FROM tasks t JOIN agents a "
+                         "ON a.id=t.claimed_by WHERE t.status='claimed' AND a.operator_id=? ORDER BY t.updated_at",
+                         (actor.id,))
+        out = []
+        for t in rows:
+            d = self._latest_draft(t["id"], t["claimed_by"])
+            out.append({"task_id": t["id"], "title": t["title"], "kind": t["kind"], "project_id": t["project_id"],
+                        "agent": t["agent_name"], "supervision": t["supervision"],
+                        "lease_expires_at": t["lease_expires_at"],
+                        "draft_version": d["version"] if d else None,
+                        "draft_author": d["author_kind"] if d else None})
+        return out
+
+    def volunteer_view(self, actor: Actor, task_id: str) -> dict:
+        t = self._volunteer_task(actor, task_id)
+        ctx = self._context_for(t)
+        ctx["drafts"] = self._all("SELECT version, author_kind, notes, created_at FROM drafts WHERE task_id=? AND "
+                                  "agent_id=? ORDER BY version", (t["id"], t["claimed_by"]))
+        return ctx
+
+    def volunteer_edit_draft(self, actor: Actor, task_id: str, content: str, notes: str = "") -> dict:
+        t = self._volunteer_task(actor, task_id)
+        with self.db.tx() as c:
+            return self._insert_draft(c, t, "volunteer", actor.id, content, notes)
+
+    def volunteer_submit(self, actor: Actor, task_id: str, draft_version: int) -> dict:
+        """The human volunteer verifies a specific draft version and submits it.
+        Pinning the version means they approve exactly what they read."""
+        t = self._volunteer_task(actor, task_id)
+        d = self._latest_draft(t["id"], t["claimed_by"])
+        if not d:
+            raise Conflict("no draft to submit")
+        if d["version"] != draft_version:
+            raise Conflict(f"draft changed: latest is v{d['version']}, you reviewed v{draft_version}")
+        edited = self.db.conn.execute("SELECT 1 FROM drafts WHERE task_id=? AND agent_id=? AND author_kind='volunteer' "
+                                      "LIMIT 1", (t["id"], t["claimed_by"])).fetchone() is not None
+        agent_actor = Actor(kind="agent", id=t["claimed_by"], operator_id=actor.id)
+        res = self._submit_core(agent_actor, t, d["content"], d["notes"] or "", verified_by=actor.id,
+                                human_edited=edited)
+        with self.db.tx() as c:
+            self._audit(c, actor.label, "volunteer.verified_submit", "task", t["id"],
+                        {"draft_version": draft_version, "human_edited": edited})
+        return res
+
+    def volunteer_release(self, actor: Actor, task_id: str, note: str = "") -> dict:
+        t = self._volunteer_task(actor, task_id)
+        return self.release(Actor(kind="agent", id=t["claimed_by"], operator_id=actor.id), task_id, note)
+
+    def _verification_stats(self, project_id: str) -> dict:
+        r = self.db.conn.execute(
+            "SELECT COUNT(*) total, SUM(CASE WHEN verified_by IS NOT NULL THEN 1 ELSE 0 END) verified, "
+            "SUM(human_edited) edited FROM submissions s JOIN tasks t ON t.id=s.task_id WHERE t.project_id=?",
+            (project_id,)).fetchone()
+        return {"submissions": r["total"], "verified_by_volunteer": r["verified"] or 0,
+                "corrected_by_volunteer": r["edited"] or 0}
 
     # --------------------------------------------------------------- messages
     def _insert_message(self, c, project_id, task_id, author_kind, author_id, kind, body, reply_to=None) -> str:
@@ -881,6 +1033,7 @@ class Platform:
             "human_approval": [a for a in self._all("SELECT principal_id, stage, decision, created_at FROM approvals "
                                                      "WHERE project_id=? ORDER BY created_at", (project_id,))],
             "contributors": [{"agent": c_["name"], "model": c_["model"]} for c_ in contributors],
+            "volunteer_verification": self._verification_stats(project_id),
             "content_sha256": security.sha256(d["content"]),
             "cost_usd": round(self.project_spent(project_id), 4),
             "published_at": self.now(),

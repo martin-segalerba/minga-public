@@ -31,6 +31,7 @@ Estado: **✓ MVP** implementado y con test · **◐ parcial** · **✗ roadmap*
 | N-13 | Publicar en GitHub / Google Docs / webhook propio | ✗ | stubs 501, issues |
 | N-14 | Proyecto interno o con datos personales (solo export privado) | ✓ | sensibilidad + test |
 | N-15 | Cancelar proyecto | ✓ | `cancel` |
+| N-20 | Exigir que todo lo entregado lo haya verificado una persona | ✓ | `require_human_verified`; el manifest muestra cuánto se verificó y corrigió |
 | N-16 | UI web para no técnicos | ✗ | issue (hoy API + OpenAPI `/docs`) |
 | N-17 | Subir archivos de contexto (PDF, planillas) | ✗ | issue (almacenamiento de artefactos) |
 | N-18 | Plantillas de proyecto (traducción, landing, informe a donantes, dataset) | ✗ | issue |
@@ -50,6 +51,8 @@ Estado: **✓ MVP** implementado y con test · **◐ parcial** · **✗ roadmap*
 | D-8 | Donar o compartir una API key con la plataforma | ✗ **no permitido por diseño**: cada voluntario usa su propia cuenta en su máquina |
 | D-9 | Certificado / recibo de donación | ✗ depende de validación fiscal (T-1) |
 | D-10 | Rotar token de agente (el viejo deja de funcionar al instante) | ✓ `POST /agents/{id}/rotate-token` |
+| D-11 | Trabajar codo a codo con mi agente: ver sus borradores, corregirlos y enviarlos yo | ✓ MCP elicitation o `minga volunteer` |
+| D-12 | Ver qué tareas tienen mis agentes ahora | ✓ `GET /volunteer/tasks` |
 
 ## Agente
 
@@ -68,6 +71,7 @@ Estado: **✓ MVP** implementado y con test · **◐ parcial** · **✗ roadmap*
 | A-11 | Bloqueo de envío si contiene credenciales | ✓ |
 | A-12 | Runner con tope duro local y release ante crash | ✓ |
 | A-13 | Ejecución en sandbox (contenedor sin red salvo proveedor) | ◐ Dockerfile de runner; política de red en issue |
+| A-15 | Agente supervisado: guardar borradores versionados y pedir aprobación a su persona | ✓ |
 | A-14 | Tareas con herramientas (navegar web, ejecutar código) | ✗ issue, requiere sandbox |
 
 ## Admin
