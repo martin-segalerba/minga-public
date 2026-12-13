@@ -125,17 +125,10 @@ def scan_for_secrets(text: str) -> list[str]:
     return [name for name, pat in _SECRET_PATTERNS if pat.search(text)]
 
 
-# Very small PII heuristic used to warn on `public` projects. Not a DLP system;
-# tracked as an issue for a proper classifier.
-_PII_PATTERNS = [
-    ("email", re.compile(r"\b[\w.+-]+@[\w-]+\.[\w.-]+\b")),
-    ("phone", re.compile(r"\+?\d[\d\s\-]{8,}\d")),
-    ("dni_ar", re.compile(r"\b\d{2}\.?\d{3}\.?\d{3}\b")),
-]
-
-
 def scan_for_pii(text: str) -> list[str]:
-    return [name for name, pat in _PII_PATTERNS if pat.search(text)]
+    """Kinds of personal data found (local heuristic classifier, see classify.py)."""
+    from .classify import pii_kinds
+    return pii_kinds(text)
 
 
 AGENT_POLICY = (

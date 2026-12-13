@@ -37,6 +37,8 @@ STATUS = {
     "published": "Publicada",
     "cancelled": "Cancelado",
 }
+PII_LABEL = {"email": "emails", "phone": "teléfonos", "dni": "números de DNI", "cuit_cuil": "CUIT o CUIL",
+             "cbu": "CBU", "iban": "IBAN", "card": "números de tarjeta", "ssn_us": "números de seguro social"}
 FORMAT_LABEL = {
     "markdown": "Markdown", "text": "Texto plano", "html": "Página web (HTML)", "docx": "Word (.docx)",
     "google_doc": "Google Docs (en Drive)", "csv": "Planilla CSV", "json": "Datos JSON",
@@ -338,7 +340,7 @@ def register_ngo_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = 
                        f'{_e(FORMAT_LABEL.get(d["format"], d["format"]))}: {_e(d["format_error"])}. '
                        'Pedí cambios para que los agentes la corrijan.</p>')
         if d["pii_warnings"]:
-            out.append(f'<p class="warn">Puede tener datos personales: {_e(", ".join(d["pii_warnings"]))}. '
+            out.append(f'<p class="warn">Puede tener datos personales: {_e(", ".join(PII_LABEL.get(k, k) for k in d["pii_warnings"]))}. '
                        'Revisalo antes de publicar.</p>')
         out.append(f'<details><summary>Ver el texto (lo escribieron los agentes)</summary><pre>{_e(d["content"])}'
                    '</pre></details>')

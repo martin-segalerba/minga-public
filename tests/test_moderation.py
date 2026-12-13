@@ -30,8 +30,8 @@ def test_agent_message_reported_then_hidden(world):
     other_member = world.p.add_ngo_member(world.admin_actor, member.org_id, "Otra", None)[1]
     world.p.file_report(world.p.authenticate(other_member), "message", msg["id"], "harmful")
 
-    queue = world.p.list_reports(world.admin_actor)
-    assert queue[0]["open_reporters"] == 2 and queue[0]["entity"]["author_kind"] == "agent"
+    queue = world.p.list_reports(world.admin_actor)  # two members plus the automatic detection (#17)
+    assert queue[0]["open_reporters"] == 3 and queue[0]["entity"]["author_kind"] == "agent"
     world.p.resolve_report(world.admin_actor, rep["id"], "hide_message", "manipulación")
     assert world.p.list_reports(world.admin_actor) == []  # both reports on the message were closed
     shown = [m for m in world.p.list_messages(member, proj["id"]) if m["id"] == msg["id"]][0]

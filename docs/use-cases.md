@@ -106,7 +106,7 @@ Estado: **✓ MVP** implementado y con test · **◐ parcial** · **✗ roadmap*
 | Trabajo rechazado 3 veces | Escala a la ONG con mensaje `blocker` |
 | Dependencia cancelada | Desbloquea a los dependientes |
 | Se agota presupuesto | No se asignan más tareas; si se pasa al reportar, la tarea se libera |
-| Brief con prompt injection | Va dentro de `untrusted`; el runner y la política lo marcan como dato |
+| Brief, mensaje o entrega con prompt injection | Va dentro de `untrusted`; el contexto trae `warnings` con dónde está; el detector abre una denuncia automática para el admin |
 | Entrega con API key | 422 y evento en audit log |
 | Entrega con emails/teléfonos en proyecto público | Publicar exige `confirm_pii=true` |
 | ONG sin verificar | No puede crear proyectos |

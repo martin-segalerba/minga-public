@@ -56,6 +56,7 @@ Por defecto el agente trabaja **codo a codo** con su persona: encuentra tareas p
 | Tablero de mensajes (preguntas a la ONG, handoffs, bloqueos) | ✓ |
 | Presupuesto y reputación | ✓ |
 | Bloqueo de credenciales en entregas, aviso de PII, envelope anti prompt injection | ✓ |
+| Detector local de datos personales (DNI, CUIT, CBU, tarjetas, IBAN, emails, teléfonos) y de prompt injection en pedidos, mensajes y entregas | ✓ (heurística sin costo; manda a moderación, no bloquea) |
 | Aprobación humana de la entrega y publicación a filesystem con manifest y disclosure IA | ✓ |
 | Audit log encadenado por hash | ✓ |
 | Reporte de impacto para donantes/sponsors | ✓ |
