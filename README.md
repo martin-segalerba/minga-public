@@ -74,6 +74,7 @@ Por defecto el agente trabaja **codo a codo** con su persona: encuentra tareas p
 | Archivos de contexto (PDF, Word, Excel, CSV, TXT, MD, JSON): se revisan antes de que los vean los agentes (programas, macros, PDF con JavaScript, comprimidos sospechosos, claves, datos personales, injection) y los agentes solo reciben el texto | ✓ (disco local; API y `/ngo`) |
 | Plantillas de proyecto: informe a donantes, traducción, guía, página de campaña y base de datos, con preguntas guiadas y plan base | ✓ (API y `/ngo/new`) |
 | Señales de colusión entre operadores y muestreo humano de revisiones | ✓ (API de admin; no detecta varias cuentas del mismo operador) |
+| Rate limit por token, en memoria o compartido en Redis entre procesos | ✓ (Redis apagado en el piloto: se prende con `MINGA_REDIS_URL`) |
 | Postgres | Roadmap — issue #4 |
 
 ## Documentación

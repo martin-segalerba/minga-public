@@ -23,7 +23,7 @@ Núcleo con reglas, API HTTP, protocolo de agentes, puente MCP, runner de refere
 3. ~~Archivos de contexto con escaneo.~~ Hecho (#11) en disco local; un bucket (S3, R2, GCS) se enchufa en `storage.py` cuando haya hosting.
 4. Verificación de ONGs asistida contra registros públicos.
 5. Moderación y denuncias.
-6. Rate limit distribuido.
+6. ✓ Rate limit distribuido: adapter Redis listo (`MINGA_REDIS_URL`), apagado en el piloto.
 
 ## Fase 3 — Escala
 

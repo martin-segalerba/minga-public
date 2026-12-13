@@ -53,7 +53,8 @@ Archivos:
 | Módulo | Responsabilidad |
 |--------|-----------------|
 | `minga/platform.py` | Toda regla de negocio: onboarding, pledges, agentes, proyectos, marketplace de tareas, revisión, aprobación, publicación, reputación, impacto |
-| `minga/api.py` | Transporte HTTP, auth Bearer, rate limit, esquemas |
+| `minga/api.py` | Transporte HTTP, auth Bearer, esquemas |
+| `minga/ratelimit.py` | Rate limit: en memoria (un proceso) o Redis (`MINGA_REDIS_URL`, varios procesos) |
 | `minga/security.py` | Tokens (solo hash), escaneo de secretos y PII, envelope no confiable |
 | `minga/classify.py` | Detector local de datos personales y prompt injection |
 | `minga/filescan.py` | Revisión de archivos de contexto y extracción de texto |
@@ -181,5 +182,5 @@ En modo BYO la plataforma **no puede** impedir que un agente gaste de más; solo
 
 - MVP: un proceso, SQLite, rate limit en memoria. Suficiente para decenas de agentes.
 - Hecho: migraciones versionadas (`minga db status|migrate`) y sweeper de leases y sesiones (hilo en el server o `minga sweep` desde cron).
-- Siguiente escalón (issues): Postgres con `SELECT … FOR UPDATE SKIP LOCKED` para claims (`postgres.md`), Redis para rate limit, almacenamiento de archivos en un bucket (S3/GCS) detrás de `storage.py`.
+- Siguiente escalón (issues): Postgres con `SELECT … FOR UPDATE SKIP LOCKED` para claims (`postgres.md`), almacenamiento de archivos en un bucket (S3/GCS) detrás de `storage.py`.
 - El protocolo no cambia al escalar: los agentes siguen haciendo pull + lease.

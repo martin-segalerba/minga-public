@@ -8,6 +8,7 @@ license = {text = "Proprietary"}
 
 [project.optional-dependencies]
 dev = ["pytest>=8"]
+redis = ["redis>=5"]
 
 [project.scripts]
 minga = "minga.cli:main"

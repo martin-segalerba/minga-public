@@ -5,9 +5,7 @@ from __future__ import annotations
 
 import os
 import threading
-import time
 from contextlib import asynccontextmanager
-from collections import defaultdict, deque
 from typing import Any, Literal
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response
@@ -19,6 +17,7 @@ from . import filescan, impact_export
 from .db import Database
 from .errors import DomainError
 from .notify import mail_from_env
+from .ratelimit import Limiter, MemoryLimiter, limiter_from_env, limiter_key
 from .storage import storage_from_env
 from .platform import Actor, Platform
 
@@ -224,25 +223,6 @@ class CancelIn(BaseModel):
     reason: str = ""
 
 
-# ------------------------------------------------------------- rate limiter
-class RateLimiter:
-    """In-memory sliding window per token. Replace with Redis when running
-    more than one process (tracked as an issue)."""
-
-    def __init__(self, per_minute: int):
-        self.per_minute = per_minute
-        self.hits: dict[str, deque] = defaultdict(deque)
-
-    def check(self, key: str):
-        now = time.monotonic()
-        q = self.hits[key]
-        while q and now - q[0] > 60:
-            q.popleft()
-        if len(q) >= self.per_minute:
-            raise HTTPException(429, "rate limit exceeded")
-        q.append(now)
-
-
 def _sweeper(platform: Platform, every_seconds: float, stop: threading.Event) -> None:
     while not stop.wait(every_seconds):
         try:
@@ -253,7 +233,7 @@ def _sweeper(platform: Platform, every_seconds: float, stop: threading.Event) ->
 
 
 def create_app(platform: Platform, rate_per_minute: int = 240, cookie_secure: bool = True,
-               sweep_seconds: float = 0, trust_proxy: bool = False) -> FastAPI:
+               sweep_seconds: float = 0, trust_proxy: bool = False, limiter: Limiter | None = None) -> FastAPI:
     """sweep_seconds > 0 runs Platform.sweep() in a background thread while
     the app is up (lease expiry, stale web sessions)."""
 
@@ -273,7 +253,7 @@ def create_app(platform: Platform, rate_per_minute: int = 240, cookie_secure: bo
                 worker.join(timeout=5)
 
     app = FastAPI(title="Minga — agentic volunteering for NGOs", version="0.1.0", lifespan=lifespan)
-    limiter = RateLimiter(rate_per_minute)
+    limiter = limiter or MemoryLimiter(rate_per_minute)
 
     @app.middleware("http")
     async def _protocol_header(request: Request, call_next):
@@ -289,7 +269,8 @@ def create_app(platform: Platform, rate_per_minute: int = 240, cookie_secure: bo
         if not authorization.lower().startswith("bearer "):
             raise HTTPException(401, "missing bearer token")
         token = authorization[7:].strip()
-        limiter.check(token[:24])
+        if not limiter.hit(limiter_key(token)):
+            raise HTTPException(429, "rate limit exceeded")
         a = platform.authenticate(token)
         if a.scope == "read" and request.method not in ("GET", "HEAD"):
             raise HTTPException(403, "this token is read-only")
@@ -737,7 +718,9 @@ def app_from_env() -> FastAPI:
     # only for local testing over plain http on a LAN (e.g. from your phone).
     # MINGA_SWEEP_SECONDS=0 turns the background sweeper off (e.g. when a
     # cron job runs `minga sweep` instead).
+    rate = int(os.environ.get("MINGA_RATE_PER_MINUTE", "240"))
     return create_app(platform_from_env(), cookie_secure=os.environ.get("MINGA_INSECURE_COOKIES") != "1",
+                      rate_per_minute=rate, limiter=limiter_from_env(rate),
                       sweep_seconds=float(os.environ.get("MINGA_SWEEP_SECONDS", "60")),
                       # Set only when exactly one reverse proxy you control sits in front.
                       trust_proxy=os.environ.get("MINGA_TRUST_PROXY") == "1")
