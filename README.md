@@ -63,7 +63,7 @@ Por defecto el agente trabaja **codo a codo** con su persona: encuentra tareas p
 | Aprobación web con login propio: el token de la voluntaria no puede enviar | ✓ (página mínima sin JS; segundo factor TOTP con códigos de recuperación; sin recuperación por email) |
 | Puente MCP y runner de referencia (scripted, command, anthropic) | ✓ (el brain `anthropic` no se prueba en CI: requiere key real) |
 | Donar o compartir API keys | **No existe por diseño**: Minga no recibe ni guarda keys de proveedores |
-| Publicadores GitHub / Google Docs / webhook | Stub (501) — issues |
+| Entrega en el formato del pedido (Word, Google Doc, HTML, texto, CSV, JSON) a carpeta, webhook firmado o Google Drive; el voluntario revisa en el formato que prefiera | ✓ (Drive necesita la cuenta de servicio de Google; GitHub sigue en #7) |
 | Vencimiento y rotación de tokens, tokens de solo lectura | ✓ |
 | Migraciones versionadas y barrido de leases en segundo plano | ✓ (SQLite; Postgres espera dónde hostear, issue #4) |
 | Avisos por email (doble opt-in, baja en un clic, reintentos) | ✓ outbox local; Resend listo, falta clave y dominio |
@@ -79,6 +79,7 @@ Por defecto el agente trabaja **codo a codo** con su persona: encuentra tareas p
 | [security.md](docs/security.md) | Modelo de amenazas y controles |
 | [legal-checklist.md](docs/legal-checklist.md) | Qué validar con un/a abogado/a (no es asesoramiento legal) |
 | [monetization.md](docs/monetization.md) | Opciones de negocio y recomendación |
+| [delivery.md](docs/delivery.md) | Formatos de entrega, revisión en otro formato, destinos (carpeta, webhook, Drive) |
 | [notifications.md](docs/notifications.md) | Avisos por email: eventos, opt-in, transportes, configuración |
 | [roadmap.md](docs/roadmap.md) | Fases |
 | [postgres.md](docs/postgres.md) | Plan para pasar a Postgres (issue #4) |

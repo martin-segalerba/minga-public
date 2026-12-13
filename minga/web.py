@@ -230,7 +230,12 @@ def register_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = True
         newer = (f'<p class="warn">Tu agente guardó una versión más nueva (v{_e(v["newer_version"])}). '
                  f'Pedile que vuelva a pedir aprobación.</p>') if v["newer_version"] else ""
         hidden = f'<input type="hidden" name="csrf" value="{_e(csrf)}">'
-        body = (msg + head + newer +
+        rid = _e(r["id"])
+        downloads = (f'<p>Bajalo para revisarlo como prefieras: <a href="/approve/{rid}/file/docx">Word</a> · '
+                     f'<a href="/approve/{rid}/file/html">página web</a> · <a href="/approve/{rid}/file/text">texto</a>'
+                     f' · <a href="/approve/{rid}/file/markdown">Markdown</a>. La ONG lo recibe como '
+                     f'{_e(v["project"].get("format", "markdown"))}.</p>')
+        body = (msg + head + newer + downloads +
                 f'<h2>Lo que se va a enviar</h2><p>Podés corregirlo acá antes de aprobar.</p>'
                 f'<form method="post" action="/approve/{_e(r["id"])}">{hidden}'
                 f'<input type="hidden" name="decision" value="approve">'
@@ -249,6 +254,22 @@ def register_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = True
         if not s:
             return _login_page()
         return detail(*s, request_id)
+
+    @app.get("/approve/{request_id}/file/{fmt}", include_in_schema=False)
+    def approve_file(request_id: str, fmt: str, request: Request):
+        s = session(request)
+        if not s:
+            return _login_page()
+        if fmt not in ("docx", "html", "text", "markdown", "csv", "json"):
+            return _page("No encontrado", '<p class="err">Formato desconocido.</p>', 404)
+        try:
+            rendered, name = P.approval_file(s[0], request_id, fmt)
+        except DomainError as exc:
+            return _page("No disponible", f'<p class="err">{_e(exc.message)}</p><a href="/approve">Volver</a>',
+                         exc.status)
+        return Response(rendered.data, media_type=rendered.mime, headers={
+            "Content-Disposition": f'attachment; filename="{name}"', "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "no-store"})
 
     @app.post("/approve/{request_id}", include_in_schema=False)
     async def approve_decide(request_id: str, request: Request):

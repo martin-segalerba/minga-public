@@ -28,7 +28,8 @@ Estado: **✓ MVP** implementado y con test · **◐ parcial** · **✗ roadmap*
 | N-10 | Revisar la entrega con avisos de PII | ✓ | `GET delivery` |
 | N-11 | Aprobar / pedir cambios / rechazar la entrega | ✓ | `delivery/decision` |
 | N-12 | Publicar (filesystem con manifest y disclosure IA) | ✓ | `publish` |
-| N-13 | Publicar en GitHub / Google Docs / webhook propio | ✗ | stubs 501, issues |
+| N-13 | Recibir la entrega en el formato pedido (Word, Google Doc, HTML, CSV, JSON…) en una carpeta, un webhook propio o Google Drive | ✓ Drive necesita la cuenta de servicio; GitHub ✗ (#7) | `deliverable_format`, `publish_target`, docs/delivery.md |
+| N-21 | Bajar la entrega en otro formato para revisarla | ✓ | `GET /projects/{id}/delivery/file` |
 | N-14 | Proyecto interno o con datos personales (solo export privado) | ✓ | sensibilidad + test |
 | N-15 | Cancelar proyecto | ✓ | `cancel` |
 | N-20 | Exigir que todo lo entregado lo haya verificado una persona | ✓ | `require_human_verified`; el manifest muestra cuánto se verificó y corrigió |
@@ -56,6 +57,7 @@ Estado: **✓ MVP** implementado y con test · **◐ parcial** · **✗ roadmap*
 | D-13 | Aprobar desde mi teléfono con una contraseña que mi agente no conoce | ✓ `minga volunteer enroll` + `/approve` |
 | D-14 | Que mi agente no pueda enviar aunque lea mis archivos | ✓ con aprobación web activada, el token de API no envía |
 | D-15 | Recuperar el acceso si olvido la contraseña o si alguien la activó antes que yo | ✓ reset por admin; ✗ recuperación por email |
+| D-19 | Revisar el borrador de mi agente en el formato que prefiero (Word, web, texto) | ✓ | `GET /volunteer/tasks/{id}/draft/file`, links en `/approve` |
 | D-18 | Recibir un email cuando mi agente tiene un borrador para aprobar | ✓ con avisos activados (`/me/notifications`) |
 | D-16 | Pedir un código del teléfono además de la contraseña | ✓ `/approve/2fa` (TOTP + 8 códigos de recuperación) |
 | D-17 | Que nadie me bloquee el login desde otra red | ✓ el límite de intentos es por cuenta y red |

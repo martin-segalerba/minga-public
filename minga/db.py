@@ -331,6 +331,12 @@ def _notifications(conn: sqlite3.Connection) -> None:
                  "ON notifications(principal_id, event, entity_id, created_at)")
 
 
+def _deliverable_format(conn: sqlite3.Connection) -> None:
+    _add_column("projects", "deliverable_format", "TEXT NOT NULL DEFAULT 'markdown'")(conn)
+    _add_column("projects", "publish_secret", "TEXT")(conn)
+    _add_column("publications", "format", "TEXT")(conn)
+
+
 # (version, name, step). Append only. Every step must be safe on a database
 # created before schema_migrations existed (the baseline is idempotent).
 MIGRATIONS: list[tuple[int, str, Callable[[sqlite3.Connection], None]]] = [
@@ -341,6 +347,7 @@ MIGRATIONS: list[tuple[int, str, Callable[[sqlite3.Connection], None]]] = [
     (4, "NGO registry checks and imported registries (#13)", _registry_checks),
     (5, "token expiry and scoped tokens (#9)", _token_expiry),
     (6, "email notifications outbox and opt-in (#6)", _notifications),
+    (7, "deliverable format and webhook secret (#8)", _deliverable_format),
 ]
 
 LATEST_VERSION = MIGRATIONS[-1][0]

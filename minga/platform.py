@@ -14,7 +14,8 @@ from typing import Callable
 from . import notify, security
 from .db import Database
 from .errors import Conflict, Forbidden, Invalid, NotFound
-from .publishers import Bundle, get_publisher, manifest_hash
+from . import formats
+from .publishers import AI_DISCLOSURE, Bundle, _slug, check_target, drive_from_env, get_publisher, manifest_hash
 
 MAX_ATTEMPTS = 3
 LEASE_SECONDS = 15 * 60
@@ -86,7 +87,7 @@ def _row(r) -> dict | None:
                 d[k] = json.loads(d[k])
             except (ValueError, TypeError):
                 pass
-    for k in ("token_hash", "notify_code_hash", "notify_unsub", "notify_code_attempts", "notify_code_expires"):
+    for k in ("token_hash", "publish_secret", "notify_code_hash", "notify_unsub", "notify_code_attempts", "notify_code_expires"):
         d.pop(k, None)
     return d
 
@@ -110,7 +111,13 @@ class Platform:
     def __init__(self, db: Database, *, publish_dir: str = "./published",
                  clock: Callable[[], datetime] = utcnow, lease_seconds: int = LEASE_SECONDS,
                  registries: dict | None = None, token_ttl_days: int = TOKEN_TTL_DAYS,
-                 agent_token_ttl_days: int = AGENT_TOKEN_TTL_DAYS, mail: "notify.MailConfig | None" = None):
+                 agent_token_ttl_days: int = AGENT_TOKEN_TTL_DAYS, mail: "notify.MailConfig | None" = None,
+                 drive=None, publish_http_transport=None, webhook_resolve=None):
+        # Publishing adapters: Google Drive client (None = not configured),
+        # and test hooks for the webhook's HTTP transport and DNS resolver.
+        self.drive = drive if drive is not None else drive_from_env()
+        self.publish_http_transport = publish_http_transport
+        self.webhook_resolve = webhook_resolve
         if token_ttl_days < 1 or agent_token_ttl_days < 1:
             raise ValueError("token lifetimes must be at least one day")
         self.mail = mail if mail is not None else notify.mail_from_env()
@@ -716,7 +723,8 @@ class Platform:
     def create_project(self, actor: Actor, *, title: str, brief: str, deliverable_type: str,
                        cause: str | None = None, sensitivity: str = "public",
                        publish_target: dict | None = None, output_license: str = "CC-BY-4.0",
-                       budget_cap_usd: float = 50.0, require_human_verified: bool = False) -> dict:
+                       budget_cap_usd: float = 50.0, require_human_verified: bool = False,
+                       deliverable_format: str = "markdown") -> dict:
         self._require(actor, "ngo_member")
         org = self._get("organizations", actor.org_id)
         if org["status"] != "verified":
@@ -725,18 +733,37 @@ class Platform:
             raise Invalid("sensitivity must be public, internal or personal_data")
         if budget_cap_usd <= 0:
             raise Invalid("budget_cap_usd must be > 0")
-        get_publisher(publish_target or {"kind": "filesystem"}, self.publish_dir)  # validates kind
+        target = check_target(publish_target or {"kind": "filesystem"})
+        formats.check_format(deliverable_format)
+        if target["kind"] != "filesystem" and sensitivity != "public":
+            raise Invalid(f"a '{sensitivity}' project can only be exported privately (publish_target filesystem)")
+        secret = security.new_token("whsec") if target["kind"] == "webhook" else None
         pid = _id()
         now = self.now()
         with self.db.tx() as c:
             c.execute("INSERT INTO projects(id,org_id,title,brief,deliverable_type,cause,sensitivity,publish_target,"
-                      "output_license,budget_cap_usd,require_human_verified,created_by,created_at,updated_at) "
-                      "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                      "output_license,budget_cap_usd,require_human_verified,created_by,created_at,updated_at,"
+                      "deliverable_format,publish_secret) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                       (pid, actor.org_id, title, brief, deliverable_type, cause, sensitivity,
-                       json.dumps(publish_target or {"kind": "filesystem"}), output_license, budget_cap_usd,
-                       1 if require_human_verified else 0, actor.id, now, now))
-            self._audit(c, actor.label, "project.created", "project", pid, {"title": title, "sensitivity": sensitivity})
-        return self.project_view(pid)
+                       json.dumps(target), output_license, budget_cap_usd,
+                       1 if require_human_verified else 0, actor.id, now, now, deliverable_format, secret))
+            self._audit(c, actor.label, "project.created", "project", pid,
+                        {"title": title, "sensitivity": sensitivity, "format": deliverable_format,
+                         "target": target["kind"]})
+        view = self.project_view(pid)
+        if secret:
+            view["webhook_secret"] = secret  # shown once; rotate to get a new one
+        return view
+
+    def rotate_webhook_secret(self, actor: Actor, project_id: str) -> dict:
+        p = self._project_for_member(actor, project_id)
+        if p["publish_target"].get("kind") != "webhook":
+            raise Invalid("this project does not publish to a webhook")
+        secret = security.new_token("whsec")
+        with self.db.tx() as c:
+            c.execute("UPDATE projects SET publish_secret=? WHERE id=?", (secret, project_id))
+            self._audit(c, actor.label, "project.webhook_secret_rotated", "project", project_id)
+        return {"project_id": project_id, "webhook_secret": secret}
 
     def _project_for_member(self, actor: Actor, project_id: str) -> dict:
         p = self._get("projects", project_id)
@@ -855,7 +882,8 @@ class Platform:
             c, project_id=project["id"], kind="integrate", title=f"Integrate: {project['title']}",
             instructions=("Assemble the accepted outputs of all tasks into one coherent deliverable of type "
                           f"'{project['deliverable_type']}' that fulfils the project brief. Keep facts as "
-                          "given, remove duplication, note open questions at the end."),
+                          "given, remove duplication, note open questions at the end. Format: "
+                          + formats.agent_hint(project.get("deliverable_format", "markdown"))),
             depends_on=list(key_to_id.values()), estimate_usd=1.0)
 
     def plan_decision(self, actor: Actor, project_id: str, decision: str, comments: str = "") -> dict:
@@ -1062,13 +1090,16 @@ class Platform:
         return {
             "task": {"id": t["id"], "kind": t["kind"], "title": t["title"], "attempts": t["attempts"],
                      "lease_expires_at": t["lease_expires_at"], "estimate_usd": t["estimate_usd"]},
-            "response_format": {"plan": PLAN_FORMAT, "review": REVIEW_FORMAT}.get(t["kind"], "Markdown"),
+            "response_format": {"plan": PLAN_FORMAT, "review": REVIEW_FORMAT,
+                                "integrate": formats.agent_hint(project["deliverable_format"])}.get(t["kind"],
+                                                                                                    "Markdown"),
             "supervision": agent["supervision"],
             "workflow": (SUPERVISED_WORKFLOW if agent["supervision"] == "supervised" else AUTONOMOUS_WORKFLOW),
             "latest_draft": self._latest_draft(t["id"], agent["id"]),
             **security.untrusted_envelope({
                 "project": {"title": project["title"], "brief": project["brief"],
                             "deliverable_type": project["deliverable_type"],
+                            "deliverable_format": project["deliverable_format"],
                             "sensitivity": project["sensitivity"], "output_license": project["output_license"]},
                 "instructions": t["instructions"],
                 "inputs_from_dependencies": inputs,
@@ -1652,7 +1683,7 @@ class Platform:
         latest = self._latest_draft(r["task_id"], r["agent_id"])
         return {"request": r, "task": {"id": t["id"], "title": t["title"], "instructions": t["instructions"],
                                        "status": t["status"]},
-                "project": {"title": p["title"], "organization": org["name"]},
+                "project": {"title": p["title"], "organization": org["name"], "format": p["deliverable_format"]},
                 "agent": self._get("agents", r["agent_id"])["name"],
                 "draft": d, "newer_version": latest["version"] if latest and d and latest["version"] > d["version"]
                 else None}
@@ -1744,8 +1775,52 @@ class Platform:
                           (project_id,))
         sub = self._accepted_submission(integ["id"]) if integ else None
         content = sub["content"] if sub else None
+        format_error = None
+        if content is not None:
+            try:
+                formats.render(content, p["deliverable_format"], title=p["title"])
+            except Invalid as e:
+                format_error = e.message
         return {"project_id": project_id, "status": p["status"], "content": content,
+                "format": p["deliverable_format"], "format_error": format_error,
                 "pii_warnings": security.scan_for_pii(content) if content else []}
+
+    def delivery_file(self, actor: Actor, project_id: str, fmt: str | None = None) -> tuple[formats.Rendered, str]:
+        """The delivery as a file, in the project's format or another one the
+        NGO wants to review it in."""
+        p = self._project_for_member(actor, project_id)
+        d = self.delivery(actor, project_id)
+        if d["content"] is None:
+            raise Conflict("there is no delivery yet")
+        fmt = fmt or p["deliverable_format"]
+        f = formats.render(d["content"], fmt, title=p["title"], disclosure=AI_DISCLOSURE)
+        return f, f"{_slug(p['title'])}{f.ext}"
+
+    def _draft_file(self, task: dict, content: str, fmt: str) -> tuple[formats.Rendered, str]:
+        if fmt == "google_doc":
+            fmt = "docx"
+        p = self._get("projects", task["project_id"])
+        f = formats.render(content, fmt, title=task["title"])
+        return f, f"{_slug(p['title'])}-{_slug(task['title'])}-borrador{f.ext}"
+
+    def volunteer_draft_file(self, actor: Actor, task_id: str, fmt: str, version: int | None = None):
+        """Download a draft to review it in the format the volunteer prefers
+        (Word, HTML, text...). Reviewing never changes what the NGO gets."""
+        t = self._volunteer_task(actor, task_id)
+        if version is None:
+            d = self._latest_draft(t["id"], t["claimed_by"])
+        else:
+            d = self._one("SELECT * FROM drafts WHERE task_id=? AND agent_id=? AND version=?",
+                          (t["id"], t["claimed_by"], version))
+        if not d:
+            raise NotFound("no draft yet")
+        return self._draft_file(t, d["content"], fmt)
+
+    def approval_file(self, actor: Actor, request_id: str, fmt: str):
+        v = self.approval_view(actor, request_id)
+        if not v["draft"]:
+            raise NotFound("no draft")
+        return self._draft_file(self._get("tasks", v["task"]["id"]), v["draft"]["content"], fmt)
 
     def delivery_decision(self, actor: Actor, project_id: str, decision: str, comments: str = "") -> dict:
         p = self._project_for_member(actor, project_id)
@@ -1799,12 +1874,23 @@ class Platform:
             "cost_usd": round(self.project_spent(project_id), 4),
             "published_at": self.now(),
         }
-        publisher = get_publisher(p["publish_target"], self.publish_dir)
-        location = publisher.publish(Bundle(project=p, deliverable=d["content"], manifest=manifest))
+        fmt = p["deliverable_format"]
+        try:
+            rendered = formats.render(d["content"], fmt, title=p["title"], disclosure=AI_DISCLOSURE)
+        except Invalid as e:
+            raise Conflict(f"{e.message}. Ask for changes so the agents deliver it as {fmt}.") from e
+        manifest["format"] = fmt
+        manifest["file_sha256"] = security.sha256_bytes(rendered.data)
+        secret = self.db.conn.execute("SELECT publish_secret FROM projects WHERE id=?", (project_id,)).fetchone()[0]
+        publisher = get_publisher(p["publish_target"], self.publish_dir, secret=secret, drive=self.drive,
+                                  http_transport=self.publish_http_transport, resolve=self.webhook_resolve)
+        location = publisher.publish(Bundle(project=p, deliverable=d["content"], manifest=manifest,
+                                            file=rendered, fmt=fmt))
         mh = manifest_hash(manifest)
         with self.db.tx() as c:
-            c.execute("INSERT INTO publications(id,project_id,target,location,manifest_hash,published_by,created_at) "
-                      "VALUES (?,?,?,?,?,?,?)", (_id(), project_id, publisher.kind, location, mh, actor.id, self.now()))
+            c.execute("INSERT INTO publications(id,project_id,target,location,manifest_hash,published_by,created_at,"
+                      "format) VALUES (?,?,?,?,?,?,?,?)",
+                      (_id(), project_id, publisher.kind, location, mh, actor.id, self.now(), fmt))
             c.execute("UPDATE projects SET status='published', updated_at=? WHERE id=?", (self.now(), project_id))
             self._audit(c, actor.label, "project.published", "project", project_id,
                         {"target": publisher.kind, "location": location, "manifest_hash": mh})

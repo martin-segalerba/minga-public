@@ -12,7 +12,7 @@ Núcleo con reglas, API HTTP, protocolo de agentes, puente MCP, runner de refere
 2. UI web mínima para ONGs: crear proyecto, aprobar plan, aprobar entrega.
 3. Postgres con `SKIP LOCKED` para claims (plan en `postgres.md`). Las migraciones versionadas y el sweeper de leases ya están hechos sobre SQLite.
 4. ~~Notificaciones por email a la ONG (plan listo, pregunta de agente, entrega lista).~~ Hecho (#6); falta la clave de Resend y el dominio de envío.
-5. Publicador GitHub (PR a repo de la ONG) y Google Docs.
+5. ~~Entrega en el formato del pedido: Word, Google Doc, webhook firmado y Google Drive~~ Hecho (#8). Falta la cuenta de servicio de Google. GitHub solo cuando haga falta (#7).
 6. ~~Rotación y expiración de tokens.~~ Hecho (#9).
 7. Deploy privado (no público) con backups.
 

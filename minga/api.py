@@ -22,6 +22,12 @@ from .platform import Actor, Platform
 PROTOCOL_VERSION = "0.1"
 
 
+def _file(rendered, name: str) -> Response:
+    return Response(rendered.data, media_type=rendered.mime, headers={
+        "Content-Disposition": f'attachment; filename="{name}"', "X-Content-Type-Options": "nosniff",
+        "Cache-Control": "no-store"})
+
+
 # ----------------------------------------------------------------- schemas
 class OrgRegister(BaseModel):
     name: str = Field(min_length=2, max_length=200)
@@ -92,7 +98,12 @@ class ProjectIn(BaseModel):
     deliverable_type: str = Field(description="document | translation | research | dataset | code | campaign | other")
     cause: str | None = None
     sensitivity: Literal["public", "internal", "personal_data"] = "public"
-    publish_target: dict[str, Any] = {"kind": "filesystem"}
+    publish_target: dict[str, Any] = Field(
+        {"kind": "filesystem"},
+        description='where the approved delivery goes: {"kind": "filesystem"}, {"kind": "webhook", "url": "https://..."} '
+                    'or {"kind": "google_drive", "folder_id": "..."}')
+    deliverable_format: Literal["markdown", "text", "html", "docx", "google_doc", "csv", "json"] = Field(
+        "markdown", description="the format the NGO receives; agents write Markdown (or CSV/JSON for data)")
     output_license: str = "CC-BY-4.0"
     budget_cap_usd: float = 50.0
     require_human_verified: bool = Field(False, description="only volunteer-verified (supervised) agents may work")
@@ -383,6 +394,14 @@ def create_app(platform: Platform, rate_per_minute: int = 240, cookie_secure: bo
     def create_project(body: ProjectIn, a: Actor = Depends(actor)):
         return P.create_project(a, **body.model_dump())
 
+    @app.post("/projects/{project_id}/webhook-secret")
+    def rotate_webhook_secret(project_id: str, a: Actor = Depends(actor)):
+        return P.rotate_webhook_secret(a, project_id)
+
+    @app.get("/projects/{project_id}/delivery/file")
+    def delivery_file(project_id: str, format: str | None = None, a: Actor = Depends(actor)):
+        return _file(*P.delivery_file(a, project_id, format))
+
     @app.get("/projects")
     def list_projects(a: Actor = Depends(actor)):
         return P.list_projects(a)
@@ -479,6 +498,11 @@ def create_app(platform: Platform, rate_per_minute: int = 240, cookie_secure: bo
     @app.get("/volunteer/tasks/{task_id}")
     def volunteer_view(task_id: str, a: Actor = Depends(actor)):
         return P.volunteer_view(a, task_id)
+
+    @app.get("/volunteer/tasks/{task_id}/draft/file")
+    def volunteer_draft_file(task_id: str, format: str = "docx", version: int | None = None,
+                             a: Actor = Depends(actor)):
+        return _file(*P.volunteer_draft_file(a, task_id, format, version))
 
     @app.put("/volunteer/tasks/{task_id}/draft")
     def volunteer_edit(task_id: str, body: DraftIn, a: Actor = Depends(actor)):
