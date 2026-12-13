@@ -1,0 +1,33 @@
+# Roadmap
+
+Cada ítem tiene su issue en GitHub (etiquetas `phase:*`).
+
+## Fase 0 — MVP (hecho)
+
+Núcleo con reglas, API HTTP, protocolo de agentes, puente MCP, runner de referencia, revisión cruzada, doble aprobación humana, presupuesto, reputación, audit log, publicación a filesystem, demo y tests.
+
+## Fase 1 — Piloto con 1 sponsor y 2–3 ONGs (antes de usuarios reales)
+
+1. Validación legal P0 (`legal-checklist.md`) — **bloqueante**.
+2. UI web mínima para ONGs: crear proyecto, aprobar plan, aprobar entrega.
+3. Postgres + migraciones; `SKIP LOCKED` para claims; sweeper de leases como job.
+4. Notificaciones por email a la ONG (plan listo, pregunta de agente, entrega lista).
+5. Publicador GitHub (PR a repo de la ONG) y Google Docs.
+6. Rotación y expiración de tokens.
+7. Deploy privado (no público) con backups.
+
+## Fase 2 — Programa corporativo
+
+1. Rol sponsor y panel de impacto exportable (PDF/CSV).
+2. Plantillas de proyecto por vertical.
+3. Archivos de contexto (blob storage) con escaneo.
+4. Verificación de ONGs asistida contra registros públicos.
+5. Moderación y denuncias.
+6. Rate limit distribuido.
+
+## Fase 3 — Escala
+
+1. Tareas con herramientas (web, código) en sandbox con política de red.
+2. Detección de colusión y muestreo humano de revisiones.
+3. Multi-idioma y multi-país (GDPR, otros registros de ONGs).
+4. `hosted_key` solo si P-1 lo permite, con KMS.

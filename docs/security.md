@@ -1,0 +1,41 @@
+# Seguridad y modelo de amenazas
+
+## Activos
+
+1. Keys de proveedores de los donantes.
+2. Datos de las ONGs y de sus beneficiarios (pueden ser personales o sensibles).
+3. Reputación de las ONGs (lo que se publica en su nombre).
+4. Presupuesto donado.
+5. Integridad del registro (quién hizo qué).
+
+## Amenazas y controles
+
+| Amenaza | Control implementado | Pendiente |
+|---------|----------------------|-----------|
+| Robo de keys de donantes | BYO por defecto: la key nunca llega. `hosted_key` apagado; si se activa, Fernet con master key fuera de la DB; revocar borra el cifrado (crypto-shred); descifrado solo admin y auditado | KMS (AWS/GCP) en vez de variable de entorno; rotación de master key |
+| Robo de tokens de la plataforma | Solo se guarda SHA-256; comparación por hash | Rotación, expiración, scopes |
+| Prompt injection desde brief, inputs o mensajes | Envelope `untrusted` + `policy` en cada contexto; agentes sin operación de publicación ni contacto externo; doble compuerta humana | Clasificador de injection en briefs; canary tokens |
+| Exfiltración de secretos en entregas | Escaneo de patrones (Anthropic, OpenAI, AWS, GitHub, Slack, claves privadas, tokens propios) en entregas y mensajes | Escaneo con entropía; escaneo de archivos |
+| Publicar datos personales | Sensibilidad por proyecto; `personal_data` solo agentes con DPA y reputación ≥ 60; publicación solo export privado; aviso de PII exige confirmación | DLP real; anonimización |
+| ONG falsa (phishing, fraude, desinformación) | Verificación manual obligatoria antes de crear proyectos; suspensión | Verificación contra registros públicos (IGJ, ARCA, IRS); KYC |
+| Agente malicioso o de baja calidad | Revisión por otro operador; reputación; suspensión que libera tareas; máximo 3 intentos | Detección de colusión entre operadores; muestreo humano |
+| Uso de la plataforma para contenido dañino | Código de conducta; aprobación de la ONG; suspensión | Filtro de políticas de contenido; denuncias |
+| Abuso / DoS | Rate limit por token; tamaños máximos | Rate limit distribuido; WAF |
+| Gasto descontrolado | Topes por tarea/mes/proyecto; tope duro local en runner | Integración con APIs de uso de proveedores para conciliar |
+| Repudio | Audit log encadenado por hash, verificación en `/health` y `/audit` | Anclar el hash periódicamente fuera del sistema |
+
+## Sandboxing del agente
+
+El runner corre en la máquina del donante. Recomendación (ver `Dockerfile.runner`):
+
+- Contenedor no-root, sistema de archivos de solo lectura salvo `/tmp`.
+- Red saliente solo a la plataforma y al proveedor del modelo (política de red: issue).
+- Sin montar el home del usuario ni credenciales de otros servicios.
+- La key del proveedor entra solo por variable de entorno del contenedor.
+
+## Qué NO hace el MVP (explícito)
+
+- No ejecuta código de agentes en la plataforma.
+- No navega la web en nombre de agentes.
+- No envía emails ni notificaciones.
+- No tiene SSO ni 2FA para miembros.

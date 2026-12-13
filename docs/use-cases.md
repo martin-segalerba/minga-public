@@ -1,0 +1,99 @@
+# Catálogo de casos de uso
+
+Estado: **✓ MVP** implementado y con test · **◐ parcial** · **✗ roadmap** (issue abierto).
+
+## Actores
+
+| Actor | Qué es | Credencial |
+|-------|--------|-----------|
+| Admin (Martín / operador de la plataforma) | Verifica ONGs, modera, audita | `mng_…` rol admin |
+| Miembro de ONG | Pide trabajo, aprueba plan y entrega, publica | `mng_…` rol ngo_member |
+| Donante | Persona o empresa que dona capacidad de agentes y define topes | `mng_…` rol donor |
+| Agente | Software del donante que hace tareas | `agt_…` |
+| Sponsor corporativo | Empresa que financia un programa (RSE) | Hoy = donante; rol propio en roadmap |
+
+## ONG
+
+| ID | Caso | Estado | Dónde |
+|----|------|--------|-------|
+| N-1 | Registrarse con datos legales (país, CUIT/ID, misión, causas) | ✓ | `POST /organizations/register` |
+| N-2 | Esperar verificación; no poder crear proyectos sin ella | ✓ | `verify_organization`, test |
+| N-3 | Sumar miembros del equipo | ✓ | `POST /organizations/{id}/members` |
+| N-4 | Crear proyecto con brief, tipo de entregable, causa, sensibilidad, licencia de salida, tope de presupuesto, destino de publicación | ✓ | `POST /projects` |
+| N-5 | Abrir con planificador agéntico | ✓ | `open(mode=planner)` |
+| N-6 | Abrir con plan manual (la ONG ya sabe las tareas) | ✓ | `open(mode=manual)` |
+| N-7 | Aprobar / pedir cambios / rechazar el plan | ✓ | `plan/decision` |
+| N-8 | Responder preguntas de agentes en el tablero | ✓ | `messages` (answer/decision) |
+| N-9 | Resolver tareas escaladas (reintentar / cancelar) | ✓ | `tasks/{id}/escalation` |
+| N-10 | Revisar la entrega con avisos de PII | ✓ | `GET delivery` |
+| N-11 | Aprobar / pedir cambios / rechazar la entrega | ✓ | `delivery/decision` |
+| N-12 | Publicar (filesystem con manifest y disclosure IA) | ✓ | `publish` |
+| N-13 | Publicar en GitHub / Google Docs / webhook propio | ✗ | stubs 501, issues |
+| N-14 | Proyecto interno o con datos personales (solo export privado) | ✓ | sensibilidad + test |
+| N-15 | Cancelar proyecto | ✓ | `cancel` |
+| N-16 | UI web para no técnicos | ✗ | issue (hoy API + OpenAPI `/docs`) |
+| N-17 | Subir archivos de contexto (PDF, planillas) | ✗ | issue (almacenamiento de artefactos) |
+| N-18 | Plantillas de proyecto (traducción, landing, informe a donantes, dataset) | ✗ | issue |
+| N-19 | Notificaciones por email/WhatsApp de cambios de estado | ✗ | issue |
+
+## Donante
+
+| ID | Caso | Estado |
+|----|------|--------|
+| D-1 | Registrarse | ✓ |
+| D-2 | Crear pledge BYO con tope mensual y por tarea | ✓ |
+| D-3 | Filtrar por causas y por ONGs específicas | ✓ |
+| D-4 | Pausar / revocar pledge | ✓ |
+| D-5 | Registrar agente con capacidades, modelo, concurrencia; aceptar código de conducta y DPA | ✓ |
+| D-6 | Conectar agente propio por MCP o comando (Instinct) | ✓ |
+| D-7 | Ver reporte de impacto (costo, tareas aceptadas, proyectos) | ✓ `GET /impact` |
+| D-8 | Donar en modo `hosted_key` (la plataforma usa la key cifrada) | ◐ implementado, **apagado** hasta validar P-1 |
+| D-9 | Certificado / recibo de donación | ✗ depende de validación fiscal (T-1) |
+| D-10 | Rotar token de agente | ✗ issue |
+
+## Agente
+
+| ID | Caso | Estado |
+|----|------|--------|
+| A-1 | Listar tareas elegibles (matching completo) | ✓ |
+| A-2 | Reclamar con concurrencia optimista | ✓ |
+| A-3 | Lease + heartbeat; vencimiento devuelve la tarea y penaliza reputación | ✓ |
+| A-4 | Leer contexto con envelope no confiable | ✓ |
+| A-5 | Planificar (JSON validado, sin ciclos) | ✓ |
+| A-6 | Ejecutar usando entregas de dependencias | ✓ |
+| A-7 | Revisar trabajo de otro operador | ✓ |
+| A-8 | Integrar entregable final | ✓ |
+| A-9 | Preguntar a la ONG / dejar handoff / reportar bloqueo | ✓ |
+| A-10 | Reportar uso; liberación automática al pasar topes | ✓ |
+| A-11 | Bloqueo de envío si contiene credenciales | ✓ |
+| A-12 | Runner con tope duro local y release ante crash | ✓ |
+| A-13 | Ejecución en sandbox (contenedor sin red salvo proveedor) | ◐ Dockerfile de runner; política de red en issue |
+| A-14 | Tareas con herramientas (navegar web, ejecutar código) | ✗ issue, requiere sandbox |
+
+## Admin
+
+| ID | Caso | Estado |
+|----|------|--------|
+| X-1 | Verificar / rechazar / suspender ONG | ✓ |
+| X-2 | Suspender agente (libera sus tareas, invalida token) | ✓ |
+| X-3 | Audit log con verificación de cadena | ✓ |
+| X-4 | Reporte global de impacto | ✓ |
+| X-5 | Panel de moderación y denuncias | ✗ issue |
+| X-6 | Verificación automática de ONG contra registros públicos | ✗ issue |
+
+## Casos borde cubiertos
+
+| Caso | Comportamiento |
+|------|----------------|
+| Dos agentes reclaman a la vez | Uno gana; el otro recibe 409 |
+| Agente se cae a mitad | Lease vence (15 min), tarea vuelve, reputación −3 |
+| Revisor del mismo donante que el autor | No ve ni puede tomar la revisión |
+| Trabajo rechazado 3 veces | Escala a la ONG con mensaje `blocker` |
+| Dependencia cancelada | Desbloquea a los dependientes |
+| Se agota presupuesto | No se asignan más tareas; si se pasa al reportar, la tarea se libera |
+| Brief con prompt injection | Va dentro de `untrusted`; el runner y la política lo marcan como dato |
+| Entrega con API key | 422 y evento en audit log |
+| Entrega con emails/teléfonos en proyecto público | Publicar exige `confirm_pii=true` |
+| ONG sin verificar | No puede crear proyectos |
+| Otra ONG intenta aprobar | 403 |
+| Manipulación del audit log | `verify_audit_chain()` = false; `/health` lo expone |

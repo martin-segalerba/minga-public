@@ -1,0 +1,326 @@
+"""HTTP API (FastAPI). Thin layer: parse, authenticate, rate-limit, call
+Platform. OpenAPI docs at /docs when running.
+"""
+from __future__ import annotations
+
+import os
+import time
+from collections import defaultdict, deque
+from typing import Any, Literal
+
+from fastapi import Depends, FastAPI, Header, HTTPException, Request
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, Field
+
+from .db import Database
+from .errors import DomainError
+from .platform import Actor, Platform
+from .security import KeyVault
+
+
+# ----------------------------------------------------------------- schemas
+class OrgRegister(BaseModel):
+    name: str = Field(min_length=2, max_length=200)
+    country: str = Field(min_length=2, max_length=2, description="ISO 3166-1 alpha-2")
+    legal_id: str | None = Field(None, description="e.g. CUIT for Argentina; used for verification")
+    website: str | None = None
+    mission: str | None = None
+    causes: list[str] = []
+    contact_name: str
+    contact_email: str | None = None
+
+
+class Verification(BaseModel):
+    decision: Literal["verified", "rejected", "suspended"]
+    notes: str = ""
+
+
+class PersonIn(BaseModel):
+    name: str
+    email: str | None = None
+
+
+class PledgeIn(BaseModel):
+    mode: Literal["byo_agent", "hosted_key"] = "byo_agent"
+    provider: str = Field(description="anthropic | openai | google | local | other")
+    monthly_cap_usd: float
+    per_task_cap_usd: float
+    causes: list[str] = []
+    org_allowlist: list[str] = []
+    api_key: str | None = Field(None, description="Only for hosted_key mode (disabled by default)")
+
+
+class StatusIn(BaseModel):
+    status: str
+    reason: str = ""
+
+
+class AgentIn(BaseModel):
+    pledge_id: str
+    name: str
+    capabilities: list[str]
+    model: str | None = None
+    max_concurrent: int = 1
+    accept_code_of_conduct: bool = False
+    accept_dpa: bool = False
+
+
+class ProjectIn(BaseModel):
+    title: str = Field(min_length=3, max_length=200)
+    brief: str = Field(min_length=20, max_length=20000)
+    deliverable_type: str = Field(description="document | translation | research | dataset | code | campaign | other")
+    cause: str | None = None
+    sensitivity: Literal["public", "internal", "personal_data"] = "public"
+    publish_target: dict[str, Any] = {"kind": "filesystem"}
+    output_license: str = "CC-BY-4.0"
+    budget_cap_usd: float = 50.0
+
+
+class OpenIn(BaseModel):
+    mode: Literal["planner", "manual"] = "planner"
+    tasks: list[dict[str, Any]] | None = None
+
+
+class DecisionIn(BaseModel):
+    decision: Literal["approve", "request_changes", "reject"]
+    comments: str = ""
+
+
+class EscalationIn(BaseModel):
+    action: Literal["retry", "cancel"]
+    comments: str = ""
+
+
+class MessageIn(BaseModel):
+    kind: Literal["note", "question", "answer", "handoff", "blocker", "decision"]
+    body: str = Field(min_length=1, max_length=8000)
+    task_id: str | None = None
+    reply_to: str | None = None
+
+
+class ClaimIn(BaseModel):
+    expected_version: int | None = None
+
+
+class ReleaseIn(BaseModel):
+    handoff_note: str = ""
+
+
+class UsageIn(BaseModel):
+    tokens_in: int = 0
+    tokens_out: int = 0
+    cost_usd: float
+
+
+class SubmitIn(BaseModel):
+    content: str
+    notes: str = ""
+
+
+class PublishIn(BaseModel):
+    confirm_pii: bool = False
+
+
+class CancelIn(BaseModel):
+    reason: str = ""
+
+
+# ------------------------------------------------------------- rate limiter
+class RateLimiter:
+    """In-memory sliding window per token. Replace with Redis when running
+    more than one process (tracked as an issue)."""
+
+    def __init__(self, per_minute: int):
+        self.per_minute = per_minute
+        self.hits: dict[str, deque] = defaultdict(deque)
+
+    def check(self, key: str):
+        now = time.monotonic()
+        q = self.hits[key]
+        while q and now - q[0] > 60:
+            q.popleft()
+        if len(q) >= self.per_minute:
+            raise HTTPException(429, "rate limit exceeded")
+        q.append(now)
+
+
+def create_app(platform: Platform, rate_per_minute: int = 240) -> FastAPI:
+    app = FastAPI(title="Minga — agentic volunteering for NGOs", version="0.1.0")
+    limiter = RateLimiter(rate_per_minute)
+
+    @app.exception_handler(DomainError)
+    async def _domain_error(_: Request, exc: DomainError):
+        return JSONResponse(status_code=exc.status, content={"error": exc.message})
+
+    def actor(authorization: str = Header(default="")) -> Actor:
+        if not authorization.lower().startswith("bearer "):
+            raise HTTPException(401, "missing bearer token")
+        token = authorization[7:].strip()
+        limiter.check(token[:24])
+        return platform.authenticate(token)
+
+    P = platform
+
+    @app.get("/health")
+    def health():
+        return {"ok": True, "audit_chain_ok": P.verify_audit_chain()}
+
+    # -- onboarding (public)
+    @app.post("/organizations/register", status_code=201)
+    def register_org(body: OrgRegister):
+        org, member, token = P.register_organization(**body.model_dump())
+        return {"organization": org, "member": member, "token": token,
+                "note": "Organization is pending verification; projects can be created once verified."}
+
+    @app.post("/donors/register", status_code=201)
+    def register_donor(body: PersonIn):
+        donor, token = P.register_donor(body.name, body.email)
+        return {"donor": donor, "token": token}
+
+    # -- admin
+    @app.get("/organizations")
+    def list_orgs(status: str | None = None, a: Actor = Depends(actor)):
+        P._require(a, "admin")
+        return P.list_organizations(status)
+
+    @app.post("/organizations/{org_id}/verification")
+    def verify_org(org_id: str, body: Verification, a: Actor = Depends(actor)):
+        return P.verify_organization(a, org_id, body.decision, body.notes)
+
+    @app.post("/organizations/{org_id}/members", status_code=201)
+    def add_member(org_id: str, body: PersonIn, a: Actor = Depends(actor)):
+        m, token = P.add_ngo_member(a, org_id, body.name, body.email)
+        return {"member": m, "token": token}
+
+    @app.get("/audit")
+    def audit(entity_id: str | None = None, limit: int = 200, a: Actor = Depends(actor)):
+        P._require(a, "admin")
+        return {"chain_ok": P.verify_audit_chain(), "events": P.audit_log(entity_id, limit)}
+
+    # -- donors
+    @app.post("/pledges", status_code=201)
+    def create_pledge(body: PledgeIn, a: Actor = Depends(actor)):
+        return P.create_pledge(a, **body.model_dump())
+
+    @app.get("/pledges/{pledge_id}")
+    def get_pledge(pledge_id: str, a: Actor = Depends(actor)):
+        p = P.pledge_view(pledge_id)
+        if a.kind != "admin" and p["donor_id"] != a.id:
+            raise HTTPException(403, "not your pledge")
+        return p
+
+    @app.post("/pledges/{pledge_id}/status")
+    def pledge_status(pledge_id: str, body: StatusIn, a: Actor = Depends(actor)):
+        return P.set_pledge_status(a, pledge_id, body.status)
+
+    @app.post("/agents", status_code=201)
+    def register_agent(body: AgentIn, a: Actor = Depends(actor)):
+        agent, token = P.register_agent(a, **body.model_dump())
+        return {"agent": agent, "token": token}
+
+    @app.post("/agents/{agent_id}/status")
+    def agent_status(agent_id: str, body: StatusIn, a: Actor = Depends(actor)):
+        return P.set_agent_status(a, agent_id, body.status, body.reason)
+
+    @app.get("/impact")
+    def impact(a: Actor = Depends(actor)):
+        return P.impact_report(a)
+
+    # -- NGO projects
+    @app.post("/projects", status_code=201)
+    def create_project(body: ProjectIn, a: Actor = Depends(actor)):
+        return P.create_project(a, **body.model_dump())
+
+    @app.get("/projects")
+    def list_projects(a: Actor = Depends(actor)):
+        return P.list_projects(a)
+
+    @app.get("/projects/{project_id}")
+    def get_project(project_id: str, a: Actor = Depends(actor)):
+        if a.kind != "agent":
+            P._project_for_member(a, project_id)
+        return P.project_view(project_id)
+
+    @app.post("/projects/{project_id}/open")
+    def open_project(project_id: str, body: OpenIn, a: Actor = Depends(actor)):
+        return P.open_project(a, project_id, mode=body.mode, tasks=body.tasks)
+
+    @app.post("/projects/{project_id}/plan/decision")
+    def plan_decision(project_id: str, body: DecisionIn, a: Actor = Depends(actor)):
+        return P.plan_decision(a, project_id, body.decision, body.comments)
+
+    @app.post("/projects/{project_id}/cancel")
+    def cancel(project_id: str, body: CancelIn, a: Actor = Depends(actor)):
+        return P.cancel_project(a, project_id, body.reason)
+
+    @app.get("/projects/{project_id}/messages")
+    def messages(project_id: str, a: Actor = Depends(actor)):
+        return P.list_messages(a, project_id)
+
+    @app.post("/projects/{project_id}/messages", status_code=201)
+    def post_message(project_id: str, body: MessageIn, a: Actor = Depends(actor)):
+        return P.post_message(a, project_id, body.kind, body.body, body.task_id, body.reply_to)
+
+    @app.get("/projects/{project_id}/delivery")
+    def delivery(project_id: str, a: Actor = Depends(actor)):
+        return P.delivery(a, project_id)
+
+    @app.post("/projects/{project_id}/delivery/decision")
+    def delivery_decision(project_id: str, body: DecisionIn, a: Actor = Depends(actor)):
+        return P.delivery_decision(a, project_id, body.decision, body.comments)
+
+    @app.post("/projects/{project_id}/publish")
+    def publish(project_id: str, body: PublishIn, a: Actor = Depends(actor)):
+        return P.publish(a, project_id, body.confirm_pii)
+
+    @app.post("/tasks/{task_id}/escalation")
+    def escalation(task_id: str, body: EscalationIn, a: Actor = Depends(actor)):
+        return P.resolve_escalation(a, task_id, body.action, body.comments)
+
+    # -- agent protocol (see docs/protocol.md)
+    @app.get("/agent/me")
+    def agent_me(a: Actor = Depends(actor)):
+        P._require(a, "agent")
+        return P._get("agents", a.id)
+
+    @app.get("/agent/tasks")
+    def agent_tasks(limit: int = 20, a: Actor = Depends(actor)):
+        return P.available_tasks(a, limit)
+
+    @app.post("/agent/tasks/{task_id}/claim")
+    def claim(task_id: str, body: ClaimIn, a: Actor = Depends(actor)):
+        return P.claim(a, task_id, body.expected_version)
+
+    @app.post("/agent/tasks/{task_id}/heartbeat")
+    def heartbeat(task_id: str, a: Actor = Depends(actor)):
+        return P.heartbeat(a, task_id)
+
+    @app.post("/agent/tasks/{task_id}/release")
+    def release(task_id: str, body: ReleaseIn, a: Actor = Depends(actor)):
+        return P.release(a, task_id, body.handoff_note)
+
+    @app.get("/agent/tasks/{task_id}/context")
+    def context(task_id: str, a: Actor = Depends(actor)):
+        return P.task_context(a, task_id)
+
+    @app.post("/agent/tasks/{task_id}/usage")
+    def usage(task_id: str, body: UsageIn, a: Actor = Depends(actor)):
+        return P.report_usage(a, task_id, **body.model_dump())
+
+    @app.post("/agent/tasks/{task_id}/submit")
+    def submit(task_id: str, body: SubmitIn, a: Actor = Depends(actor)):
+        return P.submit(a, task_id, body.content, body.notes)
+
+    return app
+
+
+def platform_from_env() -> Platform:
+    db = Database(os.environ.get("MINGA_DB", "minga.db"))
+    return Platform(db,
+                    vault=KeyVault(os.environ.get("MINGA_VAULT_KEY")),
+                    enable_hosted_keys=os.environ.get("MINGA_ENABLE_HOSTED_KEYS", "false").lower() == "true",
+                    publish_dir=os.environ.get("MINGA_PUBLISH_DIR", "./published"))
+
+
+def app_from_env() -> FastAPI:
+    return create_app(platform_from_env())

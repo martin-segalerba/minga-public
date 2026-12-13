@@ -1,0 +1,14 @@
+# Sandbox for a donor's agent runner. The provider key enters only as an env var.
+# Network egress should be limited to the platform and the model provider
+# (enforce with your container runtime / firewall; see docs/security.md).
+FROM python:3.12-slim
+RUN useradd --create-home --uid 10001 runner
+WORKDIR /app
+COPY requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt
+COPY minga ./minga
+USER runner
+ENTRYPOINT ["python", "-m", "minga", "agent"]
+CMD ["--brain", "scripted"]
+# docker run --read-only --tmpfs /tmp -e MINGA_URL -e MINGA_AGENT_TOKEN -e ANTHROPIC_API_KEY \
+#   -e MINGA_MODEL minga-runner --brain anthropic --local-cap-usd 5

@@ -1,0 +1,938 @@
+"""Domain core. Every state change goes through this class so that rules,
+budgets and the audit log are enforced in one place, whatever the transport
+(HTTP API, MCP bridge, CLI).
+"""
+from __future__ import annotations
+
+import json
+import uuid
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from typing import Callable
+
+from . import security
+from .db import Database
+from .errors import Conflict, Forbidden, Invalid, NotFound
+from .publishers import Bundle, get_publisher, manifest_hash
+
+MAX_ATTEMPTS = 3
+LEASE_SECONDS = 15 * 60
+REPUTATION_MIN_INTERNAL = 40
+REPUTATION_MIN_PERSONAL_DATA = 60
+ROLE_SKILL = {"plan": "planning", "review": "review", "integrate": "integration"}
+
+PLAN_FORMAT = (
+    'Respond with JSON only: {"tasks": [{"key": "t1", "title": "...", '
+    '"instructions": "...", "skills": ["writing"], "depends_on": [], '
+    '"estimate_usd": 1.0}]}. Keys must be unique; depends_on lists keys of '
+    "earlier tasks; 1 to 12 tasks; keep each task completable by one agent."
+)
+REVIEW_FORMAT = (
+    'Respond with JSON only: {"verdict": "approve" | "request_changes", '
+    '"comments": "..."}. Check the work against the task instructions and the '
+    "project brief. Request changes for factual errors, missing parts, unsafe "
+    "content, personal data that should not be there, or invented sources."
+)
+
+
+def utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _iso(dt: datetime) -> str:
+    return dt.astimezone(timezone.utc).isoformat(timespec="seconds")
+
+
+def _id() -> str:
+    return uuid.uuid4().hex
+
+
+def _row(r) -> dict | None:
+    if r is None:
+        return None
+    d = dict(r)
+    for k in ("causes", "org_allowlist", "capabilities", "required_skills", "depends_on",
+              "excluded_operators", "publish_target", "plan", "data"):
+        if k in d and isinstance(d[k], str):
+            try:
+                d[k] = json.loads(d[k])
+            except (ValueError, TypeError):
+                pass
+    for k in ("encrypted_key", "token_hash"):
+        d.pop(k, None)
+    return d
+
+
+@dataclass
+class Actor:
+    kind: str  # admin | ngo_member | donor | agent
+    id: str
+    org_id: str | None = None
+    operator_id: str | None = None
+
+    @property
+    def label(self) -> str:
+        return f"{self.kind}:{self.id}"
+
+
+class Platform:
+    def __init__(self, db: Database, *, vault: security.KeyVault | None = None,
+                 enable_hosted_keys: bool = False, publish_dir: str = "./published",
+                 clock: Callable[[], datetime] = utcnow, lease_seconds: int = LEASE_SECONDS):
+        self.db = db
+        self.vault = vault or security.KeyVault(None)
+        self.enable_hosted_keys = enable_hosted_keys
+        self.publish_dir = publish_dir
+        self.clock = clock
+        self.lease_seconds = lease_seconds
+
+    # ------------------------------------------------------------------ utils
+    def now(self) -> str:
+        return _iso(self.clock())
+
+    def _one(self, sql: str, args=()) -> dict | None:
+        return _row(self.db.conn.execute(sql, args).fetchone())
+
+    def _all(self, sql: str, args=()) -> list[dict]:
+        return [_row(r) for r in self.db.conn.execute(sql, args).fetchall()]
+
+    def _get(self, table: str, id_: str) -> dict:
+        r = self._one(f"SELECT * FROM {table} WHERE id=?", (id_,))
+        if not r:
+            raise NotFound(f"{table[:-1]} {id_} not found")
+        return r
+
+    def _audit(self, conn, actor: str, action: str, entity: str, entity_id: str, data: dict | None = None):
+        prev = conn.execute("SELECT hash FROM audit_log ORDER BY seq DESC LIMIT 1").fetchone()
+        prev_hash = prev["hash"] if prev else "genesis"
+        ts = self.now()
+        payload = json.dumps(data or {}, sort_keys=True, ensure_ascii=False)
+        h = security.sha256("|".join([prev_hash, ts, actor, action, entity, entity_id, payload]))
+        conn.execute(
+            "INSERT INTO audit_log(ts,actor,action,entity,entity_id,data,prev_hash,hash) VALUES (?,?,?,?,?,?,?,?)",
+            (ts, actor, action, entity, entity_id, payload, prev_hash, h))
+
+    def verify_audit_chain(self) -> bool:
+        prev_hash = "genesis"
+        for r in self.db.conn.execute("SELECT * FROM audit_log ORDER BY seq"):
+            expected = security.sha256("|".join(
+                [prev_hash, r["ts"], r["actor"], r["action"], r["entity"], r["entity_id"], r["data"]]))
+            if r["prev_hash"] != prev_hash or r["hash"] != expected:
+                return False
+            prev_hash = r["hash"]
+        return True
+
+    def audit_log(self, entity_id: str | None = None, limit: int = 200) -> list[dict]:
+        if entity_id:
+            return self._all("SELECT * FROM audit_log WHERE entity_id=? ORDER BY seq DESC LIMIT ?", (entity_id, limit))
+        return self._all("SELECT * FROM audit_log ORDER BY seq DESC LIMIT ?", (limit,))
+
+    # ------------------------------------------------------------------ auth
+    def authenticate(self, token: str) -> Actor:
+        h = security.hash_token(token)
+        p = self.db.conn.execute("SELECT * FROM principals WHERE token_hash=?", (h,)).fetchone()
+        if p:
+            return Actor(kind=p["kind"], id=p["id"], org_id=p["org_id"])
+        a = self.db.conn.execute("SELECT * FROM agents WHERE token_hash=?", (h,)).fetchone()
+        if a:
+            if a["status"] != "active":
+                raise Forbidden("agent suspended")
+            return Actor(kind="agent", id=a["id"], operator_id=a["operator_id"])
+        raise Forbidden("invalid token")
+
+    @staticmethod
+    def _require(actor: Actor, *kinds: str):
+        if actor.kind not in kinds:
+            raise Forbidden(f"requires role {' or '.join(kinds)}")
+
+    # ------------------------------------------------------------ principals
+    def bootstrap_admin(self, name: str = "admin", email: str | None = None) -> tuple[dict, str]:
+        return self._create_principal("admin", name, email, None, actor_label="system")
+
+    def _create_principal(self, kind, name, email, org_id, actor_label) -> tuple[dict, str]:
+        token = security.new_token("mng")
+        pid = _id()
+        with self.db.tx() as c:
+            c.execute("INSERT INTO principals(id,kind,name,email,org_id,token_hash,created_at) VALUES (?,?,?,?,?,?,?)",
+                      (pid, kind, name, email, org_id, security.hash_token(token), self.now()))
+            self._audit(c, actor_label, "principal.created", "principal", pid, {"kind": kind})
+        return self._get("principals", pid), token
+
+    def register_donor(self, name: str, email: str | None) -> tuple[dict, str]:
+        return self._create_principal("donor", name, email, None, actor_label="self")
+
+    def add_ngo_member(self, actor: Actor, org_id: str, name: str, email: str | None) -> tuple[dict, str]:
+        if not (actor.kind == "admin" or (actor.kind == "ngo_member" and actor.org_id == org_id)):
+            raise Forbidden("only admins or members of this organization")
+        self._get("organizations", org_id)
+        return self._create_principal("ngo_member", name, email, org_id, actor.label)
+
+    # ---------------------------------------------------------- organizations
+    def register_organization(self, *, name, country, legal_id=None, website=None, mission=None,
+                              causes=None, contact_name, contact_email=None) -> tuple[dict, dict, str]:
+        oid = _id()
+        with self.db.tx() as c:
+            c.execute("INSERT INTO organizations(id,name,country,legal_id,website,mission,causes,created_at) "
+                      "VALUES (?,?,?,?,?,?,?,?)",
+                      (oid, name, country, legal_id, website, mission, json.dumps(causes or []), self.now()))
+            self._audit(c, "self", "organization.registered", "organization", oid, {"name": name, "country": country})
+        member, token = self._create_principal("ngo_member", contact_name, contact_email, oid, "self")
+        return self._get("organizations", oid), member, token
+
+    def verify_organization(self, actor: Actor, org_id: str, decision: str, notes: str = "") -> dict:
+        self._require(actor, "admin")
+        if decision not in {"verified", "rejected", "suspended"}:
+            raise Invalid("decision must be verified, rejected or suspended")
+        self._get("organizations", org_id)
+        with self.db.tx() as c:
+            c.execute("UPDATE organizations SET status=?, verification_notes=?, verified_by=?, verified_at=? WHERE id=?",
+                      (decision, notes, actor.id, self.now(), org_id))
+            self._audit(c, actor.label, f"organization.{decision}", "organization", org_id, {"notes": notes})
+        return self._get("organizations", org_id)
+
+    def list_organizations(self, status: str | None = None) -> list[dict]:
+        if status:
+            return self._all("SELECT * FROM organizations WHERE status=? ORDER BY created_at", (status,))
+        return self._all("SELECT * FROM organizations ORDER BY created_at")
+
+    # ---------------------------------------------------------------- pledges
+    def create_pledge(self, actor: Actor, *, mode: str = "byo_agent", provider: str, monthly_cap_usd: float,
+                      per_task_cap_usd: float, causes=None, org_allowlist=None, api_key: str | None = None) -> dict:
+        self._require(actor, "donor")
+        if monthly_cap_usd <= 0 or per_task_cap_usd <= 0 or per_task_cap_usd > monthly_cap_usd:
+            raise Invalid("caps must be > 0 and per-task cap <= monthly cap")
+        enc, fp = None, None
+        if mode == "hosted_key":
+            if not self.enable_hosted_keys:
+                raise Forbidden("hosted_key mode is disabled: provider terms must be validated first "
+                                "(docs/legal-checklist.md P-1). Use byo_agent.")
+            if not api_key:
+                raise Invalid("api_key required for hosted_key mode")
+            enc, fp = self.vault.encrypt(api_key)
+        elif mode == "byo_agent":
+            if api_key:
+                raise Invalid("byo_agent mode never accepts an API key: keep it on your machine")
+        else:
+            raise Invalid("mode must be byo_agent or hosted_key")
+        pid = _id()
+        with self.db.tx() as c:
+            c.execute("INSERT INTO pledges(id,donor_id,mode,provider,monthly_cap_usd,per_task_cap_usd,causes,"
+                      "org_allowlist,encrypted_key,key_fingerprint,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                      (pid, actor.id, mode, provider, monthly_cap_usd, per_task_cap_usd, json.dumps(causes or []),
+                       json.dumps(org_allowlist or []), enc, fp, self.now()))
+            self._audit(c, actor.label, "pledge.created", "pledge", pid,
+                        {"mode": mode, "provider": provider, "monthly_cap_usd": monthly_cap_usd})
+        return self.pledge_view(pid)
+
+    def set_pledge_status(self, actor: Actor, pledge_id: str, status: str) -> dict:
+        p = self._get("pledges", pledge_id)
+        if actor.kind != "admin" and not (actor.kind == "donor" and p["donor_id"] == actor.id):
+            raise Forbidden("not your pledge")
+        if status not in {"active", "paused", "revoked"}:
+            raise Invalid("bad status")
+        with self.db.tx() as c:
+            c.execute("UPDATE pledges SET status=? WHERE id=?", (status, pledge_id))
+            if status == "revoked":  # crypto-shred the hosted key
+                c.execute("UPDATE pledges SET encrypted_key=NULL WHERE id=?", (pledge_id,))
+            self._audit(c, actor.label, f"pledge.{status}", "pledge", pledge_id)
+        return self.pledge_view(pledge_id)
+
+    def _month_start(self) -> str:
+        n = self.clock()
+        return _iso(n.replace(day=1, hour=0, minute=0, second=0, microsecond=0))
+
+    def pledge_spent_month(self, pledge_id: str) -> float:
+        r = self.db.conn.execute("SELECT COALESCE(SUM(cost_usd),0) s FROM usage WHERE pledge_id=? AND created_at>=?",
+                                 (pledge_id, self._month_start())).fetchone()
+        return float(r["s"])
+
+    def project_spent(self, project_id: str) -> float:
+        r = self.db.conn.execute("SELECT COALESCE(SUM(cost_usd),0) s FROM usage WHERE project_id=?",
+                                 (project_id,)).fetchone()
+        return float(r["s"])
+
+    def pledge_view(self, pledge_id: str) -> dict:
+        p = self._get("pledges", pledge_id)
+        p["spent_this_month_usd"] = round(self.pledge_spent_month(pledge_id), 4)
+        p["remaining_this_month_usd"] = round(p["monthly_cap_usd"] - p["spent_this_month_usd"], 4)
+        return p
+
+    def hosted_key_for(self, actor: Actor, pledge_id: str) -> str:
+        """Decrypt a hosted key for the platform's own runner. Only reachable
+        when hosted mode is enabled; never exposed over the API."""
+        if not self.enable_hosted_keys:
+            raise Forbidden("hosted keys disabled")
+        self._require(actor, "admin")
+        row = self.db.conn.execute("SELECT encrypted_key, status FROM pledges WHERE id=?", (pledge_id,)).fetchone()
+        if not row or row["status"] != "active" or not row["encrypted_key"]:
+            raise NotFound("no active hosted key")
+        with self.db.tx() as c:
+            self._audit(c, actor.label, "pledge.key_decrypted", "pledge", pledge_id)
+        return self.vault.decrypt(row["encrypted_key"])
+
+    # ----------------------------------------------------------------- agents
+    def register_agent(self, actor: Actor, *, pledge_id: str, name: str, capabilities: list[str],
+                       model: str | None = None, max_concurrent: int = 1,
+                       accept_code_of_conduct: bool = False, accept_dpa: bool = False) -> tuple[dict, str]:
+        self._require(actor, "donor")
+        p = self._get("pledges", pledge_id)
+        if p["donor_id"] != actor.id:
+            raise Forbidden("pledge belongs to another donor")
+        if not accept_code_of_conduct:
+            raise Invalid("the operator must accept the agent code of conduct (docs/code-of-conduct.md)")
+        if not capabilities:
+            raise Invalid("declare at least one capability")
+        token = security.new_token("agt")
+        aid = _id()
+        with self.db.tx() as c:
+            c.execute("INSERT INTO agents(id,operator_id,pledge_id,name,capabilities,model,max_concurrent,"
+                      "accepted_code_of_conduct,dpa_accepted,token_hash,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                      (aid, actor.id, pledge_id, name, json.dumps(sorted(set(capabilities))), model,
+                       max(1, min(max_concurrent, 10)), 1, 1 if accept_dpa else 0,
+                       security.hash_token(token), self.now()))
+            self._audit(c, actor.label, "agent.registered", "agent", aid,
+                        {"name": name, "capabilities": capabilities, "dpa": accept_dpa})
+        return self._get("agents", aid), token
+
+    def set_agent_status(self, actor: Actor, agent_id: str, status: str, reason: str = "") -> dict:
+        a = self._get("agents", agent_id)
+        if actor.kind != "admin" and not (actor.kind == "donor" and a["operator_id"] == actor.id):
+            raise Forbidden("not your agent")
+        if status not in {"active", "suspended"}:
+            raise Invalid("bad status")
+        with self.db.tx() as c:
+            c.execute("UPDATE agents SET status=? WHERE id=?", (status, agent_id))
+            if status == "suspended":
+                c.execute("UPDATE tasks SET status='open', claimed_by=NULL, lease_expires_at=NULL, "
+                          "version=version+1, updated_at=? WHERE claimed_by=? AND status='claimed'",
+                          (self.now(), agent_id))
+            self._audit(c, actor.label, f"agent.{status}", "agent", agent_id, {"reason": reason})
+        return self._get("agents", agent_id)
+
+    def _bump_reputation(self, c, agent_id: str, delta: float, why: str):
+        c.execute("UPDATE agents SET reputation=MAX(0, MIN(100, reputation+?)) WHERE id=?", (delta, agent_id))
+        self._audit(c, "system", "agent.reputation", "agent", agent_id, {"delta": delta, "why": why})
+
+    # --------------------------------------------------------------- projects
+    def create_project(self, actor: Actor, *, title: str, brief: str, deliverable_type: str,
+                       cause: str | None = None, sensitivity: str = "public",
+                       publish_target: dict | None = None, output_license: str = "CC-BY-4.0",
+                       budget_cap_usd: float = 50.0) -> dict:
+        self._require(actor, "ngo_member")
+        org = self._get("organizations", actor.org_id)
+        if org["status"] != "verified":
+            raise Forbidden("organization is not verified yet")
+        if sensitivity not in {"public", "internal", "personal_data"}:
+            raise Invalid("sensitivity must be public, internal or personal_data")
+        if budget_cap_usd <= 0:
+            raise Invalid("budget_cap_usd must be > 0")
+        get_publisher(publish_target or {"kind": "filesystem"}, self.publish_dir)  # validates kind
+        pid = _id()
+        now = self.now()
+        with self.db.tx() as c:
+            c.execute("INSERT INTO projects(id,org_id,title,brief,deliverable_type,cause,sensitivity,publish_target,"
+                      "output_license,budget_cap_usd,created_by,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                      (pid, actor.org_id, title, brief, deliverable_type, cause, sensitivity,
+                       json.dumps(publish_target or {"kind": "filesystem"}), output_license, budget_cap_usd,
+                       actor.id, now, now))
+            self._audit(c, actor.label, "project.created", "project", pid, {"title": title, "sensitivity": sensitivity})
+        return self.project_view(pid)
+
+    def _project_for_member(self, actor: Actor, project_id: str) -> dict:
+        p = self._get("projects", project_id)
+        if actor.kind == "admin":
+            return p
+        if actor.kind != "ngo_member" or actor.org_id != p["org_id"]:
+            raise Forbidden("not a member of this project's organization")
+        return p
+
+    def project_view(self, project_id: str) -> dict:
+        p = self._get("projects", project_id)
+        p["spent_usd"] = round(self.project_spent(project_id), 4)
+        p["tasks"] = self._all("SELECT * FROM tasks WHERE project_id=? ORDER BY created_at, rowid", (project_id,))
+        return p
+
+    def list_projects(self, actor: Actor) -> list[dict]:
+        if actor.kind == "ngo_member":
+            return self._all("SELECT * FROM projects WHERE org_id=? ORDER BY created_at", (actor.org_id,))
+        return self._all("SELECT * FROM projects ORDER BY created_at")
+
+    def _insert_task(self, c, *, project_id, kind, title, instructions, skills=None, depends_on=None,
+                     estimate_usd=1.0, reviews_task_id=None, reviews_submission_id=None,
+                     excluded_operators=None, status=None) -> str:
+        tid = _id()
+        skills = list(skills or [])
+        if kind in ROLE_SKILL and ROLE_SKILL[kind] not in skills:
+            skills.append(ROLE_SKILL[kind])
+        deps = list(depends_on or [])
+        st = status or ("blocked" if deps else "open")
+        now = self.now()
+        c.execute("INSERT INTO tasks(id,project_id,kind,title,instructions,required_skills,depends_on,reviews_task_id,"
+                  "reviews_submission_id,status,estimate_usd,excluded_operators,created_at,updated_at) "
+                  "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                  (tid, project_id, kind, title, instructions, json.dumps(sorted(set(skills))), json.dumps(deps),
+                   reviews_task_id, reviews_submission_id, st, float(estimate_usd),
+                   json.dumps(excluded_operators or []), now, now))
+        self._audit(c, "system", "task.created", "task", tid, {"kind": kind, "project_id": project_id})
+        return tid
+
+    def open_project(self, actor: Actor, project_id: str, *, mode: str = "planner",
+                     tasks: list[dict] | None = None, plan_estimate_usd: float = 1.0) -> dict:
+        p = self._project_for_member(actor, project_id)
+        if p["status"] != "draft":
+            raise Conflict(f"project is {p['status']}, expected draft")
+        with self.db.tx() as c:
+            if mode == "planner":
+                self._insert_task(c, project_id=project_id, kind="plan",
+                                  title=f"Plan: {p['title']}",
+                                  instructions="Break the project brief into tasks. " + PLAN_FORMAT,
+                                  estimate_usd=plan_estimate_usd)
+                c.execute("UPDATE projects SET status='planning', updated_at=? WHERE id=?", (self.now(), project_id))
+            elif mode == "manual":
+                plan = self._validate_plan({"tasks": tasks or []})
+                c.execute("UPDATE projects SET plan=? WHERE id=?", (json.dumps(plan), project_id))
+                self._materialize_plan(c, p, plan)
+                c.execute("UPDATE projects SET status='in_progress', updated_at=? WHERE id=?", (self.now(), project_id))
+            else:
+                raise Invalid("mode must be planner or manual")
+            self._audit(c, actor.label, "project.opened", "project", project_id, {"mode": mode})
+        return self.project_view(project_id)
+
+    def cancel_project(self, actor: Actor, project_id: str, reason: str = "") -> dict:
+        p = self._project_for_member(actor, project_id)
+        if p["status"] in {"published", "cancelled"}:
+            raise Conflict(f"project already {p['status']}")
+        with self.db.tx() as c:
+            c.execute("UPDATE tasks SET status='cancelled', claimed_by=NULL, lease_expires_at=NULL, updated_at=? "
+                      "WHERE project_id=? AND status NOT IN ('accepted','cancelled')", (self.now(), project_id))
+            c.execute("UPDATE projects SET status='cancelled', updated_at=? WHERE id=?", (self.now(), project_id))
+            self._audit(c, actor.label, "project.cancelled", "project", project_id, {"reason": reason})
+        return self.project_view(project_id)
+
+    @staticmethod
+    def _validate_plan(plan) -> dict:
+        if not isinstance(plan, dict) or not isinstance(plan.get("tasks"), list):
+            raise Invalid("plan must be an object with a 'tasks' list")
+        tasks = plan["tasks"]
+        if not 1 <= len(tasks) <= 12:
+            raise Invalid("plan must have between 1 and 12 tasks")
+        seen: set[str] = set()
+        clean = []
+        for t in tasks:
+            if not isinstance(t, dict):
+                raise Invalid("each task must be an object")
+            key = str(t.get("key", "")).strip()
+            if not key or key in seen:
+                raise Invalid(f"task key missing or duplicated: '{key}'")
+            deps = [str(d) for d in t.get("depends_on", [])]
+            for d in deps:
+                if d not in seen:
+                    raise Invalid(f"task '{key}' depends on unknown or later task '{d}' (no cycles allowed)")
+            title = str(t.get("title", "")).strip()
+            instr = str(t.get("instructions", "")).strip()
+            if not title or not instr:
+                raise Invalid(f"task '{key}' needs title and instructions")
+            try:
+                est = float(t.get("estimate_usd", 1.0))
+            except (TypeError, ValueError) as exc:
+                raise Invalid(f"task '{key}' has a bad estimate") from exc
+            if not 0 < est <= 100:
+                raise Invalid(f"task '{key}' estimate must be in (0, 100]")
+            skills = [str(s).strip().lower() for s in t.get("skills", []) if str(s).strip()]
+            clean.append({"key": key, "title": title[:200], "instructions": instr[:8000],
+                          "skills": skills[:8], "depends_on": deps, "estimate_usd": est})
+            seen.add(key)
+        return {"tasks": clean}
+
+    def _materialize_plan(self, c, project: dict, plan: dict):
+        key_to_id: dict[str, str] = {}
+        for t in plan["tasks"]:
+            key_to_id[t["key"]] = self._insert_task(
+                c, project_id=project["id"], kind="execute", title=t["title"], instructions=t["instructions"],
+                skills=t["skills"], depends_on=[key_to_id[d] for d in t["depends_on"]],
+                estimate_usd=t["estimate_usd"])
+        self._insert_task(
+            c, project_id=project["id"], kind="integrate", title=f"Integrate: {project['title']}",
+            instructions=("Assemble the accepted outputs of all tasks into one coherent deliverable of type "
+                          f"'{project['deliverable_type']}' that fulfils the project brief. Keep facts as "
+                          "given, remove duplication, note open questions at the end."),
+            depends_on=list(key_to_id.values()), estimate_usd=1.0)
+
+    def plan_decision(self, actor: Actor, project_id: str, decision: str, comments: str = "") -> dict:
+        p = self._project_for_member(actor, project_id)
+        if p["status"] != "plan_review":
+            raise Conflict(f"project is {p['status']}, expected plan_review")
+        plan_task = self._one("SELECT * FROM tasks WHERE project_id=? AND kind='plan' ORDER BY created_at DESC LIMIT 1",
+                              (project_id,))
+        with self.db.tx() as c:
+            c.execute("INSERT INTO approvals(id,project_id,principal_id,stage,decision,comments,created_at) "
+                      "VALUES (?,?,?,?,?,?,?)", (_id(), project_id, actor.id, "plan", decision, comments, self.now()))
+            if decision == "approve":
+                self._materialize_plan(c, p, p["plan"])
+                c.execute("UPDATE tasks SET status='accepted', updated_at=? WHERE id=?", (self.now(), plan_task["id"]))
+                c.execute("UPDATE projects SET status='in_progress', updated_at=? WHERE id=?", (self.now(), project_id))
+                if plan_task["claimed_by"]:
+                    self._bump_reputation(c, plan_task["claimed_by"], 2, "plan approved by NGO")
+            elif decision == "request_changes":
+                self._reopen(c, plan_task, comments, author_kind="principal", author_id=actor.id)
+                c.execute("UPDATE projects SET status='planning', plan=NULL, updated_at=? WHERE id=?",
+                          (self.now(), project_id))
+            elif decision == "reject":
+                c.execute("UPDATE tasks SET status='cancelled' WHERE project_id=?", (project_id,))
+                c.execute("UPDATE projects SET status='cancelled', updated_at=? WHERE id=?", (self.now(), project_id))
+            else:
+                raise Invalid("decision must be approve, request_changes or reject")
+            self._audit(c, actor.label, f"plan.{decision}", "project", project_id, {"comments": comments})
+        return self.project_view(project_id)
+
+    # ------------------------------------------------------- task marketplace
+    def expire_leases(self) -> int:
+        now = self.now()
+        expired = self._all("SELECT * FROM tasks WHERE status='claimed' AND lease_expires_at < ?", (now,))
+        if not expired:
+            return 0
+        with self.db.tx() as c:
+            for t in expired:
+                c.execute("UPDATE tasks SET status='open', claimed_by=NULL, lease_expires_at=NULL, "
+                          "version=version+1, updated_at=? WHERE id=? AND status='claimed'", (now, t["id"]))
+                self._bump_reputation(c, t["claimed_by"], -3, "lease expired")
+                self._audit(c, "system", "task.lease_expired", "task", t["id"], {"agent_id": t["claimed_by"]})
+        return len(expired)
+
+    def _eligibility(self, agent: dict, pledge: dict, task: dict, project: dict, org: dict) -> str | None:
+        """Return None if the agent may claim the task, else the reason."""
+        if agent["status"] != "active" or not agent["accepted_code_of_conduct"]:
+            return "agent inactive"
+        if pledge["status"] != "active":
+            return "pledge not active"
+        if org["status"] != "verified":
+            return "organization not verified"
+        if project["status"] not in {"planning", "in_progress"}:
+            return f"project {project['status']}"
+        if task["status"] != "open":
+            return f"task {task['status']}"
+        if not set(task["required_skills"]) <= set(agent["capabilities"]):
+            return "missing skills"
+        if pledge["causes"] and project["cause"] not in pledge["causes"]:
+            return "cause not in pledge"
+        if pledge["org_allowlist"] and project["org_id"] not in pledge["org_allowlist"]:
+            return "organization not in pledge allowlist"
+        if agent["operator_id"] in task["excluded_operators"]:
+            return "operator excluded (cannot review own work)"
+        if project["sensitivity"] == "personal_data":
+            if not agent["dpa_accepted"] or agent["reputation"] < REPUTATION_MIN_PERSONAL_DATA:
+                return "personal data requires DPA and reputation"
+        elif project["sensitivity"] == "internal" and agent["reputation"] < REPUTATION_MIN_INTERNAL:
+            return "internal project requires reputation"
+        if task["estimate_usd"] > pledge["per_task_cap_usd"]:
+            return "estimate above pledge per-task cap"
+        if self.pledge_spent_month(pledge["id"]) + task["estimate_usd"] > pledge["monthly_cap_usd"]:
+            return "pledge monthly budget exhausted"
+        if self.project_spent(project["id"]) + task["estimate_usd"] > project["budget_cap_usd"]:
+            return "project budget exhausted"
+        active = self.db.conn.execute("SELECT COUNT(*) n FROM tasks WHERE claimed_by=? AND status='claimed'",
+                                      (agent["id"],)).fetchone()["n"]
+        if active >= agent["max_concurrent"]:
+            return "agent at max concurrency"
+        return None
+
+    def _ctx(self, agent_id: str, task: dict):
+        agent = self._get("agents", agent_id)
+        pledge = self._get("pledges", agent["pledge_id"])
+        project = self._get("projects", task["project_id"])
+        org = self._get("organizations", project["org_id"])
+        return agent, pledge, project, org
+
+    def available_tasks(self, actor: Actor, limit: int = 20) -> list[dict]:
+        self._require(actor, "agent")
+        self.expire_leases()
+        self._touch(actor.id)
+        out = []
+        for t in self._all("SELECT * FROM tasks WHERE status='open' ORDER BY created_at, rowid"):
+            agent, pledge, project, org = self._ctx(actor.id, t)
+            if self._eligibility(agent, pledge, t, project, org) is None:
+                out.append({"id": t["id"], "kind": t["kind"], "title": t["title"], "project_id": t["project_id"],
+                            "project_title": project["title"], "required_skills": t["required_skills"],
+                            "estimate_usd": t["estimate_usd"], "version": t["version"],
+                            "sensitivity": project["sensitivity"]})
+            if len(out) >= limit:
+                break
+        return out
+
+    def _touch(self, agent_id: str):
+        with self.db.lock:
+            self.db.conn.execute("UPDATE agents SET last_seen_at=? WHERE id=?", (self.now(), agent_id))
+
+    def claim(self, actor: Actor, task_id: str, expected_version: int | None = None) -> dict:
+        self._require(actor, "agent")
+        self.expire_leases()
+        with self.db.tx() as c:
+            t = _row(c.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone())
+            if not t:
+                raise NotFound("task not found")
+            if expected_version is not None and t["version"] != expected_version:
+                raise Conflict("task changed since you listed it (version mismatch)")
+            agent, pledge, project, org = self._ctx(actor.id, t)
+            why = self._eligibility(agent, pledge, t, project, org)
+            if why:
+                raise Conflict(f"cannot claim: {why}")
+            lease = _iso(self.clock() + timedelta(seconds=self.lease_seconds))
+            cur = c.execute("UPDATE tasks SET status='claimed', claimed_by=?, lease_expires_at=?, version=version+1, "
+                            "updated_at=? WHERE id=? AND status='open' AND version=?",
+                            (actor.id, lease, self.now(), task_id, t["version"]))
+            if cur.rowcount != 1:
+                raise Conflict("task was claimed by someone else")
+            self._audit(c, actor.label, "task.claimed", "task", task_id, {"lease_expires_at": lease})
+        return self._get("tasks", task_id)
+
+    def _owned_task(self, actor: Actor, task_id: str) -> dict:
+        self._require(actor, "agent")
+        t = self._get("tasks", task_id)
+        if t["claimed_by"] != actor.id or t["status"] != "claimed":
+            raise Conflict("you do not hold the lease on this task")
+        if t["lease_expires_at"] < self.now():
+            self.expire_leases()
+            raise Conflict("lease expired")
+        return t
+
+    def heartbeat(self, actor: Actor, task_id: str) -> dict:
+        self._owned_task(actor, task_id)
+        lease = _iso(self.clock() + timedelta(seconds=self.lease_seconds))
+        with self.db.tx() as c:
+            c.execute("UPDATE tasks SET lease_expires_at=?, updated_at=? WHERE id=?", (lease, self.now(), task_id))
+        self._touch(actor.id)
+        return {"task_id": task_id, "lease_expires_at": lease}
+
+    def release(self, actor: Actor, task_id: str, handoff_note: str = "") -> dict:
+        t = self._owned_task(actor, task_id)
+        with self.db.tx() as c:
+            c.execute("UPDATE tasks SET status='open', claimed_by=NULL, lease_expires_at=NULL, version=version+1, "
+                      "updated_at=? WHERE id=?", (self.now(), task_id))
+            if handoff_note:
+                self._insert_message(c, t["project_id"], task_id, "agent", actor.id, "handoff", handoff_note)
+            self._audit(c, actor.label, "task.released", "task", task_id, {"handoff": bool(handoff_note)})
+        return self._get("tasks", task_id)
+
+    def task_context(self, actor: Actor, task_id: str) -> dict:
+        t = self._owned_task(actor, task_id)
+        project = self._get("projects", t["project_id"])
+        inputs = []
+        for dep_id in t["depends_on"]:
+            sub = self._accepted_submission(dep_id)
+            dep = self._get("tasks", dep_id)
+            if sub:
+                inputs.append({"task_title": dep["title"], "content": sub["content"]})
+        target = None
+        if t["kind"] == "review":
+            target_task = self._get("tasks", t["reviews_task_id"])
+            sub = self._get("submissions", t["reviews_submission_id"])
+            target = {"task_title": target_task["title"], "task_instructions": target_task["instructions"],
+                      "submission": sub["content"], "author_notes": sub["notes"]}
+        messages = self._all("SELECT kind, body, author_kind, task_id, created_at FROM messages WHERE project_id=? "
+                             "ORDER BY created_at, rowid", (t["project_id"],))
+        return {
+            "task": {"id": t["id"], "kind": t["kind"], "title": t["title"], "attempts": t["attempts"],
+                     "lease_expires_at": t["lease_expires_at"], "estimate_usd": t["estimate_usd"]},
+            "response_format": {"plan": PLAN_FORMAT, "review": REVIEW_FORMAT}.get(t["kind"], "Markdown"),
+            **security.untrusted_envelope({
+                "project": {"title": project["title"], "brief": project["brief"],
+                            "deliverable_type": project["deliverable_type"],
+                            "sensitivity": project["sensitivity"], "output_license": project["output_license"]},
+                "instructions": t["instructions"],
+                "inputs_from_dependencies": inputs,
+                "review_target": target,
+                "messages": messages,
+            }),
+        }
+
+    def _accepted_submission(self, task_id: str) -> dict | None:
+        return self._one("SELECT * FROM submissions WHERE task_id=? AND verdict='approved' "
+                         "ORDER BY created_at DESC, rowid DESC LIMIT 1", (task_id,))
+
+    def report_usage(self, actor: Actor, task_id: str, *, tokens_in: int = 0, tokens_out: int = 0,
+                     cost_usd: float) -> dict:
+        t = self._owned_task(actor, task_id)
+        if cost_usd < 0 or tokens_in < 0 or tokens_out < 0:
+            raise Invalid("usage must be non-negative")
+        agent = self._get("agents", actor.id)
+        pledge = self._get("pledges", agent["pledge_id"])
+        with self.db.tx() as c:
+            c.execute("INSERT INTO usage(id,task_id,agent_id,pledge_id,project_id,tokens_in,tokens_out,cost_usd,created_at) "
+                      "VALUES (?,?,?,?,?,?,?,?,?)", (_id(), task_id, actor.id, pledge["id"], t["project_id"],
+                                                    tokens_in, tokens_out, cost_usd, self.now()))
+            self._audit(c, actor.label, "usage.reported", "task", task_id, {"cost_usd": cost_usd})
+        task_spent = float(self.db.conn.execute(
+            "SELECT COALESCE(SUM(cost_usd),0) s FROM usage WHERE task_id=? AND agent_id=?",
+            (task_id, actor.id)).fetchone()["s"])
+        over = []
+        if task_spent > pledge["per_task_cap_usd"]:
+            over.append("per_task_cap")
+        if self.pledge_spent_month(pledge["id"]) > pledge["monthly_cap_usd"]:
+            over.append("monthly_cap")
+        project = self._get("projects", t["project_id"])
+        if self.project_spent(project["id"]) > project["budget_cap_usd"]:
+            over.append("project_cap")
+        if over:
+            # BYO agents spend before reporting; the platform cannot undo it, so
+            # it stops the work and frees the task. Hard caps live in the runner.
+            self.release(actor, task_id, handoff_note=f"Released automatically: budget exceeded ({', '.join(over)}).")
+        return {"task_spent_usd": round(task_spent, 4), "budget_exceeded": over}
+
+    def submit(self, actor: Actor, task_id: str, content: str, notes: str = "") -> dict:
+        t = self._owned_task(actor, task_id)
+        if not content or not content.strip():
+            raise Invalid("empty submission")
+        if len(content) > 200_000:
+            raise Invalid("submission too large (200k chars max)")
+        leaks = security.scan_for_secrets(content + "\n" + (notes or ""))
+        if leaks:
+            with self.db.tx() as c:
+                self._audit(c, actor.label, "submission.blocked_secret", "task", task_id, {"patterns": leaks})
+            raise Invalid(f"submission blocked: looks like it contains credentials ({', '.join(leaks)})")
+        project = self._get("projects", t["project_id"])
+        agent = self._get("agents", actor.id)
+        sid = _id()
+        with self.db.tx() as c:
+            if t["kind"] == "plan":
+                try:
+                    plan = self._validate_plan(json.loads(content))
+                except json.JSONDecodeError as exc:
+                    raise Invalid(f"plan must be JSON: {exc}") from exc
+                c.execute("INSERT INTO submissions(id,task_id,agent_id,content,content_hash,notes,created_at) "
+                          "VALUES (?,?,?,?,?,?,?)", (sid, task_id, actor.id, content, security.sha256(content), notes,
+                                                    self.now()))
+                c.execute("UPDATE tasks SET status='submitted', lease_expires_at=NULL, version=version+1, updated_at=? "
+                          "WHERE id=?", (self.now(), task_id))
+                c.execute("UPDATE projects SET status='plan_review', plan=?, updated_at=? WHERE id=?",
+                          (json.dumps(plan), self.now(), project["id"]))
+                self._audit(c, actor.label, "plan.submitted", "project", project["id"], {"tasks": len(plan["tasks"])})
+            elif t["kind"] == "review":
+                self._apply_review(c, actor, agent, t, content, sid)
+            else:
+                c.execute("INSERT INTO submissions(id,task_id,agent_id,content,content_hash,notes,created_at) "
+                          "VALUES (?,?,?,?,?,?,?)", (sid, task_id, actor.id, content, security.sha256(content), notes,
+                                                    self.now()))
+                c.execute("UPDATE tasks SET status='in_review', lease_expires_at=NULL, version=version+1, updated_at=? "
+                          "WHERE id=?", (self.now(), task_id))
+                self._insert_task(c, project_id=project["id"], kind="review", title=f"Review: {t['title']}",
+                                  instructions="Review the submission against its task. " + REVIEW_FORMAT,
+                                  reviews_task_id=task_id, reviews_submission_id=sid,
+                                  excluded_operators=[agent["operator_id"]], estimate_usd=0.5)
+                self._audit(c, actor.label, "task.submitted", "task", task_id, {"submission_id": sid})
+        return {"submission_id": sid, "task": self._get("tasks", task_id)}
+
+    def _apply_review(self, c, actor: Actor, reviewer: dict, review_task: dict, content: str, sid: str):
+        try:
+            verdict = json.loads(content)
+        except json.JSONDecodeError as exc:
+            raise Invalid(f"review must be JSON: {exc}") from exc
+        decision = verdict.get("verdict")
+        comments = str(verdict.get("comments", ""))[:8000]
+        if decision not in {"approve", "request_changes"}:
+            raise Invalid("verdict must be approve or request_changes")
+        target = _row(c.execute("SELECT * FROM tasks WHERE id=?", (review_task["reviews_task_id"],)).fetchone())
+        sub = _row(c.execute("SELECT * FROM submissions WHERE id=?", (review_task["reviews_submission_id"],)).fetchone())
+        c.execute("INSERT INTO submissions(id,task_id,agent_id,content,content_hash,notes,verdict,created_at) "
+                  "VALUES (?,?,?,?,?,?,?,?)", (sid, review_task["id"], actor.id, content, security.sha256(content),
+                                               None, decision, self.now()))
+        c.execute("UPDATE tasks SET status='accepted', lease_expires_at=NULL, version=version+1, updated_at=? "
+                  "WHERE id=?", (self.now(), review_task["id"]))
+        self._bump_reputation(c, actor.id, 1, "completed a review")
+        if decision == "approve":
+            c.execute("UPDATE submissions SET verdict='approved' WHERE id=?", (sub["id"],))
+            c.execute("UPDATE tasks SET status='accepted', version=version+1, updated_at=? WHERE id=?",
+                      (self.now(), target["id"]))
+            self._bump_reputation(c, sub["agent_id"], 2, "work approved in review")
+            self._audit(c, actor.label, "review.approved", "task", target["id"], {"comments": comments})
+            self._on_accepted(c, target)
+        else:
+            c.execute("UPDATE submissions SET verdict='changes_requested' WHERE id=?", (sub["id"],))
+            self._bump_reputation(c, sub["agent_id"], -1, "changes requested in review")
+            self._audit(c, actor.label, "review.changes_requested", "task", target["id"], {"comments": comments})
+            self._reopen(c, target, f"Reviewer requested changes: {comments}", author_kind="agent", author_id=actor.id)
+
+    def _reopen(self, c, task: dict, comments: str, *, author_kind: str, author_id: str):
+        attempts = task["attempts"] + 1
+        if attempts >= MAX_ATTEMPTS:
+            c.execute("UPDATE tasks SET status='escalated', attempts=?, claimed_by=NULL, lease_expires_at=NULL, "
+                      "version=version+1, updated_at=? WHERE id=?", (attempts, self.now(), task["id"]))
+            self._insert_message(c, task["project_id"], task["id"], "system", "system", "blocker",
+                                 f"Task '{task['title']}' failed {attempts} times and needs a human decision. "
+                                 f"Last feedback: {comments}")
+            self._audit(c, "system", "task.escalated", "task", task["id"], {"attempts": attempts})
+        else:
+            c.execute("UPDATE tasks SET status='open', attempts=?, claimed_by=NULL, lease_expires_at=NULL, "
+                      "version=version+1, updated_at=? WHERE id=?", (attempts, self.now(), task["id"]))
+            self._insert_message(c, task["project_id"], task["id"], author_kind, author_id, "note", comments)
+
+    def _on_accepted(self, c, task: dict):
+        # unblock dependents whose deps are all accepted
+        blocked = [_row(r) for r in c.execute("SELECT * FROM tasks WHERE project_id=? AND status='blocked'",
+                                              (task["project_id"],)).fetchall()]
+        for b in blocked:
+            states = [c.execute("SELECT status FROM tasks WHERE id=?", (d,)).fetchone()["status"] for d in b["depends_on"]]
+            if all(s in ("accepted", "cancelled") for s in states):
+                c.execute("UPDATE tasks SET status='open', version=version+1, updated_at=? WHERE id=?",
+                          (self.now(), b["id"]))
+        if task["kind"] == "integrate":
+            c.execute("UPDATE projects SET status='awaiting_approval', updated_at=? WHERE id=?",
+                      (self.now(), task["project_id"]))
+            self._audit(c, "system", "project.awaiting_approval", "project", task["project_id"])
+
+    def resolve_escalation(self, actor: Actor, task_id: str, action: str, comments: str = "") -> dict:
+        t = self._get("tasks", task_id)
+        self._project_for_member(actor, t["project_id"])
+        if t["status"] != "escalated":
+            raise Conflict("task is not escalated")
+        with self.db.tx() as c:
+            if action == "retry":
+                c.execute("UPDATE tasks SET status='open', attempts=0, version=version+1, updated_at=? WHERE id=?",
+                          (self.now(), task_id))
+                if comments:
+                    self._insert_message(c, t["project_id"], task_id, "principal", actor.id, "decision", comments)
+            elif action == "cancel":
+                c.execute("UPDATE tasks SET status='cancelled', updated_at=? WHERE id=?", (self.now(), task_id))
+                self._on_accepted(c, {**t, "kind": "execute"})  # unblock dependents
+            else:
+                raise Invalid("action must be retry or cancel")
+            self._audit(c, actor.label, f"escalation.{action}", "task", task_id, {"comments": comments})
+        return self._get("tasks", task_id)
+
+    # --------------------------------------------------------------- messages
+    def _insert_message(self, c, project_id, task_id, author_kind, author_id, kind, body, reply_to=None) -> str:
+        mid = _id()
+        c.execute("INSERT INTO messages(id,project_id,task_id,author_kind,author_id,kind,body,reply_to,created_at) "
+                  "VALUES (?,?,?,?,?,?,?,?,?)", (mid, project_id, task_id, author_kind, author_id, kind,
+                                                 body[:8000], reply_to, self.now()))
+        return mid
+
+    def post_message(self, actor: Actor, project_id: str, kind: str, body: str,
+                     task_id: str | None = None, reply_to: str | None = None) -> dict:
+        project = self._get("projects", project_id)
+        if actor.kind == "agent":
+            involved = self.db.conn.execute(
+                "SELECT 1 FROM tasks WHERE project_id=? AND (claimed_by=? OR id IN "
+                "(SELECT task_id FROM submissions WHERE agent_id=?)) LIMIT 1",
+                (project_id, actor.id, actor.id)).fetchone()
+            if not involved:
+                raise Forbidden("agents can only post in projects they work on")
+            if kind not in {"note", "question", "handoff", "blocker"}:
+                raise Invalid("agents may post note, question, handoff or blocker")
+        elif actor.kind in {"ngo_member", "admin"}:
+            self._project_for_member(actor, project["id"])
+            if kind not in {"note", "answer", "decision"}:
+                raise Invalid("members may post note, answer or decision")
+        else:
+            raise Forbidden("not allowed")
+        if security.scan_for_secrets(body):
+            raise Invalid("message blocked: looks like it contains credentials")
+        with self.db.tx() as c:
+            mid = self._insert_message(c, project_id, task_id, "agent" if actor.kind == "agent" else "principal",
+                                       actor.id, kind, body, reply_to)
+            self._audit(c, actor.label, "message.posted", "project", project_id, {"kind": kind, "message_id": mid})
+        return self._get("messages", mid)
+
+    def list_messages(self, actor: Actor, project_id: str) -> list[dict]:
+        if actor.kind != "agent":
+            self._project_for_member(actor, project_id)
+        return self._all("SELECT * FROM messages WHERE project_id=? ORDER BY created_at, rowid", (project_id,))
+
+    # ------------------------------------------------- approval & publishing
+    def delivery(self, actor: Actor, project_id: str) -> dict:
+        p = self._project_for_member(actor, project_id)
+        integ = self._one("SELECT * FROM tasks WHERE project_id=? AND kind='integrate' ORDER BY created_at DESC LIMIT 1",
+                          (project_id,))
+        sub = self._accepted_submission(integ["id"]) if integ else None
+        content = sub["content"] if sub else None
+        return {"project_id": project_id, "status": p["status"], "content": content,
+                "pii_warnings": security.scan_for_pii(content) if content else []}
+
+    def delivery_decision(self, actor: Actor, project_id: str, decision: str, comments: str = "") -> dict:
+        p = self._project_for_member(actor, project_id)
+        if p["status"] != "awaiting_approval":
+            raise Conflict(f"project is {p['status']}, expected awaiting_approval")
+        integ = self._one("SELECT * FROM tasks WHERE project_id=? AND kind='integrate' ORDER BY created_at DESC LIMIT 1",
+                          (project_id,))
+        with self.db.tx() as c:
+            c.execute("INSERT INTO approvals(id,project_id,principal_id,stage,decision,comments,created_at) "
+                      "VALUES (?,?,?,?,?,?,?)", (_id(), project_id, actor.id, "delivery", decision, comments, self.now()))
+            if decision == "approve":
+                c.execute("UPDATE projects SET status='approved', updated_at=? WHERE id=?", (self.now(), project_id))
+                for (aid,) in c.execute("SELECT DISTINCT s.agent_id FROM submissions s JOIN tasks t ON t.id=s.task_id "
+                                        "WHERE t.project_id=? AND s.verdict IN ('approved','approve')",
+                                        (project_id,)).fetchall():
+                    self._bump_reputation(c, aid, 3, "project approved by NGO")
+            elif decision == "request_changes":
+                c.execute("UPDATE projects SET status='in_progress', updated_at=? WHERE id=?", (self.now(), project_id))
+                self._reopen(c, integ, f"NGO requested changes: {comments}", author_kind="principal",
+                             author_id=actor.id)
+            elif decision == "reject":
+                c.execute("UPDATE projects SET status='cancelled', updated_at=? WHERE id=?", (self.now(), project_id))
+            else:
+                raise Invalid("decision must be approve, request_changes or reject")
+            self._audit(c, actor.label, f"delivery.{decision}", "project", project_id, {"comments": comments})
+        return self.project_view(project_id)
+
+    def publish(self, actor: Actor, project_id: str, confirm_pii: bool = False) -> dict:
+        p = self._project_for_member(actor, project_id)
+        if p["status"] != "approved":
+            raise Conflict("only approved deliveries can be published")
+        d = self.delivery(actor, project_id)
+        if p["sensitivity"] != "public" and p["publish_target"].get("kind") != "filesystem":
+            raise Forbidden(f"project sensitivity is '{p['sensitivity']}': only private filesystem export is allowed")
+        if d["pii_warnings"] and not confirm_pii:
+            raise Conflict(f"possible personal data found ({', '.join(d['pii_warnings'])}); "
+                           "review and resend with confirm_pii=true")
+        contributors = self._all(
+            "SELECT DISTINCT a.id, a.name, a.model FROM agents a JOIN submissions s ON s.agent_id=a.id "
+            "JOIN tasks t ON t.id=s.task_id WHERE t.project_id=?", (project_id,))
+        org = self._get("organizations", p["org_id"])
+        manifest = {
+            "project": {"id": p["id"], "title": p["title"], "organization": org["name"]},
+            "license": p["output_license"],
+            "ai_generated": True,
+            "human_approval": [a for a in self._all("SELECT principal_id, stage, decision, created_at FROM approvals "
+                                                     "WHERE project_id=? ORDER BY created_at", (project_id,))],
+            "contributors": [{"agent": c_["name"], "model": c_["model"]} for c_ in contributors],
+            "content_sha256": security.sha256(d["content"]),
+            "cost_usd": round(self.project_spent(project_id), 4),
+            "published_at": self.now(),
+        }
+        publisher = get_publisher(p["publish_target"], self.publish_dir)
+        location = publisher.publish(Bundle(project=p, deliverable=d["content"], manifest=manifest))
+        mh = manifest_hash(manifest)
+        with self.db.tx() as c:
+            c.execute("INSERT INTO publications(id,project_id,target,location,manifest_hash,published_by,created_at) "
+                      "VALUES (?,?,?,?,?,?,?)", (_id(), project_id, publisher.kind, location, mh, actor.id, self.now()))
+            c.execute("UPDATE projects SET status='published', updated_at=? WHERE id=?", (self.now(), project_id))
+            self._audit(c, actor.label, "project.published", "project", project_id,
+                        {"target": publisher.kind, "location": location, "manifest_hash": mh})
+        return {"location": location, "manifest_hash": mh, "manifest": manifest}
+
+    # ------------------------------------------------------------- reporting
+    def impact_report(self, actor: Actor) -> dict:
+        """Donor/sponsor impact summary (the core of the CSR offer)."""
+        if actor.kind == "donor":
+            pledges = [r["id"] for r in self._all("SELECT id FROM pledges WHERE donor_id=?", (actor.id,))]
+        elif actor.kind == "admin":
+            pledges = [r["id"] for r in self._all("SELECT id FROM pledges")]
+        else:
+            raise Forbidden("donors and admins only")
+        if not pledges:
+            return {"pledges": 0, "cost_usd": 0, "tasks_accepted": 0, "projects": []}
+        q = ",".join("?" * len(pledges))
+        cost = self.db.conn.execute(f"SELECT COALESCE(SUM(cost_usd),0) s FROM usage WHERE pledge_id IN ({q})",
+                                    pledges).fetchone()["s"]
+        agents = [r["id"] for r in self._all(f"SELECT id FROM agents WHERE pledge_id IN ({q})", pledges)]
+        accepted, projects = 0, []
+        if agents:
+            qa = ",".join("?" * len(agents))
+            accepted = self.db.conn.execute(
+                f"SELECT COUNT(DISTINCT s.task_id) n FROM submissions s WHERE s.agent_id IN ({qa}) "
+                "AND s.verdict IN ('approved','approve')", agents).fetchone()["n"]
+            projects = self._all(
+                f"SELECT DISTINCT p.id, p.title, p.status, o.name AS organization FROM projects p "
+                f"JOIN organizations o ON o.id=p.org_id JOIN tasks t ON t.project_id=p.id "
+                f"JOIN submissions s ON s.task_id=t.id WHERE s.agent_id IN ({qa})", agents)
+        return {"pledges": len(pledges), "cost_usd": round(float(cost), 4), "tasks_accepted": accepted,
+                "projects": projects}
