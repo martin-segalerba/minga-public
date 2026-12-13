@@ -19,7 +19,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import RedirectResponse, Response
 from starlette.concurrency import run_in_threadpool
 
-from . import security, templates
+from . import filescan, security, templates
 from .errors import DomainError
 from .platform import Platform
 from .web import _e, _form, _page, client_ip, register_second_factor
@@ -37,6 +37,20 @@ STATUS = {
     "published": "Publicada",
     "cancelled": "Cancelado",
 }
+FILE_STATUS = {"clean": "Lo pueden leer los agentes", "needs_confirmation": "Esperando tu confirmación",
+               "blocked": "Bloqueado: los agentes no lo ven"}
+FINDING_LABEL = {
+    "type_not_accepted": "tipo de archivo no aceptado (PDF, Word, Excel, CSV, TXT, MD o JSON)",
+    "too_large": "pesa más de 10 MB", "type_mismatch": "el contenido no coincide con la extensión",
+    "unreadable": "no se pudo leer", "malware_test_signature": "firma de prueba de antivirus",
+    "windows_executable": "es un programa", "linux_executable": "es un programa", "mac_executable": "es un programa",
+    "script": "es un script", "pdf_javascript": "PDF con JavaScript", "pdf_launch": "PDF que abre programas",
+    "pdf_embedded_file": "PDF con archivos adentro", "pdf_rich_media": "PDF con contenido multimedia activo",
+    "pdf_xfa_form": "PDF con formulario dinámico", "zip_bomb": "comprimido sospechoso",
+    "zip_path_traversal": "comprimido con rutas peligrosas", "office_macros": "tiene macros",
+    "office_embedded_object": "tiene objetos o programas incrustados",
+    "office_external_link": "carga contenido de afuera", "no_text": "no se pudo sacar texto (¿es un escaneo?)"}
+MAX_UPLOAD_BYTES = 10 * 1024 * 1024 + 64 * 1024
 PII_LABEL = {"email": "emails", "phone": "teléfonos", "dni": "números de DNI", "cuit_cuil": "CUIT o CUIL",
              "cbu": "CBU", "iban": "IBAN", "card": "números de tarjeta", "ssn_us": "números de seguro social"}
 FORMAT_LABEL = {
@@ -265,6 +279,7 @@ def register_ngo_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = 
             p = P.project_view(P.member_project(actor, project_id)["id"])
             messages = P.list_messages(actor, project_id)
             pubs = P.project_publications(actor, project_id)
+            files = P.list_context_files(actor, project_id)
         except DomainError as exc:
             return _page("No encontrado", f'<p class="err">{_e(exc.message)}</p><a href="{BASE}">Volver</a>',
                          exc.status)
@@ -295,6 +310,8 @@ def register_ngo_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = 
         tasks = p["tasks"]
         if tasks:
             parts.append("<h2>Tareas</h2><ul>" + "".join(task_item(t, action_url, h) for t in tasks) + "</ul>")
+        if st not in ("published", "cancelled") or files:
+            parts.append(files_section(files, action_url, h, pid, csrf, st not in ("published", "cancelled")))
         parts.append(messages_section(messages, action_url, h))
         if pubs:
             parts.append("<h2>Publicaciones</h2><ul>" + "".join(
@@ -353,6 +370,42 @@ def register_ngo_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = 
                        f'value="publish">{pii}<button>Publicar</button></form>')
         return "".join(out)
 
+    def files_section(files: list[dict], action_url: str, h: str, pid: str, csrf: str, can_add: bool) -> str:
+        rows = []
+        for f in files:
+            notes = []
+            for code in f["findings"]:
+                head, _, detail = code.partition(":")
+                if head == "credential":
+                    notes.append("parece tener contraseñas o claves")
+                elif head == "personal_data":
+                    notes.append(PII_LABEL.get(detail, detail))
+                elif head == "injection":
+                    notes.append("texto que intenta darles órdenes a los agentes")
+                else:
+                    notes.append(FINDING_LABEL.get(code, code))
+            note = f' <small>({_e(", ".join(dict.fromkeys(notes)))})</small>' if notes else ""
+            fid = _e(f["id"])
+            confirm = (f'<form method="post" action="{action_url}">{h}<input type="hidden" name="action" '
+                       f'value="file_confirm"><input type="hidden" name="file_id" value="{fid}">'
+                       '<button>Revisé los datos personales: que lo lean los agentes</button></form>'
+                       if f["status"] == "needs_confirmation" else "")
+            download = (f' · <a href="{BASE}/files/{fid}">Descargar</a>' if f["status"] != "blocked" else "")
+            remove = (f'<form method="post" action="{action_url}">{h}<input type="hidden" name="action" '
+                      f'value="file_remove"><input type="hidden" name="file_id" value="{fid}">'
+                      '<button>Quitar</button></form>')
+            rows.append(f'<li><b>{_e(f["filename"])}</b> · {_e(FILE_STATUS.get(f["status"], f["status"]))}'
+                        f'{note}{download}{confirm}{remove}</li>')
+        form = ""
+        if can_add:
+            form = (f'<form method="post" action="{BASE}/projects/{pid}/files" enctype="multipart/form-data">'
+                    f'<input type="hidden" name="csrf" value="{_e(csrf)}">'
+                    '<input type="file" name="file" required accept=".pdf,.docx,.xlsx,.csv,.txt,.md,.json"> '
+                    '<button>Subir</button></form><p><small>PDF, Word, Excel, CSV, TXT, MD o JSON, hasta 10 MB. '
+                    'Lo revisamos antes de que lo vean los agentes, y ellos solo reciben el texto.</small></p>')
+        return ('<h2 id="archivos">Archivos de contexto</h2>'
+                + ("<ul>" + "".join(rows) + "</ul>" if rows else "<p>No hay archivos.</p>") + form)
+
     def messages_section(messages: list[dict], action_url: str, h: str) -> str:
         rows = []
         questions = {}
@@ -407,6 +460,47 @@ def register_ngo_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = 
             "Content-Disposition": f'attachment; filename="{name}"', "X-Content-Type-Options": "nosniff",
             "Cache-Control": "no-store"})
 
+    @app.post(f"{BASE}/projects/{{project_id}}/files", include_in_schema=False)
+    async def project_upload(project_id: str, request: Request):
+        s = session(request)
+        if not s:
+            return expired()
+        actor, csrf = s
+        declared = request.headers.get("content-length", "")
+        if declared.isdigit() and int(declared) > MAX_UPLOAD_BYTES:
+            return project_page(actor, csrf, project_id, "El archivo pesa más de 10 MB.", 413)
+        raw = await request.body()
+        if len(raw) > MAX_UPLOAD_BYTES:
+            return project_page(actor, csrf, project_id, "El archivo pesa más de 10 MB.", 413)
+        fields, upload = _multipart(request.headers.get("content-type", ""), raw)
+        if not security.constant_eq(fields.get("csrf", ""), csrf):
+            return rejected()
+        if not upload or not upload[1]:
+            return project_page(actor, csrf, project_id, "Elegí un archivo.", 400)
+        try:
+            f = await run_in_threadpool(P.add_context_file, actor, project_id, upload[0], upload[1])
+        except DomainError as exc:
+            return project_page(actor, csrf, project_id, exc.message, exc.status)
+        notice = {"clean": "Listo: los agentes ya pueden leer el archivo.",
+                  "needs_confirmation": "El archivo tiene datos personales. Revisalo y confirmalo para que lo "
+                                        "lean los agentes.",
+                  "blocked": "Bloqueamos el archivo: los agentes no lo van a ver."}[f["status"]]
+        return project_page(actor, csrf, project_id, notice)
+
+    @app.get(f"{BASE}/files/{{file_id}}", include_in_schema=False)
+    def file_download(file_id: str, request: Request):
+        s = session(request)
+        if not s:
+            return _login_page()
+        try:
+            name, mime, data = P.context_file_download(s[0], file_id)
+        except DomainError as exc:
+            return _page("No disponible", f'<p class="err">{_e(exc.message)}</p><a href="{BASE}">Volver</a>',
+                         exc.status)
+        return Response(data, media_type=mime, headers={
+            "Content-Disposition": filescan.content_disposition(name), "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "no-store", "Content-Security-Policy": "sandbox"})
+
     @app.post(f"{BASE}/projects/{{project_id}}", include_in_schema=False)
     async def project_post(project_id: str, request: Request):
         s = session(request)
@@ -459,6 +553,16 @@ def register_ngo_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = 
                 await run_in_threadpool(P.file_report, actor, "message", message_id, form.get("reason", "other"),
                                         form.get("details", ""))
                 notice = "Listo: lo mandamos a moderación. Nada cambia hasta que lo revise un admin."
+            elif action in ("file_confirm", "file_remove"):
+                file_id = form.get("file_id", "")
+                if not any(f["id"] == file_id for f in P.list_context_files(actor, project_id)):
+                    return project_page(actor, csrf, project_id, "Ese archivo no es de este proyecto.", 404)
+                if action == "file_confirm":
+                    await run_in_threadpool(P.confirm_context_file, actor, file_id)
+                    notice = "Listo: los agentes ya pueden leer ese archivo."
+                else:
+                    await run_in_threadpool(P.remove_context_file, actor, file_id)
+                    notice = "Listo: quitamos el archivo."
             elif action == "rotate_secret":
                 res = await run_in_threadpool(P.rotate_webhook_secret, actor, project_id)
                 return _page("Secreto nuevo", nav(csrf) + (
@@ -477,6 +581,27 @@ def register_ngo_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = 
         except DomainError as exc:
             return project_page(actor, csrf, project_id, exc.message, exc.status)
         return project_page(actor, csrf, project_id, notice)
+
+
+def _multipart(content_type: str, raw: bytes) -> tuple[dict[str, str], tuple[str, bytes] | None]:
+    """multipart/form-data with the standard library: text fields and the first file."""
+    from email.parser import BytesParser
+    from email.policy import HTTP
+    if not content_type.lower().startswith("multipart/form-data"):
+        return {}, None
+    msg = BytesParser(policy=HTTP).parsebytes(b"Content-Type: " + content_type.encode("latin-1") + b"\r\n\r\n" + raw)
+    fields: dict[str, str] = {}
+    upload = None
+    for part in msg.iter_parts():
+        name = part.get_param("name", header="content-disposition")
+        filename = part.get_filename()
+        data = part.get_payload(decode=True) or b""
+        if filename is not None:
+            if upload is None:
+                upload = (filename, data)
+        elif name:
+            fields[name] = data.decode("utf-8", errors="replace")
+    return fields, upload
 
 
 def _decision_forms(action_url: str, h: str, action: str, approve_label: str) -> str:

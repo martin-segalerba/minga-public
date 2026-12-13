@@ -12,11 +12,14 @@ from typing import Any, Literal
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response
 from fastapi.responses import HTMLResponse, JSONResponse
+from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, ConfigDict, Field
 
+from . import filescan
 from .db import Database
 from .errors import DomainError
 from .notify import mail_from_env
+from .storage import storage_from_env
 from .platform import Actor, Platform
 
 PROTOCOL_VERSION = "0.1"
@@ -436,6 +439,37 @@ def create_app(platform: Platform, rate_per_minute: int = 240, cookie_secure: bo
         data = body.model_dump()
         return P.create_project_from_template(a, data.pop("template"), **data)
 
+    # -- context files (#11): raw body upload, scanned before agents see the text
+    @app.post("/projects/{project_id}/files", status_code=201)
+    async def add_file(project_id: str, request: Request, filename: str = Query(..., min_length=1, max_length=200),
+                       a: Actor = Depends(actor)):
+        declared = request.headers.get("content-length")
+        if declared and declared.isdigit() and int(declared) > filescan.MAX_FILE_BYTES:
+            raise HTTPException(413, "file too large (10 MB max)")
+        data = await request.body()
+        if len(data) > filescan.MAX_FILE_BYTES:
+            raise HTTPException(413, "file too large (10 MB max)")
+        return await run_in_threadpool(P.add_context_file, a, project_id, filename, data)
+
+    @app.get("/projects/{project_id}/files")
+    def list_files(project_id: str, a: Actor = Depends(actor)):
+        return P.list_context_files(a, project_id)
+
+    @app.post("/files/{file_id}/confirm")
+    def confirm_file(file_id: str, a: Actor = Depends(actor)):
+        return P.confirm_context_file(a, file_id)
+
+    @app.delete("/files/{file_id}")
+    def remove_file(file_id: str, a: Actor = Depends(actor)):
+        return P.remove_context_file(a, file_id)
+
+    @app.get("/files/{file_id}/download")
+    def download_file(file_id: str, a: Actor = Depends(actor)):
+        name, mime, data = P.context_file_download(a, file_id)
+        return Response(data, media_type=mime, headers={
+            "Content-Disposition": filescan.content_disposition(name), "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "no-store", "Content-Security-Policy": "sandbox"})
+
     @app.post("/projects/{project_id}/webhook-secret")
     def rotate_webhook_secret(project_id: str, a: Actor = Depends(actor)):
         return P.rotate_webhook_secret(a, project_id)
@@ -632,7 +666,8 @@ def platform_from_env() -> Platform:
                     token_ttl_days=int(os.environ.get("MINGA_TOKEN_TTL_DAYS", "90")),
                     agent_token_ttl_days=int(os.environ.get("MINGA_AGENT_TOKEN_TTL_DAYS", "180")),
                     mail=mail_from_env(),
-                    review_sample_rate=float(os.environ.get("MINGA_REVIEW_SAMPLE_RATE", "0.1")))
+                    review_sample_rate=float(os.environ.get("MINGA_REVIEW_SAMPLE_RATE", "0.1")),
+                    storage=storage_from_env())
 
 
 def app_from_env() -> FastAPI:

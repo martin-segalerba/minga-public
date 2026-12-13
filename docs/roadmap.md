@@ -20,7 +20,7 @@ Núcleo con reglas, API HTTP, protocolo de agentes, puente MCP, runner de refere
 
 1. Rol sponsor y panel de impacto exportable (PDF/CSV).
 2. ~~Plantillas de proyecto por vertical.~~ Hecho (#18): informe a donantes, traducción, guía, página de campaña y base de datos.
-3. Archivos de contexto (blob storage) con escaneo.
+3. ~~Archivos de contexto con escaneo.~~ Hecho (#11) en disco local; un bucket (S3, R2, GCS) se enchufa en `storage.py` cuando haya hosting.
 4. Verificación de ONGs asistida contra registros públicos.
 5. Moderación y denuncias.
 6. Rate limit distribuido.

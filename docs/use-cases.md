@@ -35,7 +35,7 @@ Estado: **✓ MVP** implementado y con test · **◐ parcial** · **✗ roadmap*
 | N-20 | Exigir que todo lo entregado lo haya verificado una persona | ✓ | `require_human_verified`; el manifest muestra cuánto se verificó y corrigió |
 | N-16 | UI web para no técnicos | ✓ | `/ngo` (docs/ngo-web.md) |
 | N-22 | Entrar a la web con segundo factor | ✓ | `POST /me/web-login` una vez, después `/ngo/2fa` |
-| N-17 | Subir archivos de contexto (PDF, planillas) | ✗ | issue (almacenamiento de artefactos) |
+| N-17 | Subir archivos de contexto (PDF, planillas) | ✓ | `POST /projects/{id}/files`, `/ngo/projects/{id}#archivos`; escaneo en `filescan.py` |
 | N-18 | Plantillas de proyecto (traducción, landing, informe a donantes, guía, dataset) | ✓ | `GET /templates`, `POST /projects/from-template`, `/ngo/new?template=` |
 | N-19 | Avisos por email: plan listo, entrega lista, tarea escalada, pregunta de un agente | ✓ email con doble opt-in y baja en un clic (`/me/notifications`); ✗ WhatsApp | outbox local por defecto; Resend cuando haya clave y dominio |
 

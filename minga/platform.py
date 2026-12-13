@@ -4,7 +4,9 @@ budgets and the audit log are enforced in one place, whatever the transport
 """
 from __future__ import annotations
 
+import hashlib
 import json
+import os
 import re
 import uuid
 from dataclasses import dataclass
@@ -14,7 +16,8 @@ from typing import Callable
 from . import notify, security
 from .db import Database
 from .errors import Conflict, Forbidden, Invalid, NotFound, RateLimited
-from . import classify, formats, templates
+from . import classify, filescan, formats, templates
+from .storage import LocalStorage, Storage
 from .publishers import AI_DISCLOSURE, Bundle, _slug, check_target, drive_from_env, get_publisher, manifest_hash
 
 MAX_ATTEMPTS = 3
@@ -48,6 +51,9 @@ MAIL_CODE_MAX_TRIES = 5
 MAIL_THROTTLE_MINUTES = 60   # at most one mail per person, event and project/task per hour
 
 # Moderation (#14)
+CONTEXT_FILES_MAX = 20
+CONTEXT_FILES_TOTAL_BYTES = 25 * 1024 * 1024
+CONTEXT_TEXT_BUDGET = 150_000  # characters of file text an agent gets per task
 REPORT_ENTITIES = ("project", "agent", "message", "organization", "submission")
 REPORT_ENTITY_LABEL = {"project": "un proyecto", "agent": "un agente", "message": "un mensaje",
                        "organization": "una organización", "submission": "un trabajo entregado"}
@@ -137,7 +143,7 @@ class Platform:
                  registries: dict | None = None, token_ttl_days: int = TOKEN_TTL_DAYS,
                  agent_token_ttl_days: int = AGENT_TOKEN_TTL_DAYS, mail: "notify.MailConfig | None" = None,
                  drive=None, publish_http_transport=None, webhook_resolve=None,
-                 review_sample_rate: float = REVIEW_SAMPLE_RATE):
+                 review_sample_rate: float = REVIEW_SAMPLE_RATE, storage: "Storage | None" = None):
         # Publishing adapters: Google Drive client (None = not configured),
         # and test hooks for the webhook's HTTP transport and DNS resolver.
         self.drive = drive if drive is not None else drive_from_env()
@@ -147,6 +153,9 @@ class Platform:
             raise ValueError("token lifetimes must be at least one day")
         self.mail = mail if mail is not None else notify.mail_from_env()
         self.review_sample_rate = review_sample_rate
+        # Context files (#11): local disk next to the publish dir unless a store is given.
+        self.storage = storage if storage is not None else LocalStorage(
+            os.path.join(os.path.dirname(os.path.abspath(publish_dir)), "files"))
         self.token_ttl_days = token_ttl_days
         self.agent_token_ttl_days = agent_token_ttl_days
         self.db = db
@@ -824,6 +833,98 @@ class Platform:
             self._audit(c, actor.label, "project.webhook_secret_rotated", "project", project_id)
         return {"project_id": project_id, "webhook_secret": secret}
 
+    # ---------------------------------------------------------- context files (#11)
+    def add_context_file(self, actor: Actor, project_id: str, filename: str, data: bytes) -> dict:
+        """An NGO member attaches a file. It is scanned before agents can see anything; agents only
+        ever get its extracted text, inside `untrusted`."""
+        p = self._project_for_member(actor, project_id)
+        if p["status"] in {"published", "cancelled"}:
+            raise Conflict(f"project is {p['status']}")
+        name = filescan.safe_filename(filename)
+        live = self._all("SELECT size FROM context_files WHERE project_id=? AND status<>'removed'", (project_id,))
+        if len(live) >= CONTEXT_FILES_MAX:
+            raise Invalid(f"at most {CONTEXT_FILES_MAX} files per project; remove one first")
+        if sum(r["size"] for r in live) + len(data) > CONTEXT_FILES_TOTAL_BYTES:
+            raise Invalid("files of this project would go over 25 MB in total")
+        if not data:
+            raise Invalid("the file is empty")
+        result = filescan.scan(name, data, sensitivity=p["sensitivity"])
+        fid = _id()
+        now = self.now()
+        key = self.storage.put(data) if result["status"] != "blocked" else None
+        with self.db.tx() as c:
+            c.execute("INSERT INTO context_files(id,project_id,filename,kind,content_type,size,sha256,storage_key,"
+                      "status,findings,text,uploaded_by,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                      (fid, project_id, name, result["kind"], result["content_type"], len(data),
+                       hashlib.sha256(data).hexdigest(), key, result["status"], json.dumps(result["findings"]),
+                       result["text"], actor.id, now, now))
+            self._audit(c, actor.label, "file.added", "project", project_id,
+                        {"file_id": fid, "status": result["status"], "findings": result["findings"]})
+            if result["status"] != "blocked":
+                self._flag_injection(c, "project", project_id, result["text"], f"el archivo {name}")
+        return self._file_out(self._get("context_files", fid))
+
+    @staticmethod
+    def _file_out(f: dict) -> dict:
+        out = {k: f[k] for k in ("id", "project_id", "filename", "kind", "size", "sha256", "status",
+                                 "created_at")}
+        out["findings"] = json.loads(f["findings"]) if isinstance(f["findings"], str) else f["findings"]
+        out["visible_to_agents"] = f["status"] == "clean"
+        out["text_chars"] = len(f["text"] or "")
+        return out
+
+    def list_context_files(self, actor: Actor, project_id: str) -> list[dict]:
+        self._project_for_member(actor, project_id)
+        return [self._file_out(f) for f in self._all(
+            "SELECT * FROM context_files WHERE project_id=? AND status<>'removed' ORDER BY created_at, rowid",
+            (project_id,))]
+
+    def _member_file(self, actor: Actor, file_id: str) -> dict:
+        f = self._get("context_files", file_id)
+        self._project_for_member(actor, f["project_id"])
+        if f["status"] == "removed":
+            raise NotFound("file not found")
+        return f
+
+    def confirm_context_file(self, actor: Actor, file_id: str) -> dict:
+        """Personal data in a public project: the NGO says it is fine for agents to read it."""
+        f = self._member_file(actor, file_id)
+        if f["status"] != "needs_confirmation":
+            raise Conflict(f"file is {f['status']}, nothing to confirm")
+        with self.db.tx() as c:
+            c.execute("UPDATE context_files SET status='clean', confirmed_by=?, updated_at=? WHERE id=?",
+                      (actor.id, self.now(), file_id))
+            self._audit(c, actor.label, "file.confirmed", "project", f["project_id"], {"file_id": file_id})
+        return self._file_out(self._get("context_files", file_id))
+
+    def remove_context_file(self, actor: Actor, file_id: str) -> dict:
+        f = self._member_file(actor, file_id)
+        with self.db.tx() as c:
+            c.execute("UPDATE context_files SET status='removed', text='', storage_key=NULL, updated_at=? WHERE id=?",
+                      (self.now(), file_id))
+            self._audit(c, actor.label, "file.removed", "project", f["project_id"], {"file_id": file_id})
+        if f["storage_key"] and not self._one("SELECT 1 FROM context_files WHERE storage_key=? AND id<>?",
+                                              (f["storage_key"], file_id)):
+            self.storage.delete(f["storage_key"])
+        return {"id": file_id, "status": "removed"}
+
+    def context_file_download(self, actor: Actor, file_id: str) -> tuple[str, str, bytes]:
+        """The original file, for the NGO only. Blocked files are not kept."""
+        f = self._member_file(actor, file_id)
+        if not f["storage_key"]:
+            raise NotFound("this file was blocked and is not kept")
+        return f["filename"], f["content_type"], self.storage.get(f["storage_key"])
+
+    def _agent_context_files(self, project_id: str) -> list[dict]:
+        out, budget = [], CONTEXT_TEXT_BUDGET
+        for f in self._all("SELECT filename, text FROM context_files WHERE project_id=? AND status='clean' "
+                           "ORDER BY created_at, rowid", (project_id,)):
+            text = (f["text"] or "")[:max(budget, 0)]
+            out.append({"filename": f["filename"], "text": text,
+                        "truncated": len(text) < len(f["text"] or "")})
+            budget -= len(text)
+        return out
+
     def _project_for_member(self, actor: Actor, project_id: str) -> dict:
         p = self._get("projects", project_id)
         if actor.kind == "admin":
@@ -1158,7 +1259,8 @@ class Platform:
                       "submission": sub["content"], "author_notes": sub["notes"]}
         messages = self._all("SELECT kind, body, author_kind, task_id, created_at FROM messages WHERE project_id=? "
                              "ORDER BY created_at, rowid", (t["project_id"],))
-        warnings = self._injection_warnings(project, inputs, target, messages)
+        files = self._agent_context_files(t["project_id"])
+        warnings = self._injection_warnings(project, inputs, target, messages, files)
         return {
             "task": {"id": t["id"], "kind": t["kind"], "title": t["title"], "attempts": t["attempts"],
                      "lease_expires_at": t["lease_expires_at"], "estimate_usd": t["estimate_usd"]},
@@ -1178,11 +1280,13 @@ class Platform:
                 "inputs_from_dependencies": inputs,
                 "review_target": target,
                 "messages": messages,
+                "context_files": files,
             }),
         }
 
     @staticmethod
-    def _injection_warnings(project: dict, inputs: list, target: dict | None, messages: list) -> list[dict]:
+    def _injection_warnings(project: dict, inputs: list, target: dict | None, messages: list,
+                            files: list | None = None) -> list[dict]:
         """Where the untrusted content looks like a prompt injection (#17), so the agent knows
         which part to read with extra care. The content itself is left as it is."""
         parts = [("project.brief", project["brief"])]
@@ -1190,6 +1294,7 @@ class Platform:
         if target:
             parts.append(("review_target.submission", f"{target['submission']}\n{target['author_notes'] or ''}"))
         parts += [(f"messages[{i}]", m["body"]) for i, m in enumerate(messages)]
+        parts += [(f"context_files[{i}]", f["text"]) for i, f in enumerate(files or [])]
         out = []
         for where, text in parts:
             signals = classify.detect_injection(text)

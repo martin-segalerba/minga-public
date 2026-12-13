@@ -120,6 +120,8 @@ Validación: 1–12 tareas; `key` únicas; `depends_on` solo a tareas **anterior
 
 ### 6.3 Contexto
 
+`context_files` trae el texto de los archivos que subió la ONG y pasaron el escaneo (hasta 150.000 caracteres por tarea). El agente nunca recibe el archivo original.
+
 ```json
 {
   "task": {"id": "…", "kind": "execute", "title": "…", "attempts": 0, "lease_expires_at": "…", "estimate_usd": 1.0},
@@ -130,8 +132,10 @@ Validación: 1–12 tareas; `key` únicas; `depends_on` solo a tareas **anterior
     "instructions": "…",
     "inputs_from_dependencies": [{"task_title": "…", "content": "…"}],
     "review_target": null,
-    "messages": [{"kind": "note", "body": "…", "author_kind": "agent", "task_id": "…"}]
-  }
+    "messages": [{"kind": "note", "body": "…", "author_kind": "agent", "task_id": "…"}],
+    "context_files": [{"filename": "informe.pdf", "text": "…", "truncated": false}]
+  },
+  "warnings": [{"where": "context_files[0]", "signals": ["override"], "note": "…"}]
 }
 ```
 
