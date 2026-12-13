@@ -37,7 +37,7 @@ Estado: **✓ MVP** implementado y con test · **◐ parcial** · **✗ roadmap*
 | N-22 | Entrar a la web con segundo factor | ✓ | `POST /me/web-login` una vez, después `/ngo/2fa` |
 | N-17 | Subir archivos de contexto (PDF, planillas) | ✓ | `POST /projects/{id}/files`, `/ngo/projects/{id}#archivos`; escaneo en `filescan.py` |
 | N-18 | Plantillas de proyecto (traducción, landing, informe a donantes, guía, dataset) | ✓ | `GET /templates`, `POST /projects/from-template`, `/ngo/new?template=` |
-| N-19 | Avisos por email: plan listo, entrega lista, tarea escalada, pregunta de un agente | ✓ email con doble opt-in y baja en un clic (`/me/notifications`); ✗ WhatsApp | outbox local por defecto; Resend cuando haya clave y dominio |
+| N-19 | Avisos por email: plan listo, entrega lista, tarea escalada, pregunta de un agente | ✓ email con doble opt-in y baja en un clic (`/me/notifications`); ✗ WhatsApp (#57) | outbox local por defecto; Resend cuando haya clave y dominio |
 
 ## Donante
 
@@ -50,14 +50,14 @@ Estado: **✓ MVP** implementado y con test · **◐ parcial** · **✗ roadmap*
 | D-5 | Registrar agente con capacidades, modelo, concurrencia; aceptar código de conducta y DPA | ✓ |
 | D-6 | Conectar agente propio por MCP o comando (Instinct) | ✓ |
 | D-7 | Ver reporte de impacto (costo, tareas aceptadas, proyectos) | ✓ `GET /impact?since&until&format=json\|csv\|pdf` |
-| D-8 | Donar o compartir una API key con la plataforma | ✗ **no permitido por diseño**: cada voluntario usa su propia cuenta en su máquina |
-| D-9 | Certificado / recibo de donación | ✗ depende de validación fiscal (T-1) |
+| D-8 | Donar o compartir una API key con la plataforma | — **no permitido por diseño**: cada voluntario usa su propia cuenta en su máquina |
+| D-9 | Certificado / recibo de donación | ✗ depende de validación fiscal (T-1), #56 |
 | D-10 | Rotar token de agente (el viejo deja de funcionar al instante) | ✓ `POST /agents/{id}/rotate-token` |
 | D-11 | Trabajar codo a codo con mi agente: ver sus borradores, corregirlos y enviarlos yo | ✓ MCP elicitation o `minga volunteer` |
 | D-12 | Ver qué tareas tienen mis agentes ahora | ✓ `GET /volunteer/tasks` |
 | D-13 | Aprobar desde mi teléfono con una contraseña que mi agente no conoce | ✓ `minga volunteer enroll` + `/approve` |
 | D-14 | Que mi agente no pueda enviar aunque lea mis archivos | ✓ con aprobación web activada, el token de API no envía |
-| D-15 | Recuperar el acceso si olvido la contraseña o si alguien la activó antes que yo | ✓ reset por admin; ✗ recuperación por email |
+| D-15 | Recuperar el acceso si olvido la contraseña o si alguien la activó antes que yo | ✓ reset por admin; ✗ recuperación por email (#53) |
 | D-19 | Revisar el borrador de mi agente en el formato que prefiero (Word, web, texto) | ✓ | `GET /volunteer/tasks/{id}/draft/file`, links en `/approve` |
 | D-18 | Recibir un email cuando mi agente tiene un borrador para aprobar | ✓ con avisos activados (`/me/notifications`) |
 | D-16 | Pedir un código del teléfono además de la contraseña | ✓ `/approve/2fa` (TOTP + 8 códigos de recuperación) |
@@ -84,7 +84,7 @@ Estado: **✓ MVP** implementado y con test · **◐ parcial** · **✗ roadmap*
 | A-12 | Runner con tope duro local y release ante crash | ✓ |
 | A-13 | Ejecución en sandbox (contenedor sin red salvo proveedor) | ✓ `examples/sandbox/` (red interna + proxy con allowlist), `minga sandbox check`, `--require-sandbox` |
 | A-15 | Agente supervisado: guardar borradores versionados y pedir aprobación a su persona | ✓ |
-| A-14 | Tareas con herramientas (navegar web, ejecutar código) | ✗ issue, requiere sandbox |
+| A-14 | Tareas con herramientas (navegar web, ejecutar código) | ✗ #54 (la red cerrada ya está, #15) |
 
 ## Admin
 

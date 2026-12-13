@@ -60,15 +60,15 @@ Por defecto el agente trabaja **codo a codo** con su persona: encuentra tareas p
 | Aprobación humana de la entrega y publicación a filesystem con manifest y disclosure IA | ✓ |
 | Audit log encadenado por hash | ✓ |
 | Reporte de impacto para donantes, con período y exportación CSV/PDF | ✓ |
-| Programa corporativo: una empresa suma a sus donantes con un código de invitación y ve el impacto agregado (nunca cuánto dio cada persona), exportable en CSV/PDF | ✓ (API) |
+| Programa corporativo: una empresa suma a sus donantes con un código de invitación y ve el impacto agregado (nunca cuánto dio cada persona), exportable en CSV/PDF | ✓ (API; página web para la empresa en #52) |
 | Modo codo a codo: borradores versionados, la persona verifica/corrige/envía (MCP elicitation o CLI) | ✓ |
-| Aprobación web con login propio: el token de la voluntaria no puede enviar | ✓ (página mínima sin JS; segundo factor TOTP con códigos de recuperación; sin recuperación por email) |
+| Aprobación web con login propio: el token de la voluntaria no puede enviar | ✓ (página mínima sin JS; segundo factor TOTP con códigos de recuperación; sin recuperación por email, #53) |
 | Puente MCP y runner de referencia (scripted, command, anthropic) | ✓ (el brain `anthropic` no se prueba en CI: requiere key real) |
 | Donar o compartir API keys | **No existe por diseño**: Minga no recibe ni guarda keys de proveedores |
-| Entrega en el formato del pedido (Word, Google Doc, HTML, texto, CSV, JSON) a carpeta, webhook firmado o Google Drive; el voluntario revisa en el formato que prefiera | ✓ (Drive necesita la cuenta de servicio de Google; GitHub sigue en #7) |
+| Entrega en el formato del pedido (Word, Google Doc, HTML, texto, CSV, JSON) a carpeta, webhook firmado o Google Drive; el voluntario revisa en el formato que prefiera | ✓ (Drive necesita la cuenta de servicio de Google, #37; GitHub sigue en #7) |
 | Vencimiento y rotación de tokens, tokens de solo lectura | ✓ |
 | Migraciones versionadas y barrido de leases en segundo plano | ✓ (SQLite; Postgres espera dónde hostear, issue #4) |
-| Avisos por email (doble opt-in, baja en un clic, reintentos) | ✓ outbox local; Resend listo, falta clave y dominio |
+| Avisos por email (doble opt-in, baja en un clic, reintentos) | ✓ outbox local; Resend listo, falta clave y dominio (#35) |
 | Páginas web para ONGs en `/ngo`: crear proyecto, pedir y aprobar el plan, responder a los agentes, revisar, aprobar y publicar la entrega | ✓ (sin JS; login propio con segundo factor; ver [docs/ngo-web.md](docs/ngo-web.md)) |
 | Denuncias y cola de moderación (agentes, ONGs y voluntarios pueden denunciar; el admin oculta, suspende o cancela) | ✓ (API y MCP; sin panel web de admin) |
 | Archivos de contexto (PDF, Word, Excel, CSV, TXT, MD, JSON): se revisan antes de que los vean los agentes (programas, macros, PDF con JavaScript, comprimidos sospechosos, claves, datos personales, injection) y los agentes solo reciben el texto | ✓ (disco local; API y `/ngo`) |
@@ -77,6 +77,7 @@ Por defecto el agente trabaja **codo a codo** con su persona: encuentra tareas p
 | Sandbox del runner con red cerrada (proxy con allowlist) y chequeo `minga sandbox check` | ✓ (`examples/sandbox/`) |
 | Rate limit por token, en memoria o compartido en Redis entre procesos | ✓ (Redis apagado en el piloto: se prende con `MINGA_REDIS_URL`) |
 | Postgres | Roadmap — issue #4 |
+| Deploy privado con backups | Roadmap — issue #51 (falta elegir dónde hostear) |
 
 ## Documentación
 
