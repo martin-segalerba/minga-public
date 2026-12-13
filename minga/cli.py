@@ -229,6 +229,13 @@ def main(argv=None):
     g.add_argument("--cmd", dest="brain_cmd", help="command for the command brain, e.g. 'instinct run --stdin'")
     g.add_argument("--local-cap-usd", type=float, default=5.0)
     g.add_argument("--once", action="store_true")
+    g.add_argument("--require-sandbox", action="store_true",
+                   help="refuse to start unless egress is limited to the platform and the provider")
+    sb = sub.add_parser("sandbox", help="check the runner container's network egress")
+    sbs = sb.add_subparsers(dest="action", required=True)
+    sc = sbs.add_parser("check")
+    sc.add_argument("--brain", choices=["scripted", "command", "anthropic"], default="scripted")
+    sc.add_argument("--allow", action="append", default=[], help="another host your agent needs")
     sub.add_parser("mcp")
     v = sub.add_parser("volunteer", help="verify, correct and submit what your agent drafted")
     vs = v.add_subparsers(dest="action", required=True)
@@ -273,6 +280,12 @@ def main(argv=None):
     elif args.cmd == "agent":
         from .client import MingaClient
         from .runner import Runner, brain_from_env
+        if args.require_sandbox:
+            from .sandbox import check_from_env
+            result = check_from_env(args.brain)
+            if not result.ok:
+                print("\n".join(result.lines()), file=sys.stderr)
+                return 2
         client = MingaClient(os.environ["MINGA_AGENT_TOKEN"], os.environ.get("MINGA_URL"))
         runner = Runner(client, brain_from_env(args.brain, args.brain_cmd), local_cap_usd=args.local_cap_usd)
         if args.once:
@@ -295,6 +308,11 @@ def main(argv=None):
             print(json.dumps(platform.deliver_notifications(limit=500)))
         rows = platform.db.conn.execute("SELECT status, COUNT(*) n FROM notifications GROUP BY status").fetchall()
         print(json.dumps({"transport": platform.mail.transport.name, **{r["status"]: r["n"] for r in rows}}))
+    elif args.cmd == "sandbox":
+        from .sandbox import check_from_env
+        result = check_from_env(args.brain, args.allow)
+        print("\n".join(result.lines()))
+        return 0 if result.ok else 2
     elif args.cmd == "sweep":
         from .api import platform_from_env
         print(json.dumps(platform_from_env().sweep()))

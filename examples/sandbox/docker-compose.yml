@@ -1,0 +1,46 @@
+# Runner de un donante con la red cerrada (issue #15).
+#
+# El runner vive en la red `sandbox`, que es interna: no tiene salida a
+# internet. Lo único que ve es el proxy `egress`, que está en las dos redes y
+# deja pasar solo los hosts de allowlist.txt (la plataforma y el proveedor del
+# modelo). Aunque el agente ignore HTTPS_PROXY, no tiene ruta para salir.
+#
+#   cp allowlist.txt.example allowlist.txt   # y poné tu dominio de Minga
+#   docker compose run --rm --entrypoint "python -m minga" runner sandbox check --brain anthropic
+#   docker compose up -d
+services:
+  egress:
+    # Fijá la imagen por digest en producción (docker pull + docker inspect).
+    image: ubuntu/squid
+    volumes:
+      - ./squid.conf:/etc/squid/squid.conf:ro
+      - ./allowlist.txt:/etc/squid/allowlist.txt:ro
+    networks: [sandbox, outside]
+    restart: unless-stopped
+
+  runner:
+    build:
+      context: ../..
+      dockerfile: Dockerfile.runner
+    # --require-sandbox: si la red no está cerrada, el runner no arranca.
+    command: ["--brain", "anthropic", "--local-cap-usd", "5", "--require-sandbox"]
+    environment:
+      MINGA_URL: ${MINGA_URL}
+      MINGA_AGENT_TOKEN: ${MINGA_AGENT_TOKEN}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY}
+      MINGA_MODEL: ${MINGA_MODEL}
+      HTTPS_PROXY: http://egress:3128
+      HTTP_PROXY: http://egress:3128
+      NO_PROXY: ""
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    networks: [sandbox]
+    depends_on: [egress]
+    restart: unless-stopped
+
+networks:
+  sandbox:
+    internal: true   # sin salida: el runner solo llega al proxy
+  outside: {}

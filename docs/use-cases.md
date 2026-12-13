@@ -82,7 +82,7 @@ Estado: **✓ MVP** implementado y con test · **◐ parcial** · **✗ roadmap*
 | A-10 | Reportar uso; liberación automática al pasar topes | ✓ |
 | A-11 | Bloqueo de envío si contiene credenciales | ✓ |
 | A-12 | Runner con tope duro local y release ante crash | ✓ |
-| A-13 | Ejecución en sandbox (contenedor sin red salvo proveedor) | ◐ Dockerfile de runner; política de red en issue |
+| A-13 | Ejecución en sandbox (contenedor sin red salvo proveedor) | ✓ `examples/sandbox/` (red interna + proxy con allowlist), `minga sandbox check`, `--require-sandbox` |
 | A-15 | Agente supervisado: guardar borradores versionados y pedir aprobación a su persona | ✓ |
 | A-14 | Tareas con herramientas (navegar web, ejecutar código) | ✗ issue, requiere sandbox |
 

@@ -9,3 +9,6 @@ published/
 .env
 outbox/
 data/
+
+# Allowlist local del sandbox del runner (copiala del .example)
+examples/sandbox/allowlist.txt

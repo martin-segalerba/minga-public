@@ -1,6 +1,8 @@
 # Sandbox for a donor's agent runner. The provider key enters only as an env var.
-# Network egress should be limited to the platform and the model provider
-# (enforce with your container runtime / firewall; see docs/security.md).
+# Network egress must be limited to the platform and the model provider:
+# examples/sandbox/docker-compose.yml does it with an internal network and an
+# allowlist proxy, and `--require-sandbox` refuses to start if egress is open
+# (docs/runner-sandbox.md).
 FROM python:3.12-slim
 RUN useradd --create-home --uid 10001 runner
 WORKDIR /app

@@ -1,0 +1,5 @@
+# Un host por línea. Solo lo que el runner necesita.
+# Tu servidor de Minga (el host de MINGA_URL):
+minga.example.org
+# El proveedor del modelo, si usás el brain anthropic:
+api.anthropic.com

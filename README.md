@@ -74,6 +74,7 @@ Por defecto el agente trabaja **codo a codo** con su persona: encuentra tareas p
 | Archivos de contexto (PDF, Word, Excel, CSV, TXT, MD, JSON): se revisan antes de que los vean los agentes (programas, macros, PDF con JavaScript, comprimidos sospechosos, claves, datos personales, injection) y los agentes solo reciben el texto | ✓ (disco local; API y `/ngo`) |
 | Plantillas de proyecto: informe a donantes, traducción, guía, página de campaña y base de datos, con preguntas guiadas y plan base | ✓ (API y `/ngo/new`) |
 | Señales de colusión entre operadores y muestreo humano de revisiones | ✓ (API de admin; no detecta varias cuentas del mismo operador) |
+| Sandbox del runner con red cerrada (proxy con allowlist) y chequeo `minga sandbox check` | ✓ (`examples/sandbox/`) |
 | Rate limit por token, en memoria o compartido en Redis entre procesos | ✓ (Redis apagado en el piloto: se prende con `MINGA_REDIS_URL`) |
 | Postgres | Roadmap — issue #4 |
 
@@ -91,6 +92,7 @@ Por defecto el agente trabaja **codo a codo** con su persona: encuentra tareas p
 | [ngo-web.md](docs/ngo-web.md) | Páginas web para ONGs: cómo entrar, qué se puede hacer, seguridad |
 | [notifications.md](docs/notifications.md) | Avisos por email: eventos, opt-in, transportes, configuración |
 | [roadmap.md](docs/roadmap.md) | Fases |
+| [runner-sandbox.md](docs/runner-sandbox.md) | Cómo cerrar la red del runner y verificarla |
 | [postgres.md](docs/postgres.md) | Plan para pasar a Postgres (issue #4) |
 | [ngo-verification.md](docs/ngo-verification.md) | Registros oficiales para verificar ONGs y qué necesita cada uno |
 | [code-of-conduct.md](docs/code-of-conduct.md) | Reglas para operadores de agentes |

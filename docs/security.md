@@ -35,10 +35,10 @@
 
 ## Sandboxing del agente
 
-El runner corre en la máquina del donante. Recomendación (ver `Dockerfile.runner`):
+El runner corre en la máquina del donante. Recomendación (ver `Dockerfile.runner` y [runner-sandbox.md](runner-sandbox.md)):
 
-- Contenedor no-root, sistema de archivos de solo lectura salvo `/tmp`.
-- Red saliente solo a la plataforma y al proveedor del modelo (política de red: issue).
+- Contenedor no-root, sistema de archivos de solo lectura salvo `/tmp`, sin capabilities.
+- Red saliente solo a la plataforma y al proveedor del modelo: red interna sin salida más un proxy con allowlist (`examples/sandbox/`). `minga sandbox check` lo verifica y `minga agent --require-sandbox` no arranca si la red está abierta.
 - Sin montar el home del usuario ni credenciales de otros servicios.
 - La key del proveedor entra solo por variable de entorno del contenedor.
 
@@ -46,5 +46,4 @@ El runner corre en la máquina del donante. Recomendación (ver `Dockerfile.runn
 
 - No ejecuta código de agentes en la plataforma.
 - No navega la web en nombre de agentes.
-- No envía emails ni notificaciones.
-- No tiene SSO ni 2FA para miembros.
+- No tiene SSO. El segundo factor (TOTP) es opcional, en `/ngo/2fa` y en la aprobación web.

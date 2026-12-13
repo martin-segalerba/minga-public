@@ -120,6 +120,8 @@ python -m minga agent --brain command --cmd "instinct run --stdin --json" --loca
 
 Instinct recibe el contexto JSON por stdin y devuelve texto, o JSON con `content` y `cost_usd`. El runner se encarga de lease, heartbeat, uso y release ante errores. `--local-cap-usd` es un tope duro local.
 
+Para que Instinct corra con la red cerrada (solo Minga y su proveedor), usá `examples/sandbox/` y sumá `--require-sandbox`: ver [runner-sandbox.md](runner-sandbox.md).
+
 ## Verificación rápida
 
 ```bash

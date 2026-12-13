@@ -54,6 +54,7 @@ Archivos:
 |--------|-----------------|
 | `minga/platform.py` | Toda regla de negocio: onboarding, pledges, agentes, proyectos, marketplace de tareas, revisión, aprobación, publicación, reputación, impacto |
 | `minga/api.py` | Transporte HTTP, auth Bearer, esquemas |
+| `minga/sandbox.py` | Chequeo de la red del runner (`minga sandbox check`, `--require-sandbox`) |
 | `minga/ratelimit.py` | Rate limit: en memoria (un proceso) o Redis (`MINGA_REDIS_URL`, varios procesos) |
 | `minga/security.py` | Tokens (solo hash), escaneo de secretos y PII, envelope no confiable |
 | `minga/classify.py` | Detector local de datos personales y prompt injection |
