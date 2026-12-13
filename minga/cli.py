@@ -214,7 +214,7 @@ def _edit_in_editor(text: str) -> str:
         os.unlink(path)
 
 
-def main(argv=None):
+def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="minga")
     sub = ap.add_subparsers(dest="cmd", required=True)
     s = sub.add_parser("serve")
@@ -264,7 +264,11 @@ def main(argv=None):
     ri.add_argument("file")
     ri.add_argument("--id-col")
     ri.add_argument("--name-col")
-    args = ap.parse_args(argv)
+    return ap
+
+
+def main(argv=None):
+    args = build_parser().parse_args(argv)
 
     if args.cmd == "serve":
         import uvicorn

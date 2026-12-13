@@ -11,5 +11,6 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install -r requirements-dev.txt
+      - run: python -m pyflakes minga tests
       - run: python -m pytest -q
       - run: python -m minga demo --out /tmp/minga-demo
