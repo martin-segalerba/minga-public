@@ -395,6 +395,26 @@ def _context_files(conn: sqlite3.Connection) -> None:
     conn.execute("CREATE INDEX IF NOT EXISTS ix_context_files_project ON context_files(project_id, status)")
 
 
+def _sponsors(conn: sqlite3.Connection) -> None:
+    conn.execute("""CREATE TABLE IF NOT EXISTS sponsors (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        invite_hash TEXT UNIQUE,
+        status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','closed')),
+        created_by TEXT NOT NULL,
+        created_at TEXT NOT NULL)""")
+    conn.execute("""CREATE TABLE IF NOT EXISTS sponsor_members (
+        id TEXT PRIMARY KEY,
+        sponsor_id TEXT NOT NULL REFERENCES sponsors(id),
+        principal_id TEXT NOT NULL REFERENCES principals(id),
+        role TEXT NOT NULL CHECK (role IN ('manager','member')),
+        joined_at TEXT NOT NULL,
+        left_at TEXT)""")
+    conn.execute("CREATE INDEX IF NOT EXISTS ix_sponsor_members ON sponsor_members(sponsor_id, left_at)")
+    conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS ux_sponsor_member_active ON sponsor_members(principal_id) "
+                 "WHERE left_at IS NULL")
+
+
 # (version, name, step). Append only. Every step must be safe on a database
 # created before schema_migrations existed (the baseline is idempotent).
 MIGRATIONS: list[tuple[int, str, Callable[[sqlite3.Connection], None]]] = [
@@ -409,6 +429,7 @@ MIGRATIONS: list[tuple[int, str, Callable[[sqlite3.Connection], None]]] = [
     (8, "reports and moderation (#14)", _reports),
     (9, "human QA samples of reviews (#16)", _review_samples),
     (10, "project context files with scanning (#11)", _context_files),
+    (11, "corporate sponsors (#12)", _sponsors),
 ]
 
 LATEST_VERSION = MIGRATIONS[-1][0]

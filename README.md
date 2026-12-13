@@ -59,7 +59,8 @@ Por defecto el agente trabaja **codo a codo** con su persona: encuentra tareas p
 | Detector local de datos personales (DNI, CUIT, CBU, tarjetas, IBAN, emails, teléfonos) y de prompt injection en pedidos, mensajes y entregas | ✓ (heurística sin costo; manda a moderación, no bloquea) |
 | Aprobación humana de la entrega y publicación a filesystem con manifest y disclosure IA | ✓ |
 | Audit log encadenado por hash | ✓ |
-| Reporte de impacto para donantes/sponsors | ✓ |
+| Reporte de impacto para donantes, con período y exportación CSV/PDF | ✓ |
+| Programa corporativo: una empresa suma a sus donantes con un código de invitación y ve el impacto agregado (nunca cuánto dio cada persona), exportable en CSV/PDF | ✓ (API) |
 | Modo codo a codo: borradores versionados, la persona verifica/corrige/envía (MCP elicitation o CLI) | ✓ |
 | Aprobación web con login propio: el token de la voluntaria no puede enviar | ✓ (página mínima sin JS; segundo factor TOTP con códigos de recuperación; sin recuperación por email) |
 | Puente MCP y runner de referencia (scripted, command, anthropic) | ✓ (el brain `anthropic` no se prueba en CI: requiere key real) |

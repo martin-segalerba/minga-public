@@ -2378,29 +2378,210 @@ class Platform:
         return self._get("review_samples", sample_id)
 
     # ------------------------------------------------------------- reporting
-    def impact_report(self, actor: Actor) -> dict:
-        """Donor/sponsor impact summary (the core of the CSR offer)."""
+    def impact_report(self, actor: Actor, since: str | None = None, until: str | None = None) -> dict:
+        """Donor or admin impact summary (the core of the CSR offer)."""
+        lo, hi = self._period(since, until)
         if actor.kind == "donor":
-            pledges = [r["id"] for r in self._all("SELECT id FROM pledges WHERE donor_id=?", (actor.id,))]
+            windows = [(actor.id, None, None)]
         elif actor.kind == "admin":
-            pledges = [r["id"] for r in self._all("SELECT id FROM pledges")]
+            windows = [(r["id"], None, None) for r in self._all("SELECT id FROM principals WHERE kind='donor'")]
         else:
             raise Forbidden("donors and admins only")
-        if not pledges:
-            return {"pledges": 0, "cost_usd": 0, "tasks_accepted": 0, "projects": []}
-        q = ",".join("?" * len(pledges))
-        cost = self.db.conn.execute(f"SELECT COALESCE(SUM(cost_usd),0) s FROM usage WHERE pledge_id IN ({q})",
-                                    pledges).fetchone()["s"]
-        agents = [r["id"] for r in self._all(f"SELECT id FROM agents WHERE pledge_id IN ({q})", pledges)]
-        accepted, projects = 0, []
-        if agents:
-            qa = ",".join("?" * len(agents))
-            accepted = self.db.conn.execute(
-                f"SELECT COUNT(DISTINCT s.task_id) n FROM submissions s WHERE s.agent_id IN ({qa}) "
-                "AND s.verdict IN ('approved','approve')", agents).fetchone()["n"]
-            projects = self._all(
-                f"SELECT DISTINCT p.id, p.title, p.status, o.name AS organization FROM projects p "
-                f"JOIN organizations o ON o.id=p.org_id JOIN tasks t ON t.project_id=p.id "
-                f"JOIN submissions s ON s.task_id=t.id WHERE s.agent_id IN ({qa})", agents)
-        return {"pledges": len(pledges), "cost_usd": round(float(cost), 4), "tasks_accepted": accepted,
-                "projects": projects}
+        return {**self._impact(windows, lo, hi), "since": since and since[:10], "until": until and until[:10]}
+
+    @staticmethod
+    def _period(since: str | None, until: str | None) -> tuple[str | None, str | None]:
+        def norm(value, end):
+            if not value:
+                return None
+            try:
+                d = datetime.fromisoformat(value[:10])
+            except ValueError as exc:
+                raise Invalid("dates must be YYYY-MM-DD") from exc
+            if end:
+                d += timedelta(days=1)
+            return _iso(d.replace(tzinfo=timezone.utc))
+        a, b = norm(since, False), norm(until, True)
+        if a and b and a >= b:
+            raise Invalid("since must be before until")
+        return a, b
+
+    def _impact(self, windows: list[tuple[str, str | None, str | None]], since: str | None,
+                until: str | None) -> dict:
+        """Totals for donors, each counted only inside its window (when it belonged to a sponsor)
+        and inside the period. Counts approved tasks done by the donors' agents."""
+        pledge_ids: set[str] = set()
+        cost = 0.0
+        per_project: dict[str, int] = {}
+        for donor_id, start, end in windows:
+            lo = max([x for x in (start, since) if x] or [""]) or None
+            hi = min([x for x in (end, until) if x] or [""]) or None
+            if lo and hi and lo >= hi:
+                continue
+            pledges = [r["id"] for r in self._all("SELECT id FROM pledges WHERE donor_id=?", (donor_id,))]
+            if not pledges:
+                continue
+            pledge_ids.update(pledges)
+            q = ",".join("?" * len(pledges))
+            cond, args = "", []
+            if lo:
+                cond += " AND created_at>=?"
+                args.append(lo)
+            if hi:
+                cond += " AND created_at<?"
+                args.append(hi)
+            cost += self.db.conn.execute(f"SELECT COALESCE(SUM(cost_usd),0) s FROM usage WHERE pledge_id IN ({q})"
+                                         + cond, [*pledges, *args]).fetchone()["s"]
+            scond = cond.replace("created_at", "s.created_at")
+            for r in self._all(
+                    f"SELECT t.project_id, COUNT(DISTINCT s.task_id) n FROM submissions s JOIN tasks t ON t.id=s.task_id "
+                    f"JOIN agents a ON a.id=s.agent_id WHERE a.pledge_id IN ({q}) "
+                    f"AND s.verdict IN ('approved','approve'){scond} GROUP BY t.project_id", [*pledges, *args]):
+                per_project[r["project_id"]] = per_project.get(r["project_id"], 0) + r["n"]
+        projects = []
+        for pid, n in per_project.items():
+            row = self._one("SELECT p.id, p.title, p.status, p.sensitivity, o.name AS organization, o.id AS org_id "
+                            "FROM projects p JOIN organizations o ON o.id=p.org_id WHERE p.id=?", (pid,))
+            if row.pop("sensitivity") != "public":
+                row["title"] = "Proyecto privado"  # internal or personal data: the title stays with the NGO
+            projects.append({**row, "tasks_accepted": n})
+        projects.sort(key=lambda p: (-p["tasks_accepted"], p["title"]))
+        return {"pledges": len(pledge_ids), "cost_usd": round(float(cost), 4),
+                "tasks_accepted": sum(per_project.values()), "projects": projects,
+                "organizations": len({p["org_id"] for p in projects}),
+                "published": sum(1 for p in projects if p["status"] == "published")}
+
+    # ------------------------------------------------------- sponsors (#12)
+    def _active_membership(self, principal_id: str) -> dict | None:
+        return self._one("SELECT m.*, s.name AS sponsor_name, s.status AS sponsor_status FROM sponsor_members m "
+                         "JOIN sponsors s ON s.id=m.sponsor_id WHERE m.principal_id=? AND m.left_at IS NULL",
+                         (principal_id,))
+
+    def create_sponsor(self, actor: Actor, name: str) -> dict:
+        """A donor opens a company program and becomes its first manager. Colleagues join with the
+        invite code; the company sees only totals, never what each person donated."""
+        self._require(actor, "donor")
+        self._require_full(actor)
+        name = (name or "").strip()
+        if not 2 <= len(name) <= 200:
+            raise Invalid("name must be 2 to 200 characters")
+        if self._active_membership(actor.id):
+            raise Conflict("you already belong to a company program; leave it first")
+        sid, code, now = _id(), security.new_token("spn"), self.now()
+        with self.db.tx() as c:
+            c.execute("INSERT INTO sponsors(id,name,invite_hash,created_by,created_at) VALUES (?,?,?,?,?)",
+                      (sid, name, security.hash_token(code), actor.id, now))
+            c.execute("INSERT INTO sponsor_members(id,sponsor_id,principal_id,role,joined_at) VALUES (?,?,?,?,?)",
+                      (_id(), sid, actor.id, "manager", now))
+            self._audit(c, actor.label, "sponsor.created", "sponsor", sid, {"name": name})
+        return {**self._sponsor_out(sid), "invite_code": code}
+
+    def _sponsor_out(self, sponsor_id: str) -> dict:
+        s = self._get("sponsors", sponsor_id)
+        members = self.db.conn.execute("SELECT COUNT(*) FROM sponsor_members WHERE sponsor_id=? AND left_at IS NULL",
+                                       (sponsor_id,)).fetchone()[0]
+        return {"id": s["id"], "name": s["name"], "status": s["status"], "members": members,
+                "created_at": s["created_at"]}
+
+    def _sponsor_manager(self, actor: Actor, sponsor_id: str) -> dict:
+        s = self._get("sponsors", sponsor_id)
+        if actor.kind == "admin":
+            return s
+        m = self._active_membership(actor.id)
+        if not m or m["sponsor_id"] != sponsor_id or m["role"] != "manager":
+            raise Forbidden("only managers of this company program")
+        return s
+
+    def join_sponsor(self, actor: Actor, invite_code: str) -> dict:
+        self._require(actor, "donor")
+        self._require_full(actor)
+        s = self._one("SELECT * FROM sponsors WHERE invite_hash=? AND status='active'",
+                      (security.hash_token((invite_code or "").strip()),))
+        if not s:
+            raise NotFound("invite code not valid")
+        current = self._active_membership(actor.id)
+        if current:
+            if current["sponsor_id"] == s["id"]:
+                return self.my_sponsor(actor)
+            raise Conflict("you already belong to another company program; leave it first")
+        with self.db.tx() as c:
+            c.execute("INSERT INTO sponsor_members(id,sponsor_id,principal_id,role,joined_at) VALUES (?,?,?,?,?)",
+                      (_id(), s["id"], actor.id, "member", self.now()))
+            self._audit(c, actor.label, "sponsor.joined", "sponsor", s["id"])
+        return self.my_sponsor(actor)
+
+    def my_sponsor(self, actor: Actor) -> dict | None:
+        self._require(actor, "donor")
+        m = self._active_membership(actor.id)
+        if not m:
+            return None
+        return {**self._sponsor_out(m["sponsor_id"]), "role": m["role"], "joined_at": m["joined_at"]}
+
+    def leave_sponsor(self, actor: Actor) -> dict:
+        """What you donated while you belonged stays in the company's report; nothing after."""
+        self._require(actor, "donor")
+        m = self._active_membership(actor.id)
+        if not m:
+            raise NotFound("you do not belong to a company program")
+        managers = self.db.conn.execute("SELECT COUNT(*) FROM sponsor_members WHERE sponsor_id=? AND role='manager' "
+                                        "AND left_at IS NULL", (m["sponsor_id"],)).fetchone()[0]
+        others = self.db.conn.execute("SELECT COUNT(*) FROM sponsor_members WHERE sponsor_id=? AND left_at IS NULL "
+                                      "AND principal_id<>?", (m["sponsor_id"], actor.id)).fetchone()[0]
+        if m["role"] == "manager" and managers == 1 and others:
+            raise Conflict("make someone else manager before you leave")
+        with self.db.tx() as c:
+            c.execute("UPDATE sponsor_members SET left_at=? WHERE id=?", (self.now(), m["id"]))
+            if not others:
+                c.execute("UPDATE sponsors SET status='closed', invite_hash=NULL WHERE id=?", (m["sponsor_id"],))
+            self._audit(c, actor.label, "sponsor.left", "sponsor", m["sponsor_id"])
+        return {"sponsor_id": m["sponsor_id"], "left": True}
+
+    def rotate_sponsor_invite(self, actor: Actor, sponsor_id: str) -> dict:
+        s = self._sponsor_manager(actor, sponsor_id)
+        if s["status"] != "active":
+            raise Conflict("this company program is closed")
+        code = security.new_token("spn")
+        with self.db.tx() as c:
+            c.execute("UPDATE sponsors SET invite_hash=? WHERE id=?", (security.hash_token(code), sponsor_id))
+            self._audit(c, actor.label, "sponsor.invite_rotated", "sponsor", sponsor_id)
+        return {"sponsor_id": sponsor_id, "invite_code": code}
+
+    def sponsor_members(self, actor: Actor, sponsor_id: str) -> list[dict]:
+        """Names and roles only: a company never sees how much each person gave."""
+        self._sponsor_manager(actor, sponsor_id)
+        return self._all("SELECT p.id AS principal_id, p.name, m.role, m.joined_at FROM sponsor_members m "
+                         "JOIN principals p ON p.id=m.principal_id WHERE m.sponsor_id=? AND m.left_at IS NULL "
+                         "ORDER BY m.joined_at", (sponsor_id,))
+
+    def set_sponsor_role(self, actor: Actor, sponsor_id: str, principal_id: str, role: str) -> dict:
+        self._sponsor_manager(actor, sponsor_id)
+        if role not in {"manager", "member"}:
+            raise Invalid("role must be manager or member")
+        m = self._one("SELECT * FROM sponsor_members WHERE sponsor_id=? AND principal_id=? AND left_at IS NULL",
+                      (sponsor_id, principal_id))
+        if not m:
+            raise NotFound("not a member of this company program")
+        if role == "member" and m["role"] == "manager" and self.db.conn.execute(
+                "SELECT COUNT(*) FROM sponsor_members WHERE sponsor_id=? AND role='manager' AND left_at IS NULL",
+                (sponsor_id,)).fetchone()[0] == 1:
+            raise Conflict("a company program needs at least one manager")
+        with self.db.tx() as c:
+            c.execute("UPDATE sponsor_members SET role=? WHERE id=?", (role, m["id"]))
+            self._audit(c, actor.label, "sponsor.role_changed", "sponsor", sponsor_id,
+                        {"principal_id": principal_id, "role": role})
+        return {"principal_id": principal_id, "role": role}
+
+    def sponsor_impact(self, actor: Actor, sponsor_id: str, since: str | None = None,
+                       until: str | None = None) -> dict:
+        s = self._sponsor_manager(actor, sponsor_id)
+        lo, hi = self._period(since, until)
+        windows = [(r["principal_id"], r["joined_at"], r["left_at"]) for r in self._all(
+            "SELECT principal_id, joined_at, left_at FROM sponsor_members WHERE sponsor_id=?", (sponsor_id,))]
+        report = {**self._impact(windows, lo, hi), "since": since and since[:10], "until": until and until[:10]}
+        report["sponsor"] = {"id": s["id"], "name": s["name"]}
+        report["members"] = self._sponsor_out(sponsor_id)["members"]
+        return report
+
+    def list_sponsors(self, actor: Actor) -> list[dict]:
+        self._require(actor, "admin")
+        return [self._sponsor_out(r["id"]) for r in self._all("SELECT id FROM sponsors ORDER BY created_at")]

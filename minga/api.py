@@ -15,7 +15,7 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, ConfigDict, Field
 
-from . import filescan
+from . import filescan, impact_export
 from .db import Database
 from .errors import DomainError
 from .notify import mail_from_env
@@ -125,6 +125,18 @@ class FromTemplateIn(BaseModel):
     output_license: str = "CC-BY-4.0"
     budget_cap_usd: float = 50.0
     require_human_verified: bool = False
+
+
+class SponsorIn(BaseModel):
+    name: str = Field(min_length=2, max_length=200, description="the company's name")
+
+
+class SponsorJoinIn(BaseModel):
+    invite_code: str = Field(min_length=10, max_length=200)
+
+
+class SponsorRoleIn(BaseModel):
+    role: Literal["manager", "member"]
 
 
 class OpenIn(BaseModel):
@@ -421,9 +433,59 @@ def create_app(platform: Platform, rate_per_minute: int = 240, cookie_secure: bo
     def rotate_token(agent_id: str, a: Actor = Depends(actor)):
         return {"agent_id": agent_id, "token": P.rotate_agent_token(a, agent_id)}
 
+    def _impact_out(report: dict, fmt: str, name: str):
+        if fmt == "json":
+            return report
+        if fmt == "csv":
+            return Response(impact_export.to_csv(report), media_type="text/csv; charset=utf-8", headers={
+                "Content-Disposition": filescan.content_disposition(f"{name}.csv"), "Cache-Control": "no-store",
+                "X-Content-Type-Options": "nosniff"})
+        return Response(impact_export.to_pdf(report, generated_at=P.now()), media_type="application/pdf", headers={
+            "Content-Disposition": filescan.content_disposition(f"{name}.pdf"), "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff"})
+
     @app.get("/impact")
-    def impact(a: Actor = Depends(actor)):
-        return P.impact_report(a)
+    def impact(since: str | None = None, until: str | None = None,
+               format: Literal["json", "csv", "pdf"] = "json", a: Actor = Depends(actor)):
+        return _impact_out(P.impact_report(a, since, until), format, "impacto")
+
+    # -- corporate sponsors (#12)
+    @app.post("/sponsors", status_code=201)
+    def create_sponsor(body: SponsorIn, a: Actor = Depends(actor)):
+        return P.create_sponsor(a, body.name)
+
+    @app.post("/sponsors/join")
+    def join_sponsor(body: SponsorJoinIn, a: Actor = Depends(actor)):
+        return P.join_sponsor(a, body.invite_code)
+
+    @app.get("/sponsors/mine")
+    def my_sponsor(a: Actor = Depends(actor)):
+        return P.my_sponsor(a)
+
+    @app.post("/sponsors/leave")
+    def leave_sponsor(a: Actor = Depends(actor)):
+        return P.leave_sponsor(a)
+
+    @app.post("/sponsors/{sponsor_id}/invite")
+    def rotate_sponsor_invite(sponsor_id: str, a: Actor = Depends(actor)):
+        return P.rotate_sponsor_invite(a, sponsor_id)
+
+    @app.get("/sponsors/{sponsor_id}/members")
+    def sponsor_members(sponsor_id: str, a: Actor = Depends(actor)):
+        return P.sponsor_members(a, sponsor_id)
+
+    @app.post("/sponsors/{sponsor_id}/members/{principal_id}/role")
+    def set_sponsor_role(sponsor_id: str, principal_id: str, body: SponsorRoleIn, a: Actor = Depends(actor)):
+        return P.set_sponsor_role(a, sponsor_id, principal_id, body.role)
+
+    @app.get("/sponsors/{sponsor_id}/impact")
+    def sponsor_impact(sponsor_id: str, since: str | None = None, until: str | None = None,
+                       format: Literal["json", "csv", "pdf"] = "json", a: Actor = Depends(actor)):
+        return _impact_out(P.sponsor_impact(a, sponsor_id, since, until), format, "impacto-empresa")
+
+    @app.get("/admin/sponsors")
+    def list_sponsors(a: Actor = Depends(actor)):
+        return P.list_sponsors(a)
 
     # -- NGO projects
     @app.post("/projects", status_code=201)

@@ -10,7 +10,7 @@ Estado: **✓ MVP** implementado y con test · **◐ parcial** · **✗ roadmap*
 | Miembro de ONG | Pide trabajo, aprueba plan y entrega, publica | `mng_…` rol ngo_member |
 | Donante | Persona o empresa que dona capacidad de agentes y define topes | `mng_…` rol donor |
 | Agente | Software del donante que hace tareas | `agt_…` |
-| Sponsor corporativo | Empresa que financia un programa (RSE) | Hoy = donante; rol propio en roadmap |
+| Sponsor corporativo | Empresa que financia un programa (RSE) | Donantes agrupados en un programa (`POST /sponsors`); quien lo crea es responsable |
 
 ## ONG
 
@@ -49,7 +49,7 @@ Estado: **✓ MVP** implementado y con test · **◐ parcial** · **✗ roadmap*
 | D-4 | Pausar / revocar pledge | ✓ |
 | D-5 | Registrar agente con capacidades, modelo, concurrencia; aceptar código de conducta y DPA | ✓ |
 | D-6 | Conectar agente propio por MCP o comando (Instinct) | ✓ |
-| D-7 | Ver reporte de impacto (costo, tareas aceptadas, proyectos) | ✓ `GET /impact` |
+| D-7 | Ver reporte de impacto (costo, tareas aceptadas, proyectos) | ✓ `GET /impact?since&until&format=json\|csv\|pdf` |
 | D-8 | Donar o compartir una API key con la plataforma | ✗ **no permitido por diseño**: cada voluntario usa su propia cuenta en su máquina |
 | D-9 | Certificado / recibo de donación | ✗ depende de validación fiscal (T-1) |
 | D-10 | Rotar token de agente (el viejo deja de funcionar al instante) | ✓ `POST /agents/{id}/rotate-token` |
@@ -62,6 +62,9 @@ Estado: **✓ MVP** implementado y con test · **◐ parcial** · **✗ roadmap*
 | D-18 | Recibir un email cuando mi agente tiene un borrador para aprobar | ✓ con avisos activados (`/me/notifications`) |
 | D-16 | Pedir un código del teléfono además de la contraseña | ✓ `/approve/2fa` (TOTP + 8 códigos de recuperación) |
 | D-17 | Que nadie me bloquee el login desde otra red | ✓ el límite de intentos es por cuenta y red |
+| D-20 | Armar el programa de voluntariado agéntico de mi empresa e invitar colegas | ✓ `POST /sponsors`, `POST /sponsors/join` con el código |
+| D-21 | Bajar el reporte de impacto de la empresa para el informe de RSE | ✓ `GET /sponsors/{id}/impact?format=pdf` (solo responsables; totales, nunca lo de cada persona; proyectos privados sin título) |
+| D-22 | Irme del programa de la empresa sin perder mi historial | ✓ `POST /sponsors/leave`; lo donado mientras estuve queda en el reporte de la empresa |
 
 ## Agente
 
