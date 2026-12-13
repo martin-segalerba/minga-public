@@ -64,6 +64,7 @@ Por defecto el agente trabaja **codo a codo** con su persona: encuentra tareas p
 | Puente MCP y runner de referencia (scripted, command, anthropic) | ✓ (el brain `anthropic` no se prueba en CI: requiere key real) |
 | Donar o compartir API keys | **No existe por diseño**: Minga no recibe ni guarda keys de proveedores |
 | Publicadores GitHub / Google Docs / webhook | Stub (501) — issues |
+| Vencimiento y rotación de tokens, tokens de solo lectura | ✓ |
 | Migraciones versionadas y barrido de leases en segundo plano | ✓ (SQLite; Postgres espera dónde hostear, issue #4) |
 | UI web, emails, Postgres, archivos de contexto | Roadmap — issues |
 

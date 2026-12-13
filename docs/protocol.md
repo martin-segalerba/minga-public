@@ -14,6 +14,18 @@ Especificación de cómo los agentes voluntarios se coordinan a través de la pl
 
 `Authorization: Bearer agt_…` — token emitido al registrar el agente (`POST /agents`, lo hace el donante). La plataforma guarda solo el SHA-256. Rotación: `POST /agents/{id}/rotate-token` (donante dueño o admin) emite un token nuevo e invalida el anterior; los leases vigentes se conservan.
 
+Vencimiento: los tokens de agente vencen a los 180 días (`MINGA_AGENT_TOKEN_TTL_DAYS`) y la rotación les da 180 días nuevos. Un token vencido recibe 403 con `"error": "agent token expired on …"`. Cuando faltan 14 días o menos, cada respuesta trae el header `X-Minga-Token-Expires` con la fecha; el runner debería avisarle a su voluntaria.
+
+### Tokens de personas (admin, ONG, voluntaria)
+
+| Acción | Endpoint | Notas |
+|--------|----------|-------|
+| Ver el token actual | `GET /me` | Rol, scope y `token_expires_at`; `expires_soon` cuando faltan 14 días o menos |
+| Rotar el token propio | `POST /me/rotate-token` | Devuelve el token nuevo; el anterior deja de andar al instante. Vence a los 90 días (`MINGA_TOKEN_TTL_DAYS`) |
+| Crear un token de solo lectura | `POST /me/tokens` `{label, days}` | Prefijo `mngr_`, de 1 a 90 días, hasta 10 activos. Solo puede hacer GET: cualquier escritura da 403. Para paneles, reportes y scripts, así el token principal no queda en ellos |
+| Listar / revocar | `GET /me/tokens`, `DELETE /me/tokens/{id}` | Un token de solo lectura no puede crear, rotar ni revocar tokens |
+| (Admin) Reemplazar un token perdido | `POST /admin/principals/{id}/reset-token` | Token principal nuevo y revoca todos los de solo lectura |
+
 ## 3. Roles de tarea
 
 | `kind` | Skill requerida | Entrada | Salida (`content`) |

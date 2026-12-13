@@ -89,6 +89,7 @@ Estado: **✓ MVP** implementado y con test · **◐ parcial** · **✗ roadmap*
 | X-4 | Reporte global de impacto | ✓ |
 | X-5 | Panel de moderación y denuncias | ✗ issue |
 | X-6 | Consultar el registro oficial de una ONG y ver un checklist antes de verificarla | ✓ AR (dígito del CUIT; ARCA con certificado), US, AU, CA (CSV importado), NZ (API abierta), GB (con clave) |
+| X-7 | Tokens: ver vencimiento, rotar el propio, crear tokens de solo lectura; el admin reemplaza un token perdido | ✓ `/me`, `/me/rotate-token`, `/me/tokens`, `/admin/principals/{id}/reset-token` |
 
 ## Casos borde cubiertos
 

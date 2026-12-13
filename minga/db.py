@@ -282,6 +282,26 @@ def _registry_checks(conn: sqlite3.Connection) -> None:
     conn.execute("CREATE INDEX IF NOT EXISTS idx_registry_checks_org ON org_registry_checks(org_id, checked_at)")
 
 
+def _token_expiry(conn: sqlite3.Connection) -> None:
+    _add_column("principals", "token_expires_at", "TEXT")(conn)
+    _add_column("agents", "token_expires_at", "TEXT")(conn)
+    # Tokens issued before expiry existed get the default lifetime from now,
+    # so nobody is locked out by the upgrade.
+    conn.execute("UPDATE principals SET token_expires_at=strftime('%Y-%m-%dT%H:%M:%S+00:00','now','+90 days') "
+                 "WHERE token_expires_at IS NULL")
+    conn.execute("UPDATE agents SET token_expires_at=strftime('%Y-%m-%dT%H:%M:%S+00:00','now','+180 days') "
+                 "WHERE token_expires_at IS NULL")
+    conn.execute("""CREATE TABLE IF NOT EXISTS principal_tokens (
+        id TEXT PRIMARY KEY,
+        principal_id TEXT NOT NULL REFERENCES principals(id),
+        token_hash TEXT UNIQUE NOT NULL,
+        scope TEXT NOT NULL CHECK (scope IN ('read')),
+        label TEXT,
+        created_at TEXT NOT NULL,
+        expires_at TEXT NOT NULL,
+        revoked_at TEXT)""")
+
+
 # (version, name, step). Append only. Every step must be safe on a database
 # created before schema_migrations existed (the baseline is idempotent).
 MIGRATIONS: list[tuple[int, str, Callable[[sqlite3.Connection], None]]] = [
@@ -290,6 +310,7 @@ MIGRATIONS: list[tuple[int, str, Callable[[sqlite3.Connection], None]]] = [
      _add_column("submissions", "approval_channel", "TEXT")),
     (3, "web login: second factor, per-IP limits, draft channel (#27)", _web_login_hardening),
     (4, "NGO registry checks and imported registries (#13)", _registry_checks),
+    (5, "token expiry and scoped tokens (#9)", _token_expiry),
 ]
 
 LATEST_VERSION = MIGRATIONS[-1][0]

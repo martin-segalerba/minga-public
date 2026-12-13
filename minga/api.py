@@ -10,7 +10,7 @@ from contextlib import asynccontextmanager
 from collections import defaultdict, deque
 from typing import Any, Literal
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Request
+from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -31,6 +31,12 @@ class OrgRegister(BaseModel):
     causes: list[str] = []
     contact_name: str
     contact_email: str | None = None
+
+
+class ScopedTokenIn(BaseModel):
+    scope: Literal["read"] = "read"
+    label: str = Field("", max_length=80)
+    days: int = Field(30, ge=1, le=90)
 
 
 class Verification(BaseModel):
@@ -211,12 +217,17 @@ def create_app(platform: Platform, rate_per_minute: int = 240, cookie_secure: bo
     async def _domain_error(_: Request, exc: DomainError):
         return JSONResponse(status_code=exc.status, content={"error": exc.message})
 
-    def actor(authorization: str = Header(default="")) -> Actor:
+    def actor(request: Request, response: Response, authorization: str = Header(default="")) -> Actor:
         if not authorization.lower().startswith("bearer "):
             raise HTTPException(401, "missing bearer token")
         token = authorization[7:].strip()
         limiter.check(token[:24])
-        return platform.authenticate(token)
+        a = platform.authenticate(token)
+        if a.scope == "read" and request.method not in ("GET", "HEAD"):
+            raise HTTPException(403, "this token is read-only")
+        if a.token_expires_at and platform.token_info(a)["expires_soon"]:
+            response.headers["X-Minga-Token-Expires"] = a.token_expires_at
+        return a
 
     P = platform
 
@@ -235,6 +246,31 @@ def create_app(platform: Platform, rate_per_minute: int = 240, cookie_secure: bo
     def register_donor(body: PersonIn):
         donor, token = P.register_donor(body.name, body.email)
         return {"donor": donor, "token": token}
+
+    # -- tokens (every role)
+    @app.get("/me")
+    def me(a: Actor = Depends(actor)):
+        return P.token_info(a)
+
+    @app.post("/me/rotate-token")
+    def rotate_my_token(a: Actor = Depends(actor)):
+        return P.rotate_my_token(a)
+
+    @app.post("/me/tokens", status_code=201)
+    def create_scoped_token(body: ScopedTokenIn, a: Actor = Depends(actor)):
+        return P.create_scoped_token(a, label=body.label, days=body.days, scope=body.scope)
+
+    @app.get("/me/tokens")
+    def list_scoped_tokens(a: Actor = Depends(actor)):
+        return {"tokens": P.list_scoped_tokens(a)}
+
+    @app.delete("/me/tokens/{token_id}")
+    def revoke_scoped_token(token_id: str, a: Actor = Depends(actor)):
+        return P.revoke_scoped_token(a, token_id)
+
+    @app.post("/admin/principals/{principal_id}/reset-token")
+    def reset_principal_token(principal_id: str, a: Actor = Depends(actor)):
+        return P.reset_principal_token(a, principal_id)
 
     # -- admin
     @app.get("/organizations")
@@ -438,7 +474,9 @@ def create_app(platform: Platform, rate_per_minute: int = 240, cookie_secure: bo
 def platform_from_env() -> Platform:
     db = Database(os.environ.get("MINGA_DB", "minga.db"))
     return Platform(db,
-                    publish_dir=os.environ.get("MINGA_PUBLISH_DIR", "./published"))
+                    publish_dir=os.environ.get("MINGA_PUBLISH_DIR", "./published"),
+                    token_ttl_days=int(os.environ.get("MINGA_TOKEN_TTL_DAYS", "90")),
+                    agent_token_ttl_days=int(os.environ.get("MINGA_AGENT_TOKEN_TTL_DAYS", "180")))
 
 
 def app_from_env() -> FastAPI:

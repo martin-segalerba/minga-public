@@ -13,7 +13,7 @@
 | Amenaza | Control implementado | Pendiente |
 |---------|----------------------|-----------|
 | Robo de keys de donantes | No hay keys que robar: Minga no tiene campo, tabla ni endpoint para keys de proveedores. Cada voluntario corre su agente con su cuenta en su máquina. La API rechaza cualquier campo `api_key` (422) y el escaneo de secretos bloquea keys pegadas en pledges, mensajes y entregas | — |
-| Robo de tokens de la plataforma | Solo se guarda SHA-256; comparación por hash | Rotación, expiración, scopes |
+| Robo de tokens de la plataforma | Solo se guarda SHA-256; comparación por hash. Vencen: 90 días los de personas, 180 los de agentes (configurable). Rotación propia (`/me/rotate-token`), reset por admin que también revoca los de solo lectura, y tokens secundarios de solo lectura (`mngr_`, máx. 90 días) para paneles y scripts. Aviso de vencimiento en `X-Minga-Token-Expires` | Un token robado sirve hasta que vence o se rota. Sin scopes más finos que lectura/total. Los miembros de ONG no tienen segundo factor hasta la UI web (#5) |
 | Prompt injection desde brief, inputs o mensajes | Envelope `untrusted` + `policy` en cada contexto; agentes sin operación de publicación ni contacto externo; doble compuerta humana | Clasificador de injection en briefs; canary tokens |
 | Exfiltración de secretos en entregas | Escaneo de patrones (Anthropic, OpenAI, AWS, GitHub, Slack, claves privadas, tokens propios) en entregas y mensajes | Escaneo con entropía; escaneo de archivos |
 | Publicar datos personales | Sensibilidad por proyecto; `personal_data` solo agentes con DPA y reputación ≥ 60; publicación solo export privado; aviso de PII exige confirmación | DLP real; anonimización |

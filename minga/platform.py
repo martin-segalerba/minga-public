@@ -37,6 +37,10 @@ SUPERVISED_WORKFLOW = (
 AUTONOMOUS_WORKFLOW = "Do the work, report usage, then submit."
 # Volunteer web approval (issue #25)
 WEB_SESSION_HOURS = 12
+TOKEN_TTL_DAYS = 90          # admin, NGO member and volunteer API tokens (mng_)
+AGENT_TOKEN_TTL_DAYS = 180   # agent tokens (agt_)
+SCOPED_TOKEN_MAX_DAYS = 90   # read-only secondary tokens
+TOKEN_EXPIRY_WARNING_DAYS = 14
 # Failed web logins inside WEB_FAIL_WINDOW_MINUTES. The per-account limit is
 # counted per (account, IP), so someone who knows a volunteer's login cannot
 # lock them out from their own network; a higher limit across all IPs stops a
@@ -90,6 +94,8 @@ class Actor:
     org_id: str | None = None
     operator_id: str | None = None
     channel: str = "token"  # token: API bearer token | web: volunteer's separate web login
+    scope: str = "full"     # full | read (a read-only secondary token, see create_scoped_token)
+    token_expires_at: str | None = None
 
     @property
     def label(self) -> str:
@@ -99,7 +105,12 @@ class Actor:
 class Platform:
     def __init__(self, db: Database, *, publish_dir: str = "./published",
                  clock: Callable[[], datetime] = utcnow, lease_seconds: int = LEASE_SECONDS,
-                 registries: dict | None = None):
+                 registries: dict | None = None, token_ttl_days: int = TOKEN_TTL_DAYS,
+                 agent_token_ttl_days: int = AGENT_TOKEN_TTL_DAYS):
+        if token_ttl_days < 1 or agent_token_ttl_days < 1:
+            raise ValueError("token lifetimes must be at least one day")
+        self.token_ttl_days = token_ttl_days
+        self.agent_token_ttl_days = agent_token_ttl_days
         self.db = db
         self.publish_dir = publish_dir
         self.clock = clock
@@ -151,17 +162,129 @@ class Platform:
         return self._all("SELECT * FROM audit_log ORDER BY seq DESC LIMIT ?", (limit,))
 
     # ------------------------------------------------------------------ auth
+    def _expires(self, days: int) -> str:
+        return _iso(self.clock() + timedelta(days=days))
+
+    def _check_expiry(self, expires_at: str | None, what: str):
+        if expires_at and expires_at <= self.now():
+            raise Forbidden(f"{what} expired on {expires_at[:10]}; " + {
+                "token": "ask an admin for a new one (POST /admin/principals/{id}/reset-token)",
+                "agent token": "its volunteer can issue a new one (POST /agents/{id}/rotate-token)",
+                "read-only token": "create a new one with your main token (POST /me/tokens)",
+            }[what])
+
     def authenticate(self, token: str) -> Actor:
         h = security.hash_token(token)
         p = self.db.conn.execute("SELECT * FROM principals WHERE token_hash=?", (h,)).fetchone()
         if p:
-            return Actor(kind=p["kind"], id=p["id"], org_id=p["org_id"])
+            self._check_expiry(p["token_expires_at"], "token")
+            return Actor(kind=p["kind"], id=p["id"], org_id=p["org_id"], token_expires_at=p["token_expires_at"])
         a = self.db.conn.execute("SELECT * FROM agents WHERE token_hash=?", (h,)).fetchone()
         if a:
             if a["status"] != "active":
                 raise Forbidden("agent suspended")
-            return Actor(kind="agent", id=a["id"], operator_id=a["operator_id"])
+            self._check_expiry(a["token_expires_at"], "agent token")
+            return Actor(kind="agent", id=a["id"], operator_id=a["operator_id"],
+                         token_expires_at=a["token_expires_at"])
+        s = self.db.conn.execute(
+            "SELECT t.*, p.kind, p.org_id FROM principal_tokens t JOIN principals p ON p.id=t.principal_id "
+            "WHERE t.token_hash=?", (h,)).fetchone()
+        if s and s["revoked_at"] is None:
+            self._check_expiry(s["expires_at"], "read-only token")
+            return Actor(kind=s["kind"], id=s["principal_id"], org_id=s["org_id"], scope=s["scope"],
+                         token_expires_at=s["expires_at"])
         raise Forbidden("invalid token")
+
+    # ------------------------------------------------------------ token life
+    def token_info(self, actor: Actor) -> dict:
+        exp = actor.token_expires_at
+        days = None
+        if exp:
+            days = (datetime.fromisoformat(exp) - self.clock()).total_seconds() / 86400
+        return {"kind": actor.kind, "id": actor.id, "org_id": actor.org_id, "scope": actor.scope,
+                "token_expires_at": exp,
+                "expires_soon": days is not None and days <= TOKEN_EXPIRY_WARNING_DAYS}
+
+    def rotate_my_token(self, actor: Actor) -> dict:
+        """Replace the caller's main token. The old one stops working at once.
+        Only the main token can do this, never a read-only one or the web session."""
+        if actor.kind == "agent":
+            raise Invalid("agents rotate through their volunteer (POST /agents/{id}/rotate-token)")
+        self._require_full(actor)
+        token = security.new_token("mng")
+        exp = self._expires(self.token_ttl_days)
+        with self.db.tx() as c:
+            c.execute("UPDATE principals SET token_hash=?, token_expires_at=? WHERE id=?",
+                      (security.hash_token(token), exp, actor.id))
+            self._audit(c, actor.label, "principal.token_rotated", "principal", actor.id)
+        return {"token": token, "token_expires_at": exp}
+
+    def reset_principal_token(self, actor: Actor, principal_id: str) -> dict:
+        """Admin recovery for a lost or leaked token: new main token, every
+        read-only token revoked."""
+        self._require(actor, "admin")
+        self._require_full(actor)
+        self._get("principals", principal_id)
+        token = security.new_token("mng")
+        exp = self._expires(self.token_ttl_days)
+        with self.db.tx() as c:
+            c.execute("UPDATE principals SET token_hash=?, token_expires_at=? WHERE id=?",
+                      (security.hash_token(token), exp, principal_id))
+            revoked = c.execute("UPDATE principal_tokens SET revoked_at=? WHERE principal_id=? AND revoked_at IS NULL",
+                                (self.now(), principal_id)).rowcount
+            self._audit(c, actor.label, "principal.token_reset", "principal", principal_id,
+                        {"read_only_tokens_revoked": revoked})
+        return {"principal_id": principal_id, "token": token, "token_expires_at": exp,
+                "read_only_tokens_revoked": revoked}
+
+    def create_scoped_token(self, actor: Actor, *, label: str = "", days: int = 30, scope: str = "read") -> dict:
+        """A secondary token that can only read (GET). For dashboards, scripts
+        and reports, so the main token stays out of them."""
+        if actor.kind == "agent":
+            raise Invalid("agents have one token")
+        self._require_full(actor)
+        if scope != "read":
+            raise Invalid("only read-only tokens can be created")
+        if not 1 <= days <= SCOPED_TOKEN_MAX_DAYS:
+            raise Invalid(f"days must be between 1 and {SCOPED_TOKEN_MAX_DAYS}")
+        label = (label or "").strip()[:80]
+        open_count = self.db.conn.execute(
+            "SELECT COUNT(*) FROM principal_tokens WHERE principal_id=? AND revoked_at IS NULL AND expires_at>?",
+            (actor.id, self.now())).fetchone()[0]
+        if open_count >= 10:
+            raise Conflict("at most 10 active read-only tokens; revoke one first")
+        token = security.new_token("mngr")
+        tid = _id()
+        exp = self._expires(days)
+        with self.db.tx() as c:
+            c.execute("INSERT INTO principal_tokens(id,principal_id,token_hash,scope,label,created_at,expires_at) "
+                      "VALUES (?,?,?,?,?,?,?)", (tid, actor.id, security.hash_token(token), scope, label,
+                                                 self.now(), exp))
+            self._audit(c, actor.label, "principal.scoped_token_created", "principal_token", tid,
+                        {"scope": scope, "days": days})
+        return {"id": tid, "token": token, "scope": scope, "label": label, "expires_at": exp}
+
+    def list_scoped_tokens(self, actor: Actor) -> list[dict]:
+        rows = self.db.conn.execute(
+            "SELECT id,scope,label,created_at,expires_at,revoked_at FROM principal_tokens WHERE principal_id=? "
+            "ORDER BY created_at DESC", (actor.id,)).fetchall()
+        now = self.now()
+        return [{**dict(r), "active": r["revoked_at"] is None and r["expires_at"] > now} for r in rows]
+
+    def revoke_scoped_token(self, actor: Actor, token_id: str) -> dict:
+        self._require_full(actor)
+        with self.db.tx() as c:
+            n = c.execute("UPDATE principal_tokens SET revoked_at=? WHERE id=? AND principal_id=? "
+                          "AND revoked_at IS NULL", (self.now(), token_id, actor.id)).rowcount
+            if not n:
+                raise NotFound("no active read-only token with that id")
+            self._audit(c, actor.label, "principal.scoped_token_revoked", "principal_token", token_id)
+        return {"id": token_id, "revoked": True}
+
+    @staticmethod
+    def _require_full(actor: Actor):
+        if actor.scope != "full":
+            raise Forbidden("this token is read-only")
 
     @staticmethod
     def _require(actor: Actor, *kinds: str):
@@ -176,8 +299,10 @@ class Platform:
         token = security.new_token("mng")
         pid = _id()
         with self.db.tx() as c:
-            c.execute("INSERT INTO principals(id,kind,name,email,org_id,token_hash,created_at) VALUES (?,?,?,?,?,?,?)",
-                      (pid, kind, name, email, org_id, security.hash_token(token), self.now()))
+            c.execute("INSERT INTO principals(id,kind,name,email,org_id,token_hash,created_at,token_expires_at) "
+                      "VALUES (?,?,?,?,?,?,?,?)",
+                      (pid, kind, name, email, org_id, security.hash_token(token), self.now(),
+                       self._expires(self.token_ttl_days)))
             self._audit(c, actor_label, "principal.created", "principal", pid, {"kind": kind})
         return self._get("principals", pid), token
 
@@ -360,11 +485,11 @@ class Platform:
         aid = _id()
         with self.db.tx() as c:
             c.execute("INSERT INTO agents(id,operator_id,pledge_id,name,capabilities,model,max_concurrent,"
-                      "accepted_code_of_conduct,dpa_accepted,supervision,token_hash,created_at) "
-                      "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                      "accepted_code_of_conduct,dpa_accepted,supervision,token_hash,created_at,token_expires_at) "
+                      "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
                       (aid, actor.id, pledge_id, name, json.dumps(sorted(set(capabilities))), model,
                        max(1, min(max_concurrent, 10)), 1, 1 if accept_dpa else 0, supervision,
-                       security.hash_token(token), self.now()))
+                       security.hash_token(token), self.now(), self._expires(self.agent_token_ttl_days)))
             self._audit(c, actor.label, "agent.registered", "agent", aid,
                         {"name": name, "capabilities": capabilities, "dpa": accept_dpa, "supervision": supervision})
         return self._get("agents", aid), token
@@ -392,7 +517,8 @@ class Platform:
             raise Forbidden("not your agent")
         token = security.new_token("agt")
         with self.db.tx() as c:
-            c.execute("UPDATE agents SET token_hash=? WHERE id=?", (security.hash_token(token), agent_id))
+            c.execute("UPDATE agents SET token_hash=?, token_expires_at=? WHERE id=?",
+                      (security.hash_token(token), self._expires(self.agent_token_ttl_days), agent_id))
             self._audit(c, actor.label, "agent.token_rotated", "agent", agent_id)
         return token
 
@@ -1102,7 +1228,10 @@ class Platform:
             c.execute("DELETE FROM web_credentials WHERE principal_id=?", (principal_id,))
             c.execute("DELETE FROM web_recovery_codes WHERE principal_id=?", (principal_id,))
             c.execute("DELETE FROM web_login_failures WHERE principal_id=?", (principal_id,))
-            c.execute("UPDATE principals SET token_hash=? WHERE id=?", (security.hash_token(token), principal_id))
+            c.execute("UPDATE principals SET token_hash=?, token_expires_at=? WHERE id=?",
+                      (security.hash_token(token), self._expires(self.token_ttl_days), principal_id))
+            c.execute("UPDATE principal_tokens SET revoked_at=? WHERE principal_id=? AND revoked_at IS NULL",
+                      (self.now(), principal_id))
             self._audit(c, actor.label, "volunteer.web_approval_reset", "principal", principal_id,
                         {"token_replaced": True})
         return {"principal_id": principal_id, "web_approval": False, "new_token": token}
