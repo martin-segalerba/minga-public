@@ -10,7 +10,7 @@ from contextlib import asynccontextmanager
 from collections import defaultdict, deque
 from typing import Any, Literal
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response
 from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -141,6 +141,11 @@ class ReportIn(BaseModel):
 
 class ResolveReportIn(BaseModel):
     action: Literal["dismiss", "warn", "hide_message", "suspend_agent", "cancel_project", "suspend_organization"]
+    notes: str = Field("", max_length=2000)
+
+
+class SampleDecisionIn(BaseModel):
+    decision: Literal["confirm", "overturn"]
     notes: str = Field("", max_length=2000)
 
 
@@ -574,6 +579,20 @@ def create_app(platform: Platform, rate_per_minute: int = 240, cookie_secure: bo
     def resolve_report(report_id: str, body: ResolveReportIn, a: Actor = Depends(actor)):
         return P.resolve_report(a, report_id, body.action, body.notes)
 
+    # -- review integrity (#16)
+    @app.get("/admin/review-pairs")
+    def review_pairs(days: int = Query(90, ge=1, le=365), a: Actor = Depends(actor)):
+        return P.review_pairs(a, days)
+
+    @app.get("/admin/review-samples")
+    def review_samples(status: Literal["pending", "confirmed", "overturned"] = "pending",
+                       a: Actor = Depends(actor)):
+        return {"samples": P.review_samples(a, status)}
+
+    @app.post("/admin/review-samples/{sample_id}/decide")
+    def decide_review_sample(sample_id: str, body: SampleDecisionIn, a: Actor = Depends(actor)):
+        return P.decide_review_sample(a, sample_id, body.decision, body.notes)
+
     from .web import register_web
     register_web(app, P, cookie_secure=cookie_secure, trust_proxy=trust_proxy)
     from .ngo_web import register_ngo_web
@@ -588,7 +607,8 @@ def platform_from_env() -> Platform:
                     publish_dir=os.environ.get("MINGA_PUBLISH_DIR", "./published"),
                     token_ttl_days=int(os.environ.get("MINGA_TOKEN_TTL_DAYS", "90")),
                     agent_token_ttl_days=int(os.environ.get("MINGA_AGENT_TOKEN_TTL_DAYS", "180")),
-                    mail=mail_from_env())
+                    mail=mail_from_env(),
+                    review_sample_rate=float(os.environ.get("MINGA_REVIEW_SAMPLE_RATE", "0.1")))
 
 
 def app_from_env() -> FastAPI:

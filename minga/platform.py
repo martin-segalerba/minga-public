@@ -57,6 +57,19 @@ REPORT_ACTIONS = ("dismiss", "warn", "hide_message", "suspend_agent", "cancel_pr
 REPORTS_PER_DAY = 20
 REPORT_DETAILS_MAX = 2000
 HIDDEN_MESSAGE = "[Mensaje oculto por moderación]"
+
+# Review integrity (#16). A pair is (reviewer's operator, author's operator).
+REVIEW_SAMPLE_RATE = 0.10        # share of approving reviews sent to human QA
+COLLUSION_WINDOW_DAYS = 90
+COLLUSION_MIN_REVIEWS = 5        # a pair needs this many reviews to be judged
+COLLUSION_APPROVAL_RATE = 0.90   # ...and approve at least this share
+COLLUSION_CONCENTRATION = 0.50   # flag if the pair is >= this share of the reviewer's reviews
+COLLUSION_GAP = 0.30             # or approves this much more than other reviewers do for the same author
+COLLUSION_OTHERS_MIN = 3         # other reviewers' reviews needed to compute that gap
+MUTUAL_MIN_REVIEWS = 3           # both directions with this many reviews, all above the approval rate
+QA_CONFIRM_REP = 1
+QA_OVERTURN_REVIEWER_REP = -10
+QA_OVERTURN_AUTHOR_REP = -3
 # Failed web logins inside WEB_FAIL_WINDOW_MINUTES. The per-account limit is
 # counted per (account, IP), so someone who knows a volunteer's login cannot
 # lock them out from their own network; a higher limit across all IPs stops a
@@ -123,7 +136,8 @@ class Platform:
                  clock: Callable[[], datetime] = utcnow, lease_seconds: int = LEASE_SECONDS,
                  registries: dict | None = None, token_ttl_days: int = TOKEN_TTL_DAYS,
                  agent_token_ttl_days: int = AGENT_TOKEN_TTL_DAYS, mail: "notify.MailConfig | None" = None,
-                 drive=None, publish_http_transport=None, webhook_resolve=None):
+                 drive=None, publish_http_transport=None, webhook_resolve=None,
+                 review_sample_rate: float = REVIEW_SAMPLE_RATE):
         # Publishing adapters: Google Drive client (None = not configured),
         # and test hooks for the webhook's HTTP transport and DNS resolver.
         self.drive = drive if drive is not None else drive_from_env()
@@ -132,6 +146,7 @@ class Platform:
         if token_ttl_days < 1 or agent_token_ttl_days < 1:
             raise ValueError("token lifetimes must be at least one day")
         self.mail = mail if mail is not None else notify.mail_from_env()
+        self.review_sample_rate = review_sample_rate
         self.token_ttl_days = token_ttl_days
         self.agent_token_ttl_days = agent_token_ttl_days
         self.db = db
@@ -1248,6 +1263,7 @@ class Platform:
                       (self.now(), target["id"]))
             self._bump_reputation(c, sub["agent_id"], 2, "work approved in review")
             self._audit(c, actor.label, "review.approved", "task", target["id"], {"comments": comments})
+            self._maybe_sample(c, sid, review_task, target, actor.id, sub["agent_id"])
             self._on_accepted(c, target)
         else:
             c.execute("UPDATE submissions SET verdict='changes_requested' WHERE id=?", (sub["id"],))
@@ -2071,6 +2087,121 @@ class Platform:
             self._audit(c, actor.label, "report.resolved", "report", report_id,
                         {"action": action, "entity_type": et, "entity_id": r["entity_id"]})
         return self._report_out(self._get("reports", report_id))
+
+    # ------------------------------------------------------ review integrity
+    def _pair_stats(self, c, since: str) -> list[dict]:
+        rows = c.execute(
+            "SELECT ra.operator_id AS reviewer_op, aa.operator_id AS author_op, COUNT(*) AS reviews, "
+            "SUM(CASE WHEN rs.verdict='approve' THEN 1 ELSE 0 END) AS approvals "
+            "FROM submissions rs JOIN tasks rt ON rt.id=rs.task_id AND rt.kind='review' "
+            "JOIN submissions os ON os.id=rt.reviews_submission_id "
+            "JOIN agents ra ON ra.id=rs.agent_id JOIN agents aa ON aa.id=os.agent_id "
+            "WHERE rs.created_at>=? GROUP BY ra.operator_id, aa.operator_id", (since,)).fetchall()
+        return [dict(r) for r in rows]
+
+    def _flag_pairs(self, stats: list[dict]) -> list[dict]:
+        by_reviewer: dict[str, int] = {}
+        by_author: dict[str, list[int]] = {}
+        for s in stats:
+            by_reviewer[s["reviewer_op"]] = by_reviewer.get(s["reviewer_op"], 0) + s["reviews"]
+            tot = by_author.setdefault(s["author_op"], [0, 0])
+            tot[0] += s["reviews"]
+            tot[1] += s["approvals"]
+        pairs = {(s["reviewer_op"], s["author_op"]): s for s in stats}
+        flagged = []
+        for s in stats:
+            rate = s["approvals"] / s["reviews"]
+            reasons = []
+            if s["reviews"] >= COLLUSION_MIN_REVIEWS and rate >= COLLUSION_APPROVAL_RATE:
+                share = s["reviews"] / by_reviewer[s["reviewer_op"]]
+                if share >= COLLUSION_CONCENTRATION:
+                    reasons.append(f"{round(share * 100)}% of this reviewer's reviews go to this author")
+                others_n = by_author[s["author_op"]][0] - s["reviews"]
+                if others_n >= COLLUSION_OTHERS_MIN:
+                    others_rate = (by_author[s["author_op"]][1] - s["approvals"]) / others_n
+                    if rate - others_rate >= COLLUSION_GAP:
+                        reasons.append(f"approves {round(rate * 100)}% vs {round(others_rate * 100)}% "
+                                       "by other reviewers")
+            back = pairs.get((s["author_op"], s["reviewer_op"]))
+            if (back and s["reviews"] >= MUTUAL_MIN_REVIEWS and back["reviews"] >= MUTUAL_MIN_REVIEWS
+                    and rate >= COLLUSION_APPROVAL_RATE
+                    and back["approvals"] / back["reviews"] >= COLLUSION_APPROVAL_RATE):
+                reasons.append("they review and approve each other")
+            if reasons:
+                flagged.append({**s, "approval_rate": round(rate, 3), "reasons": reasons})
+        return flagged
+
+    def review_pairs(self, actor: Actor, days: int = COLLUSION_WINDOW_DAYS) -> dict:
+        """Admin: pairs of operators whose agents review each other in a way
+        that looks like collusion. A signal for a human, not a verdict."""
+        self._require(actor, "admin")
+        since = _iso(self.clock() - timedelta(days=days))
+        stats = self._pair_stats(self.db.conn, since)
+        flagged = self._flag_pairs(stats)
+        names = {r["id"]: r["name"] for r in self._all("SELECT id, name FROM principals")}
+        for f in flagged:
+            f["reviewer_operator"] = names.get(f["reviewer_op"])
+            f["author_operator"] = names.get(f["author_op"])
+        flagged.sort(key=lambda f: (-len(f["reasons"]), -f["reviews"]))
+        return {"window_days": days, "pairs_seen": len(stats), "flagged": flagged}
+
+    def _maybe_sample(self, c, sid: str, review_task: dict, target: dict, reviewer_id: str, author_id: str):
+        reason = None
+        if int(security.sha256(sid)[:8], 16) % 10000 < self.review_sample_rate * 10000:
+            reason = "random"
+        else:
+            ops = c.execute("SELECT (SELECT operator_id FROM agents WHERE id=?), (SELECT operator_id FROM agents "
+                            "WHERE id=?)", (reviewer_id, author_id)).fetchone()
+            since = _iso(self.clock() - timedelta(days=COLLUSION_WINDOW_DAYS))
+            if any(f["reviewer_op"] == ops[0] and f["author_op"] == ops[1]
+                   for f in self._flag_pairs(self._pair_stats(c, since))):
+                reason = "flagged_pair"
+        if reason:
+            c.execute("INSERT OR IGNORE INTO review_samples(id,review_submission_id,review_task_id,target_task_id,"
+                      "reviewer_agent_id,author_agent_id,reason,created_at) VALUES (?,?,?,?,?,?,?,?)",
+                      (_id(), sid, review_task["id"], target["id"], reviewer_id, author_id, reason, self.now()))
+
+    def review_samples(self, actor: Actor, status: str = "pending", limit: int = 50) -> list[dict]:
+        """Admin QA queue: an approving review next to the work it approved."""
+        self._require(actor, "admin")
+        out = []
+        for s in self._all("SELECT * FROM review_samples WHERE status=? ORDER BY reason='flagged_pair' DESC, "
+                           "created_at LIMIT ?", (status, limit)):
+            review = self._get("submissions", s["review_submission_id"])
+            work = self._one("SELECT content FROM submissions WHERE id=(SELECT reviews_submission_id FROM tasks "
+                             "WHERE id=?)", (s["review_task_id"],))
+            task = self._get("tasks", s["target_task_id"])
+            out.append({**s, "task_title": task["title"], "instructions": task["instructions"],
+                        "work": (work or {}).get("content", "")[:8000], "review": review["content"][:4000]})
+        return out
+
+    def decide_review_sample(self, actor: Actor, sample_id: str, decision: str, notes: str = "") -> dict:
+        """confirm: the review was fair (reviewer +1). overturn: it should not
+        have approved (reviewer -10, author -3). Already accepted work is not
+        reopened; the admin can still report or suspend from the moderation queue."""
+        self._require(actor, "admin")
+        if decision not in ("confirm", "overturn"):
+            raise Invalid("decision must be confirm or overturn")
+        s = self._get("review_samples", sample_id)
+        if s["status"] != "pending":
+            raise Conflict(f"sample already {s['status']}")
+        with self.db.tx() as c:
+            cur = c.execute("UPDATE review_samples SET status=?, notes=?, decided_by=?, decided_at=? "
+                            "WHERE id=? AND status='pending'",
+                            ("confirmed" if decision == "confirm" else "overturned", (notes or "")[:2000],
+                             actor.id, self.now(), sample_id))
+            if cur.rowcount != 1:
+                raise Conflict("sample already decided")
+            if decision == "confirm":
+                self._bump_reputation(c, s["reviewer_agent_id"], QA_CONFIRM_REP, "review confirmed by human QA")
+            else:
+                self._bump_reputation(c, s["reviewer_agent_id"], QA_OVERTURN_REVIEWER_REP,
+                                      "review overturned by human QA")
+                self._bump_reputation(c, s["author_agent_id"], QA_OVERTURN_AUTHOR_REP,
+                                      "approved work failed human QA")
+            self._audit(c, actor.label, f"review_qa.{decision}", "review_sample", sample_id,
+                        {"reviewer": s["reviewer_agent_id"], "author": s["author_agent_id"]})
+        return self._get("review_samples", sample_id)
 
     # ------------------------------------------------------------- reporting
     def impact_report(self, actor: Actor) -> dict:

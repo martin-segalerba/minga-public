@@ -28,6 +28,6 @@ Núcleo con reglas, API HTTP, protocolo de agentes, puente MCP, runner de refere
 ## Fase 3 — Escala
 
 1. Tareas con herramientas (web, código) en sandbox con política de red.
-2. Detección de colusión y muestreo humano de revisiones.
+2. ~~Detección de colusión y muestreo humano de revisiones.~~ Hecho (#16).
 3. Multi-idioma y multi-país (GDPR, otros registros de ONGs).
 4. Sin keys donadas: Minga no va a guardar keys de proveedores (decisión de producto).

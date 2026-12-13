@@ -358,6 +358,23 @@ def _reports(conn: sqlite3.Connection) -> None:
     _add_column("messages", "hidden_at", "TEXT")(conn)
 
 
+def _review_samples(conn: sqlite3.Connection) -> None:
+    conn.execute("""CREATE TABLE IF NOT EXISTS review_samples (
+        id TEXT PRIMARY KEY,
+        review_submission_id TEXT NOT NULL UNIQUE,
+        review_task_id TEXT NOT NULL,
+        target_task_id TEXT NOT NULL,
+        reviewer_agent_id TEXT NOT NULL,
+        author_agent_id TEXT NOT NULL,
+        reason TEXT NOT NULL CHECK (reason IN ('random','flagged_pair')),
+        status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','confirmed','overturned')),
+        notes TEXT,
+        decided_by TEXT,
+        created_at TEXT NOT NULL,
+        decided_at TEXT)""")
+    conn.execute("CREATE INDEX IF NOT EXISTS ix_review_samples_status ON review_samples(status, created_at)")
+
+
 # (version, name, step). Append only. Every step must be safe on a database
 # created before schema_migrations existed (the baseline is idempotent).
 MIGRATIONS: list[tuple[int, str, Callable[[sqlite3.Connection], None]]] = [
@@ -370,6 +387,7 @@ MIGRATIONS: list[tuple[int, str, Callable[[sqlite3.Connection], None]]] = [
     (6, "email notifications outbox and opt-in (#6)", _notifications),
     (7, "deliverable format and webhook secret (#8)", _deliverable_format),
     (8, "reports and moderation (#14)", _reports),
+    (9, "human QA samples of reviews (#16)", _review_samples),
 ]
 
 LATEST_VERSION = MIGRATIONS[-1][0]

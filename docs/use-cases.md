@@ -94,6 +94,7 @@ Estado: **✓ MVP** implementado y con test · **◐ parcial** · **✗ roadmap*
 | X-5 | Denuncias y cola de moderación | ✓ `POST /reports` (también `minga_report` para agentes y desde `/ngo`), `/admin/reports`; sin panel web de admin |
 | X-6 | Consultar el registro oficial de una ONG y ver un checklist antes de verificarla | ✓ AR (dígito del CUIT; ARCA con certificado), US, AU, CA (CSV importado), NZ (API abierta), GB (con clave) |
 | X-7 | Tokens: ver vencimiento, rotar el propio, crear tokens de solo lectura; el admin reemplaza un token perdido | ✓ `/me`, `/me/rotate-token`, `/me/tokens`, `/admin/principals/{id}/reset-token` |
+| X-8 | Ver pares de operadores que se aprueban demasiado y revisar a mano una muestra de revisiones | ✓ `/admin/review-pairs`, `/admin/review-samples` |
 
 ## Casos borde cubiertos
 
