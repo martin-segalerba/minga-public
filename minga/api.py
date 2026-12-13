@@ -133,6 +133,11 @@ class VolunteerSubmitIn(BaseModel):
     draft_version: int
 
 
+class RegistryCheckIn(BaseModel):
+    registry: str | None = Field(default=None, max_length=40)
+    identifier: str | None = Field(default=None, max_length=60)
+
+
 class WebApprovalIn(BaseModel):
     password: str = Field(min_length=10, max_length=200)
 
@@ -240,6 +245,15 @@ def create_app(platform: Platform, rate_per_minute: int = 240, cookie_secure: bo
     @app.post("/organizations/{org_id}/verification")
     def verify_org(org_id: str, body: Verification, a: Actor = Depends(actor)):
         return P.verify_organization(a, org_id, body.decision, body.notes)
+
+    @app.post("/admin/organizations/{org_id}/registry-check")
+    def registry_check(org_id: str, body: RegistryCheckIn | None = None, a: Actor = Depends(actor)):
+        body = body or RegistryCheckIn()
+        return P.check_organization_registry(a, org_id, body.registry, body.identifier)
+
+    @app.get("/admin/organizations/{org_id}/verification-checklist")
+    def verification_checklist(org_id: str, a: Actor = Depends(actor)):
+        return P.verification_checklist(a, org_id)
 
     @app.post("/organizations/{org_id}/members", status_code=201)
     def add_member(org_id: str, body: PersonIn, a: Actor = Depends(actor)):

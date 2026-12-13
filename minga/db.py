@@ -259,6 +259,29 @@ def _web_login_hardening(conn: sqlite3.Connection) -> None:
     conn.execute("CREATE INDEX IF NOT EXISTS idx_login_fail_principal ON web_login_failures(principal_id, at)")
 
 
+def _registry_checks(conn: sqlite3.Connection) -> None:
+    conn.execute("""CREATE TABLE IF NOT EXISTS registry_entries (
+        registry TEXT NOT NULL,
+        identifier TEXT NOT NULL,
+        name TEXT,
+        extra TEXT,
+        imported_at TEXT NOT NULL,
+        PRIMARY KEY (registry, identifier))""")
+    conn.execute("""CREATE TABLE IF NOT EXISTS org_registry_checks (
+        id TEXT PRIMARY KEY,
+        org_id TEXT NOT NULL REFERENCES organizations(id),
+        registry TEXT NOT NULL,
+        identifier TEXT NOT NULL,
+        status TEXT NOT NULL,
+        name TEXT,
+        name_matches INTEGER,
+        detail TEXT,
+        source TEXT,
+        checked_by TEXT NOT NULL,
+        checked_at TEXT NOT NULL)""")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_registry_checks_org ON org_registry_checks(org_id, checked_at)")
+
+
 # (version, name, step). Append only. Every step must be safe on a database
 # created before schema_migrations existed (the baseline is idempotent).
 MIGRATIONS: list[tuple[int, str, Callable[[sqlite3.Connection], None]]] = [
@@ -266,6 +289,7 @@ MIGRATIONS: list[tuple[int, str, Callable[[sqlite3.Connection], None]]] = [
     (2, "submissions.approval_channel (web approval, #25)",
      _add_column("submissions", "approval_channel", "TEXT")),
     (3, "web login: second factor, per-IP limits, draft channel (#27)", _web_login_hardening),
+    (4, "NGO registry checks and imported registries (#13)", _registry_checks),
 ]
 
 LATEST_VERSION = MIGRATIONS[-1][0]

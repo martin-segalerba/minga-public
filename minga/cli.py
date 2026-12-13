@@ -245,6 +245,14 @@ def main(argv=None):
     dbs.add_parser("status")
     dbs.add_parser("migrate")
     sub.add_parser("sweep", help="release expired leases and delete expired web sessions once")
+    rg = sub.add_parser("registry", help="official NGO registries used as evidence for verification")
+    rgs = rg.add_subparsers(dest="action", required=True)
+    rgs.add_parser("status")
+    ri = rgs.add_parser("import", help="load a downloaded registry CSV (us_irs, au_acnc, ca_cra)")
+    ri.add_argument("registry")
+    ri.add_argument("file")
+    ri.add_argument("--id-col")
+    ri.add_argument("--name-col")
     args = ap.parse_args(argv)
 
     if args.cmd == "serve":
@@ -274,9 +282,30 @@ def main(argv=None):
         return _volunteer(args)
     elif args.cmd == "db":
         return _db(args)
+    elif args.cmd == "registry":
+        return _registry(args)
     elif args.cmd == "sweep":
         from .api import platform_from_env
         print(json.dumps(platform_from_env().sweep()))
+    return 0
+
+
+def _registry(args) -> int:
+    from .api import platform_from_env
+    from .verification import import_registry_file
+    platform = platform_from_env()
+    if args.action == "import":
+        try:
+            n = import_registry_file(platform.db, args.registry, args.file, id_col=args.id_col,
+                                     name_col=args.name_col)
+        except (ValueError, OSError) as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
+        print(f"{args.registry}: {n} entries imported")
+        return 0
+    for key, reg in platform.registries.items():
+        state = "ready" if reg.configured() else "needs: " + reg.needs
+        print(f"{key:13} {reg.country}  {reg.label} — {state}")
     return 0
 
 

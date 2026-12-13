@@ -5,6 +5,7 @@ budgets and the audit log are enforced in one place, whatever the transport
 from __future__ import annotations
 
 import json
+import re
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -97,11 +98,16 @@ class Actor:
 
 class Platform:
     def __init__(self, db: Database, *, publish_dir: str = "./published",
-                 clock: Callable[[], datetime] = utcnow, lease_seconds: int = LEASE_SECONDS):
+                 clock: Callable[[], datetime] = utcnow, lease_seconds: int = LEASE_SECONDS,
+                 registries: dict | None = None):
         self.db = db
         self.publish_dir = publish_dir
         self.clock = clock
         self.lease_seconds = lease_seconds
+        if registries is None:
+            from .verification import default_registries
+            registries = default_registries(db)
+        self.registries = registries
 
     # ------------------------------------------------------------------ utils
     def now(self) -> str:
@@ -206,6 +212,73 @@ class Platform:
                       (decision, notes, actor.id, self.now(), org_id))
             self._audit(c, actor.label, f"organization.{decision}", "organization", org_id, {"notes": notes})
         return self._get("organizations", org_id)
+
+    # ------------------------------------------- registry checks (issue #13)
+    def check_organization_registry(self, actor: Actor, org_id: str, registry: str | None = None,
+                                    identifier: str | None = None) -> dict:
+        """Ask an official registry about the org's legal ID. Evidence for the
+        admin; it never verifies the org by itself."""
+        from .verification import COUNTRY_REGISTRY, names_match
+        self._require(actor, "admin")
+        org = self._get("organizations", org_id)
+        key = registry or COUNTRY_REGISTRY.get((org["country"] or "").upper())
+        if not key or key not in self.registries:
+            raise Invalid(f"no registry for country {org['country']}; pass one of: {', '.join(self.registries)}")
+        ident = identifier or org["legal_id"]
+        if not ident:
+            raise Invalid("the organization has no legal ID to check")
+        res = self.registries[key].lookup(ident)
+        match = names_match(org["name"], res.name) if res.name else None
+        cid = _id()
+        with self.db.tx() as c:
+            c.execute("INSERT INTO org_registry_checks(id,org_id,registry,identifier,status,name,name_matches,"
+                      "detail,source,checked_by,checked_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                      (cid, org_id, key, res.identifier, res.status, res.name,
+                       None if match is None else int(match), json.dumps(res.detail), res.source,
+                       actor.id, self.now()))
+            self._audit(c, actor.label, "organization.registry_checked", "organization", org_id,
+                        {"registry": key, "status": res.status})
+        return {**res.to_dict(), "id": cid, "name_matches": match}
+
+    def verification_checklist(self, actor: Actor, org_id: str) -> dict:
+        """What the admin should have checked before verifying, with what
+        Minga could check itself filled in."""
+        from .verification import COUNTRY_REGISTRY
+        self._require(actor, "admin")
+        org = self._get("organizations", org_id)
+        country = (org["country"] or "").upper()
+        key = COUNTRY_REGISTRY.get(country)
+        last = self._one("SELECT * FROM org_registry_checks WHERE org_id=? ORDER BY checked_at DESC LIMIT 1",
+                         (org_id,))
+        id_ok = None
+        if key and org["legal_id"]:
+            id_ok = self.registries[key].normalize(org["legal_id"]) is not None
+        items = [
+            {"item": "legal_id_format", "label": "Legal ID has a valid format",
+             "state": "missing" if not org["legal_id"] else ("ok" if id_ok else ("fail" if id_ok is False else "manual"))},
+            {"item": "registry", "label": "Official registry lists the ID as active and the name matches",
+             "state": ("todo" if not last else
+                       "ok" if last["status"] == "active" and last["name_matches"] else
+                       "fail" if last["status"] in ("inactive", "not_found", "invalid_id") else "manual"),
+             "last_check": last},
+            {"item": "website", "label": "Website or public presence matches the declared mission",
+             "state": "manual" if org["website"] else "missing"},
+            {"item": "contact_authority", "label": "The contact person is authorised to act for the organization "
+                                                   "(minutes or power of attorney)", "state": "manual"},
+        ]
+        if country == "AR":
+            items += [
+                {"item": "ar_legal_person", "label": "CUIT of a legal person (starts with 30, 33 or 34)",
+                 "state": "ok" if org["legal_id"] and re.sub(r"\D", "", org["legal_id"])[:2] in ("30", "33", "34")
+                 else "fail" if org["legal_id"] else "missing"},
+                {"item": "ar_registration", "label": "Registered with IGJ or the provincial registry (resolution "
+                                                     "and statute)", "state": "manual"},
+                {"item": "ar_tax_exemption", "label": "ARCA income-tax exemption certificate in force",
+                 "state": "manual"},
+            ]
+        return {"organization": {"id": org["id"], "name": org["name"], "country": org["country"],
+                                 "legal_id": org["legal_id"], "status": org["status"]},
+                "registry": key, "items": items}
 
     def list_organizations(self, status: str | None = None) -> list[dict]:
         if status:

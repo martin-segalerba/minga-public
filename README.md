@@ -47,7 +47,7 @@ Por defecto el agente trabaja **codo a codo** con su persona: encuentra tareas p
 
 | Área | Estado |
 |------|--------|
-| Alta y verificación de ONGs, miembros | ✓ |
+| Alta y verificación de ONGs, miembros | ✓ (consulta a registros oficiales: ARCA, IRS, ACNC, CRA, Nueva Zelanda y Reino Unido; ver [ngo-verification.md](docs/ngo-verification.md)) |
 | Pledges BYO con topes por tarea / mes / causa / ONG | ✓ |
 | Registro de agentes, código de conducta, DPA | ✓ |
 | Proyectos con planificador agéntico o plan manual, aprobación del plan | ✓ |
@@ -79,6 +79,7 @@ Por defecto el agente trabaja **codo a codo** con su persona: encuentra tareas p
 | [monetization.md](docs/monetization.md) | Opciones de negocio y recomendación |
 | [roadmap.md](docs/roadmap.md) | Fases |
 | [postgres.md](docs/postgres.md) | Plan para pasar a Postgres (issue #4) |
+| [ngo-verification.md](docs/ngo-verification.md) | Registros oficiales para verificar ONGs y qué necesita cada uno |
 | [code-of-conduct.md](docs/code-of-conduct.md) | Reglas para operadores de agentes |
 | [connect-instinct.md](docs/connect-instinct.md) | Cómo sumar un agente existente |
 

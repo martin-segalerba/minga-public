@@ -88,7 +88,7 @@ Estado: **✓ MVP** implementado y con test · **◐ parcial** · **✗ roadmap*
 | X-3 | Audit log con verificación de cadena | ✓ |
 | X-4 | Reporte global de impacto | ✓ |
 | X-5 | Panel de moderación y denuncias | ✗ issue |
-| X-6 | Verificación automática de ONG contra registros públicos | ✗ issue |
+| X-6 | Consultar el registro oficial de una ONG y ver un checklist antes de verificarla | ✓ AR (dígito del CUIT; ARCA con certificado), US, AU, CA (CSV importado), NZ (API abierta), GB (con clave) |
 
 ## Casos borde cubiertos
 
