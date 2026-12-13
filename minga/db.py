@@ -37,14 +37,11 @@ CREATE TABLE IF NOT EXISTS organizations (
 CREATE TABLE IF NOT EXISTS pledges (
     id TEXT PRIMARY KEY,
     donor_id TEXT NOT NULL REFERENCES principals(id),
-    mode TEXT NOT NULL CHECK (mode IN ('byo_agent','hosted_key')),
     provider TEXT NOT NULL,
     monthly_cap_usd REAL NOT NULL,
     per_task_cap_usd REAL NOT NULL,
     causes TEXT NOT NULL DEFAULT '[]',
     org_allowlist TEXT NOT NULL DEFAULT '[]',
-    encrypted_key BLOB,
-    key_fingerprint TEXT,
     status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','paused','revoked')),
     created_at TEXT NOT NULL
 );

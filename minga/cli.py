@@ -2,7 +2,6 @@
 
   serve        run the HTTP API (uvicorn)
   init         create the first admin and print its token
-  vault-key    print a new master key for hosted_key mode
   demo         run the whole flow in-process with scripted agents
   agent        run the reference agent runner against a server
   mcp          run the MCP stdio bridge for an MCP-capable agent
@@ -111,7 +110,6 @@ def main(argv=None):
     s.add_argument("--port", type=int, default=8000)
     i = sub.add_parser("init")
     i.add_argument("--name", default="admin")
-    sub.add_parser("vault-key")
     d = sub.add_parser("demo")
     d.add_argument("--out", default=None)
     g = sub.add_parser("agent")
@@ -130,9 +128,6 @@ def main(argv=None):
         from .api import platform_from_env
         _, token = platform_from_env().bootstrap_admin(args.name)
         print(f"Admin token (store it now, it is not shown again):\n{token}")
-    elif args.cmd == "vault-key":
-        from .security import KeyVault
-        print(KeyVault.generate_master_key())
     elif args.cmd == "demo":
         result = _demo(args.out)
         print("\n--- deliverable ---\n" + result["delivery"]["content"])

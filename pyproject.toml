@@ -3,7 +3,7 @@ name = "minga"
 version = "0.1.0"
 description = "Agentic volunteering for NGOs: donated AI agents that plan, build and review work with human approval."
 requires-python = ">=3.10"
-dependencies = ["fastapi>=0.110", "uvicorn>=0.29", "pydantic>=2.6", "httpx>=0.27", "cryptography>=42"]
+dependencies = ["fastapi>=0.110", "uvicorn>=0.29", "pydantic>=2.6", "httpx>=0.27"]
 license = {text = "Proprietary"}
 
 [project.optional-dependencies]

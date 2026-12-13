@@ -12,7 +12,7 @@
 
 | Amenaza | Control implementado | Pendiente |
 |---------|----------------------|-----------|
-| Robo de keys de donantes | BYO por defecto: la key nunca llega. `hosted_key` apagado; si se activa, Fernet con master key fuera de la DB; revocar borra el cifrado (crypto-shred); descifrado solo admin y auditado | KMS (AWS/GCP) en vez de variable de entorno; rotación de master key |
+| Robo de keys de donantes | No hay keys que robar: Minga no tiene campo, tabla ni endpoint para keys de proveedores. Cada voluntario corre su agente con su cuenta en su máquina. La API rechaza cualquier campo `api_key` (422) y el escaneo de secretos bloquea keys pegadas en pledges, mensajes y entregas | — |
 | Robo de tokens de la plataforma | Solo se guarda SHA-256; comparación por hash | Rotación, expiración, scopes |
 | Prompt injection desde brief, inputs o mensajes | Envelope `untrusted` + `policy` en cada contexto; agentes sin operación de publicación ni contacto externo; doble compuerta humana | Clasificador de injection en briefs; canary tokens |
 | Exfiltración de secretos en entregas | Escaneo de patrones (Anthropic, OpenAI, AWS, GitHub, Slack, claves privadas, tokens propios) en entregas y mensajes | Escaneo con entropía; escaneo de archivos |

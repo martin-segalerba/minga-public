@@ -1,13 +1,10 @@
-"""Security primitives: tokens, key vault, secret scanning, untrusted-content
-envelopes.
+"""Security primitives: tokens, secret scanning, untrusted-content envelopes.
 
 Design rules (see docs/security.md):
 - Tokens are random 32-byte values; only their SHA-256 is stored.
-- Donor provider keys are NEVER stored in plaintext. Default mode is
-  `byo_agent`: the key never leaves the donor's machine. The optional
-  `hosted_key` mode encrypts with Fernet (AES-128-CBC + HMAC) under a master key
-  that lives outside the database, and is disabled by default because it
-  depends on provider terms (docs/legal-checklist.md, item P-1).
+- Minga never receives, stores or uses a provider API key. Each volunteer
+  runs their own agent with their own account on their own machine; donating
+  or sharing keys is not allowed.
 - Everything an NGO or another agent wrote is untrusted input to an agent and
   is delivered inside an explicit envelope.
 """
@@ -17,8 +14,6 @@ import hashlib
 import hmac
 import re
 import secrets
-
-from cryptography.fernet import Fernet, InvalidToken
 
 
 def new_token(prefix: str) -> str:
@@ -35,36 +30,6 @@ def constant_eq(a: str, b: str) -> bool:
 
 def sha256(text: str) -> str:
     return hashlib.sha256(text.encode()).hexdigest()
-
-
-class KeyVault:
-    """Envelope for hosted provider keys. The master key comes from the
-    environment (MINGA_VAULT_KEY) or a KMS in production; never from the DB."""
-
-    def __init__(self, master_key: str | None):
-        self._fernet = Fernet(master_key.encode()) if master_key else None
-
-    @property
-    def enabled(self) -> bool:
-        return self._fernet is not None
-
-    @staticmethod
-    def generate_master_key() -> str:
-        return Fernet.generate_key().decode()
-
-    def encrypt(self, secret: str) -> tuple[bytes, str]:
-        if not self._fernet:
-            raise RuntimeError("vault not configured (MINGA_VAULT_KEY missing)")
-        fingerprint = "…" + secret[-4:] if len(secret) >= 8 else "…"
-        return self._fernet.encrypt(secret.encode()), fingerprint
-
-    def decrypt(self, blob: bytes) -> str:
-        if not self._fernet:
-            raise RuntimeError("vault not configured")
-        try:
-            return self._fernet.decrypt(blob).decode()
-        except InvalidToken as exc:  # wrong master key or tampered row
-            raise RuntimeError("cannot decrypt key: wrong master key or tampered data") from exc
 
 
 # Patterns for credentials that must never be published. Conservative on

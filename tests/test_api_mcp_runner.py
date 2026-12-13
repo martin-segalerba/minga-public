@@ -35,6 +35,15 @@ def test_api_domain_errors_are_json(platform):
     assert r.status_code == 403 and "not verified" in r.json()["error"]
 
 
+def test_api_rejects_api_key_in_pledge(platform):
+    http = TestClient(create_app(platform))
+    token = http.post("/donors/register", json={"name": "D"}).json()["token"]
+    r = http.post("/pledges", headers={"Authorization": f"Bearer {token}"},
+                  json={"provider": "anthropic", "monthly_cap_usd": 5, "per_task_cap_usd": 1,
+                        "api_key": "sk-ant-xxxxxxxxxxxxxxxxxxxxxxxx"})
+    assert r.status_code == 422
+
+
 def test_mcp_bridge_lists_and_calls_tools(world):
     proj, token = _setup(world)
     client = MingaClient(token, http=TestClient(create_app(world.p)))

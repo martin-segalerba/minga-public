@@ -30,29 +30,16 @@ def test_unverified_org_cannot_create_projects(world):
         world.p.create_project(member, title="X", brief="b" * 30, deliverable_type="document")
 
 
-def test_byo_pledge_never_accepts_keys_and_hosted_is_off_by_default(world):
+def test_minga_never_accepts_provider_api_keys(world):
     d, _ = world.donor()
-    with pytest.raises(Invalid):
-        world.p.create_pledge(d, mode="byo_agent", provider="anthropic", monthly_cap_usd=5, per_task_cap_usd=1,
+    with pytest.raises(TypeError):  # there is no parameter for a key
+        world.p.create_pledge(d, provider="anthropic", monthly_cap_usd=5, per_task_cap_usd=1,
                               api_key="sk-ant-xxxxxxxxxxxxxxxxxxxxxxxx")
-    with pytest.raises(Forbidden):
-        world.p.create_pledge(d, mode="hosted_key", provider="anthropic", monthly_cap_usd=5, per_task_cap_usd=1,
-                              api_key="secret-key-123456")
-
-
-def test_hosted_key_encrypted_at_rest_and_shredded_on_revoke(world):
-    world.p.enable_hosted_keys = True
-    d, _ = world.donor()
-    secret = "sk-test-THIS-IS-A-SECRET-1234"
-    pledge = world.p.create_pledge(d, mode="hosted_key", provider="anthropic", monthly_cap_usd=5,
-                                   per_task_cap_usd=1, api_key=secret)
-    raw = world.p.db.conn.execute("SELECT encrypted_key FROM pledges WHERE id=?", (pledge["id"],)).fetchone()[0]
-    assert secret.encode() not in raw
-    assert "encrypted_key" not in pledge
-    assert world.p.hosted_key_for(world.admin_actor, pledge["id"]) == secret
-    world.p.set_pledge_status(d, pledge["id"], "revoked")
-    assert world.p.db.conn.execute("SELECT encrypted_key FROM pledges WHERE id=?",
-                                   (pledge["id"],)).fetchone()[0] is None
+    with pytest.raises(Invalid):  # nor a way to sneak one in
+        world.p.create_pledge(d, provider="anthropic", monthly_cap_usd=5, per_task_cap_usd=1,
+                              causes=["sk-ant-api03-" + "x" * 40])
+    cols = {r[1] for r in world.p.db.conn.execute("PRAGMA table_info(pledges)")}
+    assert not {"encrypted_key", "key_fingerprint", "mode"} & cols
 
 
 def test_claim_is_exclusive_and_versioned(world):

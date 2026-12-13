@@ -58,7 +58,7 @@ def _row(r) -> dict | None:
                 d[k] = json.loads(d[k])
             except (ValueError, TypeError):
                 pass
-    for k in ("encrypted_key", "token_hash"):
+    for k in ("token_hash",):
         d.pop(k, None)
     return d
 
@@ -76,12 +76,9 @@ class Actor:
 
 
 class Platform:
-    def __init__(self, db: Database, *, vault: security.KeyVault | None = None,
-                 enable_hosted_keys: bool = False, publish_dir: str = "./published",
+    def __init__(self, db: Database, *, publish_dir: str = "./published",
                  clock: Callable[[], datetime] = utcnow, lease_seconds: int = LEASE_SECONDS):
         self.db = db
-        self.vault = vault or security.KeyVault(None)
-        self.enable_hosted_keys = enable_hosted_keys
         self.publish_dir = publish_dir
         self.clock = clock
         self.lease_seconds = lease_seconds
@@ -196,32 +193,25 @@ class Platform:
         return self._all("SELECT * FROM organizations ORDER BY created_at")
 
     # ---------------------------------------------------------------- pledges
-    def create_pledge(self, actor: Actor, *, mode: str = "byo_agent", provider: str, monthly_cap_usd: float,
-                      per_task_cap_usd: float, causes=None, org_allowlist=None, api_key: str | None = None) -> dict:
+    def create_pledge(self, actor: Actor, *, provider: str, monthly_cap_usd: float, per_task_cap_usd: float,
+                      causes=None, org_allowlist=None) -> dict:
+        """A pledge is a donor's promise to spend their OWN provider credits,
+        running their own agent on their own machine. Minga never receives,
+        stores or uses a provider API key: donating keys is not allowed."""
         self._require(actor, "donor")
         if monthly_cap_usd <= 0 or per_task_cap_usd <= 0 or per_task_cap_usd > monthly_cap_usd:
             raise Invalid("caps must be > 0 and per-task cap <= monthly cap")
-        enc, fp = None, None
-        if mode == "hosted_key":
-            if not self.enable_hosted_keys:
-                raise Forbidden("hosted_key mode is disabled: provider terms must be validated first "
-                                "(docs/legal-checklist.md P-1). Use byo_agent.")
-            if not api_key:
-                raise Invalid("api_key required for hosted_key mode")
-            enc, fp = self.vault.encrypt(api_key)
-        elif mode == "byo_agent":
-            if api_key:
-                raise Invalid("byo_agent mode never accepts an API key: keep it on your machine")
-        else:
-            raise Invalid("mode must be byo_agent or hosted_key")
+        leaks = security.scan_for_secrets(" ".join([provider, *(causes or []), *(org_allowlist or [])]))
+        if leaks:
+            raise Invalid("Minga never accepts API keys: keep yours on your machine")
         pid = _id()
         with self.db.tx() as c:
-            c.execute("INSERT INTO pledges(id,donor_id,mode,provider,monthly_cap_usd,per_task_cap_usd,causes,"
-                      "org_allowlist,encrypted_key,key_fingerprint,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-                      (pid, actor.id, mode, provider, monthly_cap_usd, per_task_cap_usd, json.dumps(causes or []),
-                       json.dumps(org_allowlist or []), enc, fp, self.now()))
+            c.execute("INSERT INTO pledges(id,donor_id,provider,monthly_cap_usd,per_task_cap_usd,causes,"
+                      "org_allowlist,created_at) VALUES (?,?,?,?,?,?,?,?)",
+                      (pid, actor.id, provider, monthly_cap_usd, per_task_cap_usd, json.dumps(causes or []),
+                       json.dumps(org_allowlist or []), self.now()))
             self._audit(c, actor.label, "pledge.created", "pledge", pid,
-                        {"mode": mode, "provider": provider, "monthly_cap_usd": monthly_cap_usd})
+                        {"provider": provider, "monthly_cap_usd": monthly_cap_usd})
         return self.pledge_view(pid)
 
     def set_pledge_status(self, actor: Actor, pledge_id: str, status: str) -> dict:
@@ -232,8 +222,6 @@ class Platform:
             raise Invalid("bad status")
         with self.db.tx() as c:
             c.execute("UPDATE pledges SET status=? WHERE id=?", (status, pledge_id))
-            if status == "revoked":  # crypto-shred the hosted key
-                c.execute("UPDATE pledges SET encrypted_key=NULL WHERE id=?", (pledge_id,))
             self._audit(c, actor.label, f"pledge.{status}", "pledge", pledge_id)
         return self.pledge_view(pledge_id)
 
@@ -256,19 +244,6 @@ class Platform:
         p["spent_this_month_usd"] = round(self.pledge_spent_month(pledge_id), 4)
         p["remaining_this_month_usd"] = round(p["monthly_cap_usd"] - p["spent_this_month_usd"], 4)
         return p
-
-    def hosted_key_for(self, actor: Actor, pledge_id: str) -> str:
-        """Decrypt a hosted key for the platform's own runner. Only reachable
-        when hosted mode is enabled; never exposed over the API."""
-        if not self.enable_hosted_keys:
-            raise Forbidden("hosted keys disabled")
-        self._require(actor, "admin")
-        row = self.db.conn.execute("SELECT encrypted_key, status FROM pledges WHERE id=?", (pledge_id,)).fetchone()
-        if not row or row["status"] != "active" or not row["encrypted_key"]:
-            raise NotFound("no active hosted key")
-        with self.db.tx() as c:
-            self._audit(c, actor.label, "pledge.key_decrypted", "pledge", pledge_id)
-        return self.vault.decrypt(row["encrypted_key"])
 
     # ----------------------------------------------------------------- agents
     def register_agent(self, actor: Actor, *, pledge_id: str, name: str, capabilities: list[str],

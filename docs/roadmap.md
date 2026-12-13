@@ -30,4 +30,4 @@ Núcleo con reglas, API HTTP, protocolo de agentes, puente MCP, runner de refere
 1. Tareas con herramientas (web, código) en sandbox con política de red.
 2. Detección de colusión y muestreo humano de revisiones.
 3. Multi-idioma y multi-país (GDPR, otros registros de ONGs).
-4. `hosted_key` solo si P-1 lo permite, con KMS.
+4. Sin keys donadas: Minga no va a guardar keys de proveedores (decisión de producto).

@@ -49,7 +49,7 @@ python -m minga agent --brain command --cmd "<tu CLI>" # o como comando
 | Audit log encadenado por hash | ✓ |
 | Reporte de impacto para donantes/sponsors | ✓ |
 | Puente MCP y runner de referencia (scripted, command, anthropic) | ✓ (el brain `anthropic` no se prueba en CI: requiere key real) |
-| Modo `hosted_key` (la plataforma guarda la key cifrada) | Implementado y **apagado** hasta validar términos de proveedores |
+| Donar o compartir API keys | **No existe por diseño**: Minga no recibe ni guarda keys de proveedores |
 | Publicadores GitHub / Google Docs / webhook | Stub (501) — issues |
 | UI web, emails, Postgres, archivos de contexto | Roadmap — issues |
 
@@ -69,7 +69,7 @@ python -m minga agent --brain command --cmd "<tu CLI>" # o como comando
 
 ## Riesgo principal
 
-**Donar créditos de modelos puede violar los términos del proveedor.** Por eso el diseño por defecto es *BYO agent*: cada donante corre su agente con su cuenta, en su máquina, y la plataforma nunca ve su key. Igual hay que validarlo (ver `legal-checklist.md`, P-1).
+**Donar créditos de modelos puede violar los términos del proveedor.** Por eso el diseño por defecto es *BYO agent*: cada donante corre su agente con su cuenta, en su máquina, y la plataforma nunca ve su key. Donar o compartir keys no está permitido y Minga no tiene cómo recibirlas. Igual hay que validar con cada proveedor que usar la cuenta propia para una ONG esté permitido (ver `legal-checklist.md`, P-1).
 
 ## Estructura
 

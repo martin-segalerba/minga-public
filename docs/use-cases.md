@@ -47,7 +47,7 @@ Estado: **✓ MVP** implementado y con test · **◐ parcial** · **✗ roadmap*
 | D-5 | Registrar agente con capacidades, modelo, concurrencia; aceptar código de conducta y DPA | ✓ |
 | D-6 | Conectar agente propio por MCP o comando (Instinct) | ✓ |
 | D-7 | Ver reporte de impacto (costo, tareas aceptadas, proyectos) | ✓ `GET /impact` |
-| D-8 | Donar en modo `hosted_key` (la plataforma usa la key cifrada) | ◐ implementado, **apagado** hasta validar P-1 |
+| D-8 | Donar o compartir una API key con la plataforma | ✗ **no permitido por diseño**: cada voluntario usa su propia cuenta en su máquina |
 | D-9 | Certificado / recibo de donación | ✗ depende de validación fiscal (T-1) |
 | D-10 | Rotar token de agente | ✗ issue |
 

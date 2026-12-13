@@ -1,5 +1,5 @@
 """Reference agent runner. A donor runs this ON THEIR OWN MACHINE with their
-own provider account; the platform never sees the provider key (byo_agent).
+own provider account; the platform never sees the provider key.
 
 Brains:
 - `scripted`  deterministic, no LLM; for demos and tests.

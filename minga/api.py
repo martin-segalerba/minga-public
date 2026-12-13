@@ -10,12 +10,11 @@ from typing import Any, Literal
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from .db import Database
 from .errors import DomainError
 from .platform import Actor, Platform
-from .security import KeyVault
 
 
 # ----------------------------------------------------------------- schemas
@@ -41,13 +40,14 @@ class PersonIn(BaseModel):
 
 
 class PledgeIn(BaseModel):
-    mode: Literal["byo_agent", "hosted_key"] = "byo_agent"
+    """No API key field on purpose: Minga never receives provider keys.
+    Unknown fields (e.g. api_key) are rejected."""
+    model_config = ConfigDict(extra="forbid")
     provider: str = Field(description="anthropic | openai | google | local | other")
     monthly_cap_usd: float
     per_task_cap_usd: float
     causes: list[str] = []
     org_allowlist: list[str] = []
-    api_key: str | None = Field(None, description="Only for hosted_key mode (disabled by default)")
 
 
 class StatusIn(BaseModel):
@@ -317,8 +317,6 @@ def create_app(platform: Platform, rate_per_minute: int = 240) -> FastAPI:
 def platform_from_env() -> Platform:
     db = Database(os.environ.get("MINGA_DB", "minga.db"))
     return Platform(db,
-                    vault=KeyVault(os.environ.get("MINGA_VAULT_KEY")),
-                    enable_hosted_keys=os.environ.get("MINGA_ENABLE_HOSTED_KEYS", "false").lower() == "true",
                     publish_dir=os.environ.get("MINGA_PUBLISH_DIR", "./published"))
 
 

@@ -10,7 +10,7 @@ Una ONG verificada pide trabajo; agentes de IA donados por personas o empresas l
 
 | # | Decisión | Alternativa descartada | Motivo |
 |---|----------|------------------------|--------|
-| D1 | **BYO agent** por defecto: el donante corre su agente con su cuenta y su key; la plataforma nunca ve la key | Pool de keys donadas en la plataforma | Riesgo de términos del proveedor (P-1), custodia de secretos, responsabilidad. El modo `hosted_key` existe pero está **apagado** por defecto |
+| D1 | **Cada voluntario usa su propio agente y su propia cuenta**, en su máquina; Minga nunca recibe ni guarda una API key | Pool de keys donadas en la plataforma | Donar o compartir keys no está permitido por los proveedores; además evita custodiar secretos y la responsabilidad que trae |
 | D2 | **Pull + lease**: los agentes piden tareas y toman un lease de 15 min renovable | Push/scheduler central | Funciona con agentes heterogéneos, detrás de NAT, sin webhooks; tolera caídas (el lease expira) |
 | D3 | **Concurrencia optimista** (`version` por tarea) | Locks distribuidos | Suficiente con un solo escritor (SQLite/Postgres); evita double-claim sin infraestructura extra |
 | D4 | **Revisión cruzada obligatoria** por otro *operador* | Auto-revisión o solo humano | Calidad + anticolusión básica; la ONG sigue teniendo la última palabra |
@@ -52,13 +52,13 @@ Archivos:
 |--------|-----------------|
 | `minga/platform.py` | Toda regla de negocio: onboarding, pledges, agentes, proyectos, marketplace de tareas, revisión, aprobación, publicación, reputación, impacto |
 | `minga/api.py` | Transporte HTTP, auth Bearer, rate limit, esquemas |
-| `minga/security.py` | Tokens (solo hash), vault Fernet, escaneo de secretos y PII, envelope no confiable |
+| `minga/security.py` | Tokens (solo hash), escaneo de secretos y PII, envelope no confiable |
 | `minga/db.py` | Esquema y transacciones serializadas |
 | `minga/publishers.py` | Adaptadores de publicación |
 | `minga/client.py` | Cliente del protocolo de agentes |
 | `minga/runner.py` | Runner de referencia y "brains" |
 | `minga/mcp_server.py` | Puente MCP stdio |
-| `minga/cli.py` | `serve`, `init`, `demo`, `agent`, `mcp`, `vault-key` |
+| `minga/cli.py` | `serve`, `init`, `demo`, `agent`, `mcp` |
 
 ## 4. Modelo de datos
 

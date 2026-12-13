@@ -4,7 +4,6 @@ import pytest
 
 from minga.db import Database
 from minga.platform import Platform
-from minga.security import KeyVault
 
 
 class Clock:
@@ -25,8 +24,7 @@ def clock():
 
 @pytest.fixture
 def platform(clock, tmp_path):
-    return Platform(Database(":memory:"), clock=clock, publish_dir=str(tmp_path / "pub"),
-                    vault=KeyVault(KeyVault.generate_master_key()))
+    return Platform(Database(":memory:"), clock=clock, publish_dir=str(tmp_path / "pub"))
 
 
 class World:
