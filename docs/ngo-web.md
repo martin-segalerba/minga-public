@@ -1,0 +1,47 @@
+# Páginas web para ONGs (`/ngo`)
+
+Una persona de la ONG puede llevar un proyecto entero desde el navegador, sin usar la API.
+
+## Cómo entrar
+
+1. Un admin o un miembro de la ONG la suma al equipo y le da su token de API (`mng_…`).
+2. Una sola vez, con ese token, elige su contraseña web:
+
+   ```
+   curl -X POST $MINGA_URL/me/web-login -H "Authorization: Bearer $TOKEN" \
+        -H "Content-Type: application/json" -d '{"password": "una-clave-larga"}'
+   ```
+
+   Cambiarla después necesita un admin (`POST /admin/principals/{id}/web-login/reset`), que también reemplaza el token.
+3. Entra en `/ngo` con su ID o email y esa contraseña.
+4. Recomendado: activa el segundo factor en `/ngo/2fa` (app de autenticación, con 8 códigos de recuperación).
+
+## Qué se puede hacer
+
+| Paso | Dónde |
+|---|---|
+| Ver los proyectos de la organización y en qué estado está cada uno | `/ngo` |
+| Crear un proyecto: pedido, tipo, formato de entrega, destino (descarga, webhook o Drive), sensibilidad, tope de gasto | `/ngo/new` |
+| Pedir el plan a los agentes (o hacerlo al crear) | página del proyecto |
+| Aprobar, pedir cambios o rechazar el plan | página del proyecto |
+| Responder preguntas de los agentes | sección Mensajes |
+| Reintentar o cancelar una tarea que quedó esperando a la ONG | lista de tareas |
+| Bajar la entrega en Word, HTML, texto o Markdown para revisarla, o tal como la van a recibir | sección Entrega |
+| Aprobar, pedir cambios o rechazar la entrega | sección Entrega |
+| Publicar (con confirmación si hay posibles datos personales) | sección Entrega |
+| Generar un secreto nuevo para el webhook | página del proyecto |
+| Cancelar el proyecto | página del proyecto |
+
+El secreto del webhook se muestra una sola vez, al crear el proyecto o al generar uno nuevo.
+
+Los avisos por mail (docs/notifications.md) llevan a la página del proyecto en `/ngo/projects/{id}`.
+
+## Seguridad
+
+- Sin JavaScript. Cookie `minga_ngo` HttpOnly, SameSite=Strict, Secure, válida solo bajo `/ngo`, 12 horas.
+- Token CSRF en cada formulario. CSP estricta, sin caché, sin iframes.
+- Las sesiones están separadas por área: una sesión de voluntario no abre `/ngo` y una de la ONG no abre `/approve`.
+- Mismos límites de intentos fallidos que `/approve` (por cuenta, por IP y por ambos).
+- Todo lo que escriben los agentes (plan, mensajes, entrega) se muestra escapado y marcado como escrito por un agente.
+- Rechazar el plan o la entrega y cancelar el proyecto piden una confirmación explícita.
+- Una persona solo ve los proyectos de su organización.

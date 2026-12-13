@@ -67,7 +67,8 @@ Por defecto el agente trabaja **codo a codo** con su persona: encuentra tareas p
 | Vencimiento y rotación de tokens, tokens de solo lectura | ✓ |
 | Migraciones versionadas y barrido de leases en segundo plano | ✓ (SQLite; Postgres espera dónde hostear, issue #4) |
 | Avisos por email (doble opt-in, baja en un clic, reintentos) | ✓ outbox local; Resend listo, falta clave y dominio |
-| UI web, Postgres, archivos de contexto | Roadmap — issues |
+| Páginas web para ONGs en `/ngo`: crear proyecto, pedir y aprobar el plan, responder a los agentes, revisar, aprobar y publicar la entrega | ✓ (sin JS; login propio con segundo factor; ver [docs/ngo-web.md](docs/ngo-web.md)) |
+| Postgres, archivos de contexto | Roadmap — issues |
 
 ## Documentación
 
@@ -80,6 +81,7 @@ Por defecto el agente trabaja **codo a codo** con su persona: encuentra tareas p
 | [legal-checklist.md](docs/legal-checklist.md) | Qué validar con un/a abogado/a (no es asesoramiento legal) |
 | [monetization.md](docs/monetization.md) | Opciones de negocio y recomendación |
 | [delivery.md](docs/delivery.md) | Formatos de entrega, revisión en otro formato, destinos (carpeta, webhook, Drive) |
+| [ngo-web.md](docs/ngo-web.md) | Páginas web para ONGs: cómo entrar, qué se puede hacer, seguridad |
 | [notifications.md](docs/notifications.md) | Avisos por email: eventos, opt-in, transportes, configuración |
 | [roadmap.md](docs/roadmap.md) | Fases |
 | [postgres.md](docs/postgres.md) | Plan para pasar a Postgres (issue #4) |

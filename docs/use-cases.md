@@ -33,7 +33,8 @@ Estado: **✓ MVP** implementado y con test · **◐ parcial** · **✗ roadmap*
 | N-14 | Proyecto interno o con datos personales (solo export privado) | ✓ | sensibilidad + test |
 | N-15 | Cancelar proyecto | ✓ | `cancel` |
 | N-20 | Exigir que todo lo entregado lo haya verificado una persona | ✓ | `require_human_verified`; el manifest muestra cuánto se verificó y corrigió |
-| N-16 | UI web para no técnicos | ✗ | issue (hoy API + OpenAPI `/docs`) |
+| N-16 | UI web para no técnicos | ✓ | `/ngo` (docs/ngo-web.md) |
+| N-22 | Entrar a la web con segundo factor | ✓ | `POST /me/web-login` una vez, después `/ngo/2fa` |
 | N-17 | Subir archivos de contexto (PDF, planillas) | ✗ | issue (almacenamiento de artefactos) |
 | N-18 | Plantillas de proyecto (traducción, landing, informe a donantes, dataset) | ✗ | issue |
 | N-19 | Avisos por email: plan listo, entrega lista, tarea escalada, pregunta de un agente | ✓ email con doble opt-in y baja en un clic (`/me/notifications`); ✗ WhatsApp | outbox local por defecto; Resend cuando haya clave y dominio |

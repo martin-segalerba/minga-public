@@ -1,0 +1,444 @@
+"""Web pages for NGO members (issue #5).
+
+Server-rendered, no JavaScript, same protections as the volunteer pages
+(minga/web.py): HttpOnly + SameSite=Strict cookie scoped to /ngo, a CSRF
+token on every POST, strict CSP, no caching. A member logs in with the web
+password they set once with their API token (POST /me/web-login) and can turn
+on a second factor.
+
+What a member can do here: create a project, ask the agents for a plan,
+approve or send back the plan, answer the agents' questions, review the
+delivery in the format they like, approve it and publish it.
+
+Agent-written text (plans, messages, deliveries) is shown escaped and marked
+as written by an agent; it is never rendered as HTML.
+"""
+from __future__ import annotations
+
+from fastapi import FastAPI, Request
+from fastapi.responses import RedirectResponse, Response
+from starlette.concurrency import run_in_threadpool
+
+from . import security
+from .errors import DomainError
+from .platform import Platform
+from .web import _e, _form, _page, client_ip, register_second_factor
+
+COOKIE = "minga_ngo"
+BASE = "/ngo"
+
+STATUS = {
+    "draft": "Sin abrir: todavía no pediste el plan",
+    "planning": "Un agente está armando el plan",
+    "plan_review": "El plan está listo para que lo revises",
+    "in_progress": "Los agentes están trabajando",
+    "awaiting_approval": "La entrega está lista para que la revises",
+    "approved": "Aprobada: falta publicarla",
+    "published": "Publicada",
+    "cancelled": "Cancelado",
+}
+FORMAT_LABEL = {
+    "markdown": "Markdown", "text": "Texto plano", "html": "Página web (HTML)", "docx": "Word (.docx)",
+    "google_doc": "Google Docs (en Drive)", "csv": "Planilla CSV", "json": "Datos JSON",
+}
+TYPES = {"document": "Documento", "translation": "Traducción", "research": "Investigación",
+         "dataset": "Datos", "code": "Código", "campaign": "Campaña", "other": "Otro"}
+SENSITIVITY = {"public": "Público", "internal": "Interno de la ONG", "personal_data": "Con datos personales"}
+TARGETS = {"filesystem": "Descarga privada desde Minga", "webhook": "Enviarlo a una URL de la ONG (webhook)",
+           "google_drive": "Subirlo a una carpeta de Google Drive"}
+TASK_STATUS = {"open": "abierta", "blocked": "espera otra tarea", "claimed": "en curso", "submitted": "en revisión",
+               "in_review": "en revisión", "accepted": "aceptada", "escalated": "espera a la ONG",
+               "cancelled": "cancelada"}
+REVIEW_FORMATS = ("docx", "html", "text", "markdown")
+
+
+def _select(name: str, options: dict, selected: str = "") -> str:
+    return f'<select name="{name}">' + "".join(
+        f'<option value="{_e(k)}"{" selected" if k == selected else ""}>{_e(v)}</option>'
+        for k, v in options.items()) + "</select>"
+
+
+def _login_page(error: str = "", status: int = 200):
+    err = f'<p class="err">{_e(error)}</p>' if error else ""
+    return _page("Minga para ONGs", err + (
+        '<p>Entrá con tu usuario de Minga y tu contraseña web. Si todavía no tenés contraseña web, creala una '
+        'vez con tu token de la API (<code>POST /me/web-login</code>).</p>'
+        f'<form method="post" action="{BASE}/login">'
+        '<label>Usuario (tu ID o email)<br><input name="login" autocomplete="username" required></label><br>'
+        '<label>Contraseña<br><input name="password" type="password" autocomplete="current-password" required>'
+        '</label><br><label>Código de tu app de autenticación o código de recuperación '
+        '(solo si activaste el segundo factor)<br><input name="code" autocomplete="one-time-code"></label><br>'
+        '<button type="submit">Entrar</button></form>'), status)
+
+
+def register_ngo_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = True, trust_proxy: bool = False):
+    P = platform
+
+    def session(request: Request):
+        try:
+            return P.web_authenticate(request.cookies.get(COOKIE, ""), "ngo_member")
+        except DomainError:
+            return None
+
+    def hidden(csrf: str) -> str:
+        return f'<input type="hidden" name="csrf" value="{_e(csrf)}">'
+
+    def nav(csrf: str) -> str:
+        return (f'<p><a href="{BASE}">Proyectos</a> · <a href="{BASE}/new">Nuevo proyecto</a> · '
+                f'<a href="{BASE}/2fa">Segundo factor</a> '
+                f'<form class="inline" method="post" action="{BASE}/logout">{hidden(csrf)}'
+                f'<button>Salir</button></form></p>')
+
+    def expired():
+        return _login_page("Tu sesión venció. Entrá de nuevo.", 403)
+
+    def rejected():
+        return _page("Pedido rechazado", f'<p class="err">El formulario venció. Volvé a abrir la página.</p>'
+                                         f'<a href="{BASE}">Volver</a>', 403)
+
+    @app.get(BASE, include_in_schema=False)
+    def home(request: Request):
+        s = session(request)
+        if not s:
+            return _login_page()
+        actor, csrf = s
+        projects = P.list_projects(actor)
+        warn = ("" if P.web_me(actor)["second_factor"] else
+                f'<p class="warn">Te recomendamos activar el segundo factor: <a href="{BASE}/2fa">configurarlo</a>.'
+                f'</p>')
+        if not projects:
+            lst = f'<p>Todavía no hay proyectos. <a href="{BASE}/new">Crear el primero</a>.</p>'
+        else:
+            lst = "<ul>" + "".join(
+                f'<li><a href="{BASE}/projects/{_e(p["id"])}">{_e(p["title"])}</a> — '
+                f'{_e(STATUS.get(p["status"], p["status"]))}</li>' for p in reversed(projects)) + "</ul>"
+        return _page("Proyectos de tu organización", warn + nav(csrf) + lst)
+
+    @app.post(f"{BASE}/login", include_in_schema=False)
+    async def login(request: Request):
+        try:
+            form = await _form(request)
+            res = await run_in_threadpool(P.web_login, form.get("login", ""), form.get("password", ""),
+                                          form.get("code", ""), client_ip(request, trust_proxy), "ngo_member")
+        except DomainError as exc:
+            return _login_page(exc.message, 403)
+        resp = RedirectResponse(BASE, status_code=303)
+        resp.set_cookie(COOKIE, res["token"], httponly=True, samesite="strict", secure=cookie_secure,
+                        path=BASE, max_age=12 * 3600)
+        return resp
+
+    @app.post(f"{BASE}/logout", include_in_schema=False)
+    async def logout(request: Request):
+        s = session(request)
+        form = await _form(request)
+        if s and security.constant_eq(form.get("csrf", ""), s[1]):
+            P.web_logout(request.cookies.get(COOKIE, ""))
+        resp = RedirectResponse(BASE, status_code=303)
+        resp.delete_cookie(COOKIE, path=BASE)
+        return resp
+
+    register_second_factor(app, P, BASE, session, COOKIE)
+
+    # ------------------------------------------------------------ new project
+    def new_form(actor, csrf, error: str = "", values: dict | None = None, status: int = 200):
+        v = values or {}
+        err = f'<p class="err">{_e(error)}</p>' if error else ""
+        org = P.organization_status(actor.org_id)
+        if org != "verified":
+            return _page("Nuevo proyecto", nav(csrf) + '<p class="warn">Tu organización todavía no está verificada. '
+                         'Vas a poder crear proyectos cuando un administrador la verifique.</p>', 403)
+        checked = "" if v and not v.get("open_now") else " checked"
+        human = " checked" if v.get("require_human_verified") else ""
+        body = (err + nav(csrf) + f'<form method="post" action="{BASE}/new">{hidden(csrf)}'
+                f'<label>Título<br><input name="title" required maxlength="200" value="{_e(v.get("title"))}"></label><br>'
+                '<label>Qué necesitan (contalo como se lo contarías a un voluntario)<br>'
+                f'<textarea name="brief" required>{_e(v.get("brief"))}</textarea></label><br>'
+                f'<label>Tipo de trabajo<br>{_select("deliverable_type", TYPES, v.get("deliverable_type", "document"))}'
+                '</label><br>'
+                f'<label>Causa (opcional, por ejemplo education)<br><input name="cause" value="{_e(v.get("cause"))}">'
+                '</label><br>'
+                f'<label>En qué formato lo quieren recibir<br>'
+                f'{_select("deliverable_format", FORMAT_LABEL, v.get("deliverable_format", "markdown"))}</label><br>'
+                f'<label>Cómo lo reciben<br>{_select("target", TARGETS, v.get("target", "filesystem"))}</label><br>'
+                f'<label>URL del webhook (solo si elegiste webhook)<br><input name="webhook_url" '
+                f'value="{_e(v.get("webhook_url"))}" placeholder="https://"></label><br>'
+                f'<label>ID de la carpeta de Drive (solo si elegiste Drive)<br><input name="folder_id" '
+                f'value="{_e(v.get("folder_id"))}"></label><br>'
+                f'<label>Qué tan sensible es<br>{_select("sensitivity", SENSITIVITY, v.get("sensitivity", "public"))}'
+                '</label><br><small>Un proyecto interno o con datos personales solo se puede descargar en forma '
+                'privada.</small><br>'
+                f'<label>Tope de gasto en créditos donados (USD)<br><input name="budget_cap_usd" inputmode="decimal" '
+                f'value="{_e(v.get("budget_cap_usd", "50"))}"></label><br>'
+                f'<label><input type="checkbox" name="require_human_verified" value="1"{human}> Que solo trabajen '
+                'voluntarios que revisan lo que produce su agente</label><br>'
+                f'<label><input type="checkbox" name="open_now" value="1"{checked}> Pedir el plan a los agentes '
+                'ahora</label><br><button type="submit">Crear proyecto</button></form>')
+        return _page("Nuevo proyecto", body, status)
+
+    @app.get(f"{BASE}/new", include_in_schema=False)
+    def new_project(request: Request):
+        s = session(request)
+        if not s:
+            return _login_page()
+        return new_form(*s)
+
+    @app.post(f"{BASE}/new", include_in_schema=False)
+    async def new_project_post(request: Request):
+        s = session(request)
+        if not s:
+            return expired()
+        actor, csrf = s
+        try:
+            form = await _form(request)
+        except DomainError as exc:
+            return new_form(actor, csrf, exc.message, status=413)
+        if not security.constant_eq(form.get("csrf", ""), csrf):
+            return rejected()
+        target_kind = form.get("target", "filesystem")
+        target = {"kind": target_kind}
+        if target_kind == "webhook":
+            target["url"] = form.get("webhook_url", "").strip()
+        elif target_kind == "google_drive":
+            target["folder_id"] = form.get("folder_id", "").strip()
+        try:
+            budget = float(form.get("budget_cap_usd", "50").replace(",", "."))
+        except ValueError:
+            return new_form(actor, csrf, "El tope de gasto tiene que ser un número.", form, 400)
+        if form.get("deliverable_type") not in TYPES:
+            return new_form(actor, csrf, "Elegí un tipo de trabajo de la lista.", form, 400)
+        if len(form.get("brief", "").strip()) < 20:
+            return new_form(actor, csrf, "Contá un poco más qué necesitan (al menos 20 caracteres).", form, 400)
+        try:
+            proj = await run_in_threadpool(lambda: P.create_project(
+                actor, title=form.get("title", "").strip()[:200], brief=form.get("brief", "").strip(),
+                deliverable_type=form["deliverable_type"], cause=form.get("cause", "").strip() or None,
+                sensitivity=form.get("sensitivity", "public"), publish_target=target, budget_cap_usd=budget,
+                require_human_verified=bool(form.get("require_human_verified")),
+                deliverable_format=form.get("deliverable_format", "markdown")))
+            if form.get("open_now"):
+                await run_in_threadpool(P.open_project, actor, proj["id"])
+        except DomainError as exc:
+            return new_form(actor, csrf, exc.message, form, exc.status)
+        if proj.get("webhook_secret"):
+            return _page("Proyecto creado", nav(csrf) + (
+                "<p>Guardá este secreto en el servidor que recibe el webhook. Sirve para comprobar que la entrega "
+                "viene de Minga (firma HMAC en el encabezado). No se vuelve a mostrar.</p>"
+                f'<pre>{_e(proj["webhook_secret"])}</pre>'
+                f'<p><a href="{BASE}/projects/{_e(proj["id"])}">Ir al proyecto</a></p>'))
+        return RedirectResponse(f"{BASE}/projects/{proj['id']}", status_code=303)
+
+    # --------------------------------------------------------------- project
+    def project_page(actor, csrf, project_id: str, notice: str = "", status: int = 200) -> Response:
+        try:
+            p = P.project_view(P.member_project(actor, project_id)["id"])
+            messages = P.list_messages(actor, project_id)
+            pubs = P.project_publications(actor, project_id)
+        except DomainError as exc:
+            return _page("No encontrado", f'<p class="err">{_e(exc.message)}</p><a href="{BASE}">Volver</a>',
+                         exc.status)
+        h = hidden(csrf)
+        pid = _e(p["id"])
+        action_url = f"{BASE}/projects/{pid}"
+        msg = f'<p class="warn">{_e(notice)}</p>' if notice else ""
+        target = p["publish_target"].get("kind", "filesystem")
+        head = (f'<p><b>{_e(STATUS.get(p["status"], p["status"]))}</b></p>'
+                f'<p>Formato: {_e(FORMAT_LABEL.get(p["deliverable_format"], p["deliverable_format"]))} · '
+                f'Destino: {_e(TARGETS.get(target, target))} · '
+                f'Gastado: USD {p["spent_usd"]:.2f} de {p["budget_cap_usd"]:.2f}</p>'
+                f'<details><summary>Lo que pidieron</summary><pre>{_e(p["brief"])}</pre></details>')
+        parts = [msg, nav(csrf), head]
+        st = p["status"]
+        if st == "draft":
+            parts.append(f'<form method="post" action="{action_url}">{h}<input type="hidden" name="action" '
+                         'value="open"><button>Pedir el plan a los agentes</button></form>')
+        if st == "plan_review" and p.get("plan"):
+            items = "".join(
+                f'<li><b>{_e(t["title"])}</b> (estimado USD {float(t.get("estimate_usd", 0)):.2f})'
+                f'<pre>{_e(t["instructions"])}</pre></li>' for t in p["plan"].get("tasks", []))
+            parts.append('<h2>Plan propuesto</h2><p>Lo escribió un agente. Revisalo antes de aprobar.</p>'
+                         f'<ol>{items}</ol>' + _decision_forms(action_url, h, "plan",
+                                                                "Aprobar el plan y empezar"))
+        if st in ("awaiting_approval", "approved", "published"):
+            parts.append(delivery_section(actor, p, action_url, h))
+        tasks = p["tasks"]
+        if tasks:
+            parts.append("<h2>Tareas</h2><ul>" + "".join(task_item(t, action_url, h) for t in tasks) + "</ul>")
+        parts.append(messages_section(messages, action_url, h))
+        if pubs:
+            parts.append("<h2>Publicaciones</h2><ul>" + "".join(
+                f'<li>{_e(x["created_at"][:16].replace("T", " "))} · {_e(TARGETS.get(x["target"], x["target"]))}'
+                f' · {_e(x["location"])}</li>' for x in pubs) + "</ul>")
+        if target == "webhook":
+            parts.append(f'<h2>Webhook</h2><form method="post" action="{action_url}">{h}'
+                         '<input type="hidden" name="action" value="rotate_secret"><button>Generar un secreto '
+                         'nuevo</button></form><p><small>El secreto anterior deja de valer.</small></p>')
+        if st not in ("published", "cancelled"):
+            parts.append(f'<h2>Cancelar</h2><form method="post" action="{action_url}">{h}'
+                         '<input type="hidden" name="action" value="cancel"><label><input type="checkbox" '
+                         'name="confirm" value="1" required> Entiendo que se cancelan todas las tareas</label><br>'
+                         '<input name="reason" placeholder="Motivo (opcional)"><br><button>Cancelar el proyecto'
+                         '</button></form>')
+        return _page(p["title"], "".join(parts), status)
+
+    def task_item(t: dict, action_url: str, h: str) -> str:
+        line = f'<li>{_e(t["title"])} — {_e(TASK_STATUS.get(t["status"], t["status"]))}'
+        if t["status"] == "escalated":
+            tid = _e(t["id"])
+            line += (f'<form method="post" action="{action_url}">{h}<input type="hidden" name="action" '
+                     f'value="escalation"><input type="hidden" name="task_id" value="{tid}">'
+                     '<input type="hidden" name="decision" value="retry"><input name="comments" '
+                     'placeholder="Indicaciones para el próximo intento (opcional)"><button>Reintentar</button>'
+                     f'</form><form method="post" action="{action_url}">{h}<input type="hidden" name="action" '
+                     f'value="escalation"><input type="hidden" name="task_id" value="{tid}">'
+                     '<input type="hidden" name="decision" value="cancel"><button>Cancelar esta tarea</button>'
+                     '</form>')
+        return line + "</li>"
+
+    def delivery_section(actor, p, action_url: str, h: str) -> str:
+        d = P.delivery(actor, p["id"])
+        if d["content"] is None:
+            return ""
+        pid = _e(p["id"])
+        links = " · ".join(f'<a href="{BASE}/projects/{pid}/file/{f}">{_e(FORMAT_LABEL[f])}</a>'
+                           for f in REVIEW_FORMATS)
+        out = [f'<h2>Entrega</h2><p>Bajala para revisarla como prefieras: {links}. '
+               f'<a href="{BASE}/projects/{pid}/file/final">Así la van a recibir</a>.</p>']
+        if d["format_error"]:
+            out.append(f'<p class="warn">No se puede entregar como '
+                       f'{_e(FORMAT_LABEL.get(d["format"], d["format"]))}: {_e(d["format_error"])}. '
+                       'Pedí cambios para que los agentes la corrijan.</p>')
+        if d["pii_warnings"]:
+            out.append(f'<p class="warn">Puede tener datos personales: {_e(", ".join(d["pii_warnings"]))}. '
+                       'Revisalo antes de publicar.</p>')
+        out.append(f'<details><summary>Ver el texto (lo escribieron los agentes)</summary><pre>{_e(d["content"])}'
+                   '</pre></details>')
+        if p["status"] == "awaiting_approval":
+            out.append(_decision_forms(action_url, h, "delivery", "Aprobar la entrega"))
+        elif p["status"] == "approved":
+            pii = ('<label><input type="checkbox" name="confirm_pii" value="1"> Revisé los datos personales y se '
+                   'pueden publicar</label><br>') if d["pii_warnings"] else ""
+            out.append(f'<form method="post" action="{action_url}">{h}<input type="hidden" name="action" '
+                       f'value="publish">{pii}<button>Publicar</button></form>')
+        return "".join(out)
+
+    def messages_section(messages: list[dict], action_url: str, h: str) -> str:
+        rows = []
+        questions = {}
+        for m in messages:
+            who = {"agent": "Agente", "system": "Minga"}.get(m["author_kind"], "ONG")
+            if m["author_kind"] == "agent" and m["kind"] in ("question", "blocker"):
+                questions[m["id"]] = m["body"][:60]
+            rows.append(f'<li><b>{who}</b> · {_e(m["kind"])} · {_e(m["created_at"][:16].replace("T", " "))}'
+                        f'<pre>{_e(m["body"])}</pre></li>')
+        reply_to = ""
+        if questions:
+            reply_to = ('<label>En respuesta a<br><select name="reply_to"><option value="">(ninguna)</option>'
+                        + "".join(f'<option value="{_e(k)}">{_e(v)}</option>' for k, v in questions.items())
+                        + "</select></label><br>")
+        return ('<h2 id="mensajes">Mensajes</h2>' + ("<ul>" + "".join(rows) + "</ul>" if rows else
+                                                     "<p>Todavía no hay mensajes.</p>")
+                + f'<form method="post" action="{action_url}">{h}<input type="hidden" name="action" '
+                  f'value="message">{reply_to}<label>Tipo<br>'
+                + _select("kind", {"answer": "Respuesta", "note": "Nota", "decision": "Decisión"})
+                + '</label><br><textarea name="body" required style="min-height:6rem"></textarea><br>'
+                  '<button>Enviar a los agentes</button></form>'
+                  '<p><small>No escribas contraseñas ni datos personales que no hagan falta.</small></p>')
+
+    @app.get(f"{BASE}/projects/{{project_id}}", include_in_schema=False)
+    def project(project_id: str, request: Request):
+        s = session(request)
+        if not s:
+            return _login_page()
+        return project_page(*s, project_id)
+
+    @app.get(f"{BASE}/projects/{{project_id}}/file/{{fmt}}", include_in_schema=False)
+    def project_file(project_id: str, fmt: str, request: Request):
+        s = session(request)
+        if not s:
+            return _login_page()
+        if fmt not in (*REVIEW_FORMATS, "final"):
+            return _page("No encontrado", '<p class="err">Formato desconocido.</p>', 404)
+        try:
+            rendered, name = P.delivery_file(s[0], project_id, None if fmt == "final" else fmt)
+        except DomainError as exc:
+            return _page("No disponible", f'<p class="err">{_e(exc.message)}</p><a href="{BASE}">Volver</a>',
+                         exc.status)
+        return Response(rendered.data, media_type=rendered.mime, headers={
+            "Content-Disposition": f'attachment; filename="{name}"', "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "no-store"})
+
+    @app.post(f"{BASE}/projects/{{project_id}}", include_in_schema=False)
+    async def project_post(project_id: str, request: Request):
+        s = session(request)
+        if not s:
+            return expired()
+        actor, csrf = s
+        try:
+            form = await _form(request)
+        except DomainError as exc:
+            return project_page(actor, csrf, project_id, exc.message, 413)
+        if not security.constant_eq(form.get("csrf", ""), csrf):
+            return rejected()
+        action = form.get("action", "")
+        decision = form.get("decision", "")
+        comments = form.get("comments", "")[:4000]
+        if decision == "reject" and not form.get("confirm"):
+            return project_page(actor, csrf, project_id, "Marcá la confirmación para rechazar.", 400)
+        try:
+            if action == "open":
+                await run_in_threadpool(P.open_project, actor, project_id)
+                notice = "Listo: un agente va a armar el plan. Te avisamos cuando esté."
+            elif action == "plan":
+                await run_in_threadpool(P.plan_decision, actor, project_id, decision, comments)
+                notice = {"approve": "Listo: aprobaste el plan y empiezan las tareas.",
+                          "request_changes": "Listo: el agente va a rehacer el plan con tus comentarios.",
+                          "reject": "Listo: rechazaste el plan y el proyecto quedó cancelado."}[decision]
+            elif action == "delivery":
+                await run_in_threadpool(P.delivery_decision, actor, project_id, decision, comments)
+                notice = {"approve": "Listo: aprobaste la entrega. Ahora podés publicarla.",
+                          "request_changes": "Listo: los agentes van a corregir la entrega.",
+                          "reject": "Listo: rechazaste la entrega y el proyecto quedó cancelado."}[decision]
+            elif action == "publish":
+                res = await run_in_threadpool(P.publish, actor, project_id, bool(form.get("confirm_pii")))
+                notice = f"Listo: quedó publicada en {res['location']}."
+            elif action == "message":
+                await run_in_threadpool(P.post_message, actor, project_id, form.get("kind", "answer"),
+                                        form.get("body", ""), None, form.get("reply_to") or None)
+                notice = "Listo: los agentes van a ver tu mensaje."
+            elif action == "escalation":
+                task_id = form.get("task_id", "")
+                if P.task_project_id(task_id) != project_id:
+                    return project_page(actor, csrf, project_id, "Esa tarea no es de este proyecto.", 404)
+                await run_in_threadpool(P.resolve_escalation, actor, task_id, decision, comments)
+                notice = ("Listo: la tarea vuelve a estar disponible para los agentes." if decision == "retry"
+                          else "Listo: cancelaste la tarea y siguen las que dependían de ella.")
+            elif action == "rotate_secret":
+                res = await run_in_threadpool(P.rotate_webhook_secret, actor, project_id)
+                return _page("Secreto nuevo", nav(csrf) + (
+                    "<p>Guardalo en el servidor que recibe el webhook. No se vuelve a mostrar.</p>"
+                    f'<pre>{_e(res["webhook_secret"])}</pre>'
+                    f'<p><a href="{BASE}/projects/{_e(project_id)}">Volver al proyecto</a></p>'))
+            elif action == "cancel":
+                if not form.get("confirm"):
+                    return project_page(actor, csrf, project_id, "Marcá la confirmación para cancelar.", 400)
+                await run_in_threadpool(P.cancel_project, actor, project_id, form.get("reason", ""))
+                notice = "Listo: el proyecto quedó cancelado."
+            else:
+                return project_page(actor, csrf, project_id, "Acción desconocida.", 400)
+        except KeyError:
+            return project_page(actor, csrf, project_id, "Decisión desconocida.", 400)
+        except DomainError as exc:
+            return project_page(actor, csrf, project_id, exc.message, exc.status)
+        return project_page(actor, csrf, project_id, notice)
+
+
+def _decision_forms(action_url: str, h: str, action: str, approve_label: str) -> str:
+    return (f'<form method="post" action="{action_url}">{h}<input type="hidden" name="action" value="{action}">'
+            f'<input type="hidden" name="decision" value="approve"><button>{_e(approve_label)}</button></form>'
+            f'<form method="post" action="{action_url}">{h}<input type="hidden" name="action" value="{action}">'
+            '<input type="hidden" name="decision" value="request_changes"><textarea name="comments" required '
+            'style="min-height:6rem" placeholder="Qué hay que cambiar"></textarea><br><button>Pedir cambios'
+            '</button></form>'
+            f'<form method="post" action="{action_url}">{h}<input type="hidden" name="action" value="{action}">'
+            '<input type="hidden" name="decision" value="reject"><label><input type="checkbox" name="confirm" '
+            'value="1" required> Rechazar cancela el proyecto</label><br><button>Rechazar</button></form>')

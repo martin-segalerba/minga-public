@@ -525,6 +525,16 @@ def create_app(platform: Platform, rate_per_minute: int = 240, cookie_secure: bo
     def enroll_web_approval(body: WebApprovalIn, a: Actor = Depends(actor)):
         return P.enroll_web_approval(a, body.password)
 
+    @app.post("/me/web-login", status_code=201)
+    def enroll_web_login(body: WebApprovalIn, a: Actor = Depends(actor)):
+        """Set the web password once. Volunteers approve at /approve, NGO
+        members use the NGO pages at /ngo. Changing it later needs an admin."""
+        return P.enroll_web_approval(a, body.password)
+
+    @app.post("/admin/principals/{principal_id}/web-login/reset")
+    def reset_web_login(principal_id: str, a: Actor = Depends(actor)):
+        return P.reset_web_approval(a, principal_id)
+
     @app.post("/admin/volunteers/{principal_id}/web-approval/reset")
     def reset_web_approval(principal_id: str, a: Actor = Depends(actor)):
         return P.reset_web_approval(a, principal_id)
@@ -535,6 +545,8 @@ def create_app(platform: Platform, rate_per_minute: int = 240, cookie_secure: bo
 
     from .web import register_web
     register_web(app, P, cookie_secure=cookie_secure, trust_proxy=trust_proxy)
+    from .ngo_web import register_ngo_web
+    register_ngo_web(app, P, cookie_secure=cookie_secure, trust_proxy=trust_proxy)
 
     return app
 

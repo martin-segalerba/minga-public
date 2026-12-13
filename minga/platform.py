@@ -167,7 +167,7 @@ class Platform:
             project = c.execute("SELECT id, org_id, title FROM projects WHERE id=?", (entity_id,)).fetchone()
             event = "plan_ready" if action == "plan.submitted" else "delivery_ready"
             if project:
-                self._enqueue_org(c, project, event, project["id"], f"{base}/projects/{project['id']}")
+                self._enqueue_org(c, project, event, project["id"], f"{base}/ngo/projects/{project['id']}")
         elif action == "task.escalated" or (action == "message.posted" and actor.startswith("agent:")
                                             and data.get("kind") in ("question", "blocker")):
             if action == "task.escalated":
@@ -178,7 +178,7 @@ class Platform:
                 project = c.execute("SELECT id, org_id, title FROM projects WHERE id=?", (entity_id,)).fetchone()
                 event = "agent_question"
             if project:
-                self._enqueue_org(c, project, event, entity_id, f"{base}/projects/{project['id']}/messages")
+                self._enqueue_org(c, project, event, entity_id, f"{base}/ngo/projects/{project['id']}#mensajes")
         elif action == "approval.requested" and actor.startswith("agent:"):
             row = c.execute("SELECT a.operator_id, p.title FROM agents a, tasks t JOIN projects p ON p.id=t.project_id "
                             "WHERE a.id=? AND t.id=?", (actor.split(":", 1)[1], entity_id)).fetchone()
@@ -772,6 +772,18 @@ class Platform:
         if actor.kind != "ngo_member" or actor.org_id != p["org_id"]:
             raise Forbidden("not a member of this project's organization")
         return p
+
+    def member_project(self, actor: Actor, project_id: str) -> dict:
+        """The project, if the actor is a member of its organization (or admin)."""
+        return self._project_for_member(actor, project_id)
+
+    def task_project_id(self, task_id: str) -> str | None:
+        r = self.db.conn.execute("SELECT project_id FROM tasks WHERE id=?", (task_id,)).fetchone()
+        return r["project_id"] if r else None
+
+    def organization_status(self, org_id: str | None) -> str | None:
+        r = self.db.conn.execute("SELECT status FROM organizations WHERE id=?", (org_id,)).fetchone()
+        return r["status"] if r else None
 
     def project_view(self, project_id: str) -> dict:
         p = self._get("projects", project_id)
@@ -1413,8 +1425,9 @@ class Platform:
     def enroll_web_approval(self, actor: Actor, password: str) -> dict:
         """Turn on web approval. Can be done once with the API token; changing
         or removing it needs an admin, so an agent that later reads the token
-        cannot take the login over."""
-        self._require(actor, "donor")
+        cannot take the login over. NGO members use the same login for the
+        NGO pages under /ngo (issue #5)."""
+        self._require(actor, "donor", "ngo_member")
         if len(password or "") < MIN_PASSWORD_LEN:
             raise Invalid(f"password must have at least {MIN_PASSWORD_LEN} characters")
         taken = Conflict("web approval is already set up for this account. If you did not set it up, someone "
@@ -1427,7 +1440,10 @@ class Platform:
                 raise taken  # lost a race with a concurrent enrollment
             c.execute("INSERT INTO web_credentials(principal_id,password_hash,enrolled_at) VALUES (?,?,?)",
                       (actor.id, pw_hash, self.now()))
-            self._audit(c, actor.label, "volunteer.web_approval_enabled", "principal", actor.id)
+            self._audit(c, actor.label, "volunteer.web_approval_enabled" if actor.kind == "donor"
+                        else "member.web_login_enabled", "principal", actor.id)
+        if actor.kind == "ngo_member":
+            return {"login": actor.id, "approve_path": "/ngo"}
         autonomous = self._all("SELECT id, name FROM agents WHERE operator_id=? AND supervision='autonomous' "
                                "AND status='active'", (actor.id,))
         return {"login": actor.id, "approve_path": "/approve",
@@ -1439,8 +1455,8 @@ class Platform:
         again. Give the new token to the volunteer through a trusted channel."""
         self._require(actor, "admin")
         p = self._get("principals", principal_id)
-        if p["kind"] != "donor":
-            raise Invalid("only volunteers have web approval")
+        if p["kind"] not in ("donor", "ngo_member"):
+            raise Invalid("only volunteers and NGO members have a web login")
         token = security.new_token("mng")
         with self.db.tx() as c:
             c.execute("DELETE FROM web_sessions WHERE principal_id=?", (principal_id,))
@@ -1482,16 +1498,20 @@ class Platform:
             return "recovery", None
         return None
 
-    def web_login(self, login: str, password: str, code: str = "", ip: str = "unknown") -> dict:
+    def web_login(self, login: str, password: str, code: str = "", ip: str = "unknown",
+                  kind: str = "donor") -> dict:
         """Returns a session token and CSRF token. Same error for unknown user,
         wrong password and wrong second-factor code. Limits failures per
-        (account, IP), per account and per IP (see WEB_* constants)."""
+        (account, IP), per account and per IP (see WEB_* constants). `kind`
+        is the area being logged into: donor (/approve) or ngo_member (/ngo)."""
+        if kind not in ("donor", "ngo_member"):
+            raise Invalid("unknown web area")
         ip = (ip or "unknown")[:64]
         if self._login_failures("ip=?", (ip,)) >= WEB_MAX_FAILS_PER_IP:
             raise Forbidden("too many failed attempts from this network; try again later")
         login = (login or "").strip()
         rows = self._all("SELECT p.id FROM principals p JOIN web_credentials w ON w.principal_id=p.id "
-                         "WHERE p.kind='donor' AND (p.id=? OR lower(p.email)=lower(?))", (login, login))
+                         "WHERE p.kind=? AND (p.id=? OR lower(p.email)=lower(?))", (kind, login, login))
         cred = None
         if len(rows) == 1:
             cred = self.db.conn.execute("SELECT * FROM web_credentials WHERE principal_id=?",
@@ -1537,7 +1557,8 @@ class Platform:
             c.execute("DELETE FROM web_sessions WHERE expires_at<?", (self.now(),))
             c.execute("INSERT INTO web_sessions(token_hash,principal_id,csrf,created_at,expires_at) VALUES (?,?,?,?,?)",
                       (security.hash_token(token), pid, csrf, self.now(), expires))
-            self._audit(c, f"donor:{pid}", "volunteer.web_login", "principal", pid,
+            self._audit(c, f"{kind}:{pid}", "volunteer.web_login" if kind == "donor" else "member.web_login",
+                        "principal", pid,
                         {"second_factor": factor[0] if factor else None})
         return {"token": token, "csrf": csrf, "expires_at": expires}
 
@@ -1545,7 +1566,7 @@ class Platform:
     def web_totp_begin(self, actor: Actor) -> dict:
         """Start enrolling an authenticator app. Web session only: an agent
         holding the API token must not be able to add a factor it controls."""
-        self._require_web(actor)
+        self._require_web(actor, "donor", "ngo_member")
         cred = self.db.conn.execute("SELECT totp_secret FROM web_credentials WHERE principal_id=?",
                                     (actor.id,)).fetchone()
         if cred["totp_secret"]:
@@ -1560,7 +1581,7 @@ class Platform:
         """Turn the second factor on once the app shows a valid code. Returns
         one-time recovery codes, shown once. Ends every other web session:
         one opened with a stolen password should not outlive the new factor."""
-        self._require_web(actor)
+        self._require_web(actor, "donor", "ngo_member")
         cred = self.db.conn.execute("SELECT * FROM web_credentials WHERE principal_id=?", (actor.id,)).fetchone()
         if cred["totp_secret"]:
             raise Conflict("second factor already on")
@@ -1582,11 +1603,11 @@ class Platform:
             for rc in codes:
                 c.execute("INSERT INTO web_recovery_codes(principal_id, code_hash) VALUES (?,?)",
                           (actor.id, security.sha256(security.normalize_recovery_code(rc))))
-            self._audit(c, actor.label, "volunteer.second_factor_on", "principal", actor.id)
+            self._audit(c, actor.label, ("volunteer" if actor.kind == "donor" else "member") + ".second_factor_on", "principal", actor.id)
         return {"second_factor": True, "recovery_codes": codes}
 
     def web_totp_disable(self, actor: Actor, code: str) -> dict:
-        self._require_web(actor)
+        self._require_web(actor, "donor", "ngo_member")
         cred = self.db.conn.execute("SELECT * FROM web_credentials WHERE principal_id=?", (actor.id,)).fetchone()
         if not cred["totp_secret"]:
             raise Conflict("second factor is not on")
@@ -1596,21 +1617,31 @@ class Platform:
             c.execute("UPDATE web_credentials SET totp_secret=NULL, totp_pending=NULL, totp_last_step=NULL "
                       "WHERE principal_id=?", (actor.id,))
             c.execute("DELETE FROM web_recovery_codes WHERE principal_id=?", (actor.id,))
-            self._audit(c, actor.label, "volunteer.second_factor_off", "principal", actor.id)
+            self._audit(c, actor.label, ("volunteer" if actor.kind == "donor" else "member") + ".second_factor_off", "principal", actor.id)
         return {"second_factor": False}
 
     def web_recovery_codes_left(self, actor: Actor) -> int:
-        self._require_web(actor)
+        self._require_web(actor, "donor", "ngo_member")
         return self.db.conn.execute("SELECT COUNT(*) FROM web_recovery_codes WHERE principal_id=? "
                                     "AND used_at IS NULL", (actor.id,)).fetchone()[0]
 
-    def web_authenticate(self, token: str) -> tuple[Actor, str]:
+    def web_authenticate(self, token: str, kind: str = "donor") -> tuple[Actor, str]:
+        """A web session for the given area. A volunteer's session never opens
+        the NGO pages and the other way round."""
         r = self.db.conn.execute(
-            "SELECT s.principal_id, s.csrf, s.expires_at FROM web_sessions s JOIN web_credentials w "
-            "ON w.principal_id=s.principal_id WHERE s.token_hash=?", (security.hash_token(token or ""),)).fetchone()
-        if not r or r["expires_at"] < self.now():
+            "SELECT s.principal_id, s.csrf, s.expires_at, p.kind, p.org_id FROM web_sessions s "
+            "JOIN web_credentials w ON w.principal_id=s.principal_id JOIN principals p ON p.id=s.principal_id "
+            "WHERE s.token_hash=?", (security.hash_token(token or ""),)).fetchone()
+        if not r or r["expires_at"] < self.now() or r["kind"] != kind:
             raise Forbidden("not logged in")
-        return Actor(kind="donor", id=r["principal_id"], channel="web"), r["csrf"]
+        return Actor(kind=r["kind"], id=r["principal_id"], org_id=r["org_id"], channel="web"), r["csrf"]
+
+    def web_me(self, actor: Actor) -> dict:
+        self._require_web(actor, "donor", "ngo_member")
+        p = self._get("principals", actor.id)
+        cred = self.db.conn.execute("SELECT totp_secret FROM web_credentials WHERE principal_id=?",
+                                    (actor.id,)).fetchone()
+        return {"id": p["id"], "name": p["name"], "second_factor": bool(cred and cred["totp_secret"])}
 
     def web_logout(self, token: str):
         with self.db.tx() as c:
@@ -1652,9 +1683,9 @@ class Platform:
         return self._approval_out(self._get("approval_requests", rid))
 
     @staticmethod
-    def _require_web(actor: Actor):
-        if actor.kind != "donor" or actor.channel != "web":
-            raise Forbidden("this needs the volunteer's web login")
+    def _require_web(actor: Actor, *kinds: str):
+        if actor.kind not in (kinds or ("donor",)) or actor.channel != "web":
+            raise Forbidden("this needs the web login")
 
     def _my_request(self, actor: Actor, request_id: str) -> dict:
         self._require_web(actor)
@@ -1895,6 +1926,11 @@ class Platform:
             self._audit(c, actor.label, "project.published", "project", project_id,
                         {"target": publisher.kind, "location": location, "manifest_hash": mh})
         return {"location": location, "manifest_hash": mh, "manifest": manifest}
+
+    def project_publications(self, actor: Actor, project_id: str) -> list[dict]:
+        self._project_for_member(actor, project_id)
+        return self._all("SELECT target, location, format, created_at FROM publications WHERE project_id=? "
+                         "ORDER BY created_at", (project_id,))
 
     # ------------------------------------------------------------- reporting
     def impact_report(self, actor: Actor) -> dict:
