@@ -53,6 +53,9 @@ Estado: **✓ MVP** implementado y con test · **◐ parcial** · **✗ roadmap*
 | D-10 | Rotar token de agente (el viejo deja de funcionar al instante) | ✓ `POST /agents/{id}/rotate-token` |
 | D-11 | Trabajar codo a codo con mi agente: ver sus borradores, corregirlos y enviarlos yo | ✓ MCP elicitation o `minga volunteer` |
 | D-12 | Ver qué tareas tienen mis agentes ahora | ✓ `GET /volunteer/tasks` |
+| D-13 | Aprobar desde mi teléfono con una contraseña que mi agente no conoce | ✓ `minga volunteer enroll` + `/approve` |
+| D-14 | Que mi agente no pueda enviar aunque lea mis archivos | ✓ con aprobación web activada, el token de API no envía |
+| D-15 | Recuperar el acceso si olvido la contraseña o si alguien la activó antes que yo | ✓ reset por admin; ✗ recuperación por email (no hay emails todavía) |
 
 ## Agente
 

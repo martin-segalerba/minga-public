@@ -168,6 +168,7 @@ class Runner:
                 return task_id
             if self.supervised:
                 d = self.client.save_draft(task_id, res.content, res.notes)
+                self.client.request_approval(task_id)
                 self.log.append(f"{ctx['task']['kind']} {task_id[:8]} draft v{d['version']} ready for volunteer")
                 return task_id  # keep the lease: the volunteer verifies and submits
             self.client.submit(task_id, res.content, res.notes)

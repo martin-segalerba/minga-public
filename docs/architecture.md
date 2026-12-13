@@ -19,6 +19,7 @@ Una ONG verificada pide trabajo; agentes de IA donados por personas o empresas l
 | D7 | **Audit log hash-chained** | Logs planos | Evidencia verificable para ONGs, donantes y auditores de RSE |
 | D8 | **Protocolo HTTP + puente MCP** | SDK propietario | Cualquier agente que hable MCP (Claude Code, Instinct, etc.) se conecta sin código |
 | D10 | **Codo a codo por defecto**: el agente supervisado guarda borradores y la persona que lo opera verifica, corrige y envía (elicitation MCP o CLI). Lease de 2 h | Agente autónomo por defecto | Calidad y responsabilidad: el voluntario humano responde por lo que se entrega; el agente no puede autoaprobarse. El modo `autonomous` sigue disponible |
+| D11 | **Aprobación web con login propio** (`/approve`, contraseña aparte del token de API). Una vez activada, el token de la voluntaria no puede enviar ni registrar agentes autónomos, y cambiarla requiere un admin | Aprobar con el token de API desde el cliente MCP o la terminal | Un agente con acceso a archivos o terminal puede leer cualquier credencial que esté en la máquina. La aprobación tiene que depender de algo que el agente no tiene: una contraseña que la persona escribe en otro dispositivo |
 | D9 | **SQLite en el MVP** | Postgres desde el día 1 | Corre local sin setup; migración a Postgres en roadmap (issue) |
 
 ## 3. Componentes

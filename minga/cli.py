@@ -5,6 +5,7 @@
   demo         run the whole flow in-process with scripted agents
   agent        run the reference agent runner against a server
   mcp          run the MCP stdio bridge for an MCP-capable agent
+  volunteer    review your agent's drafts; `volunteer enroll` turns on web approval
 """
 from __future__ import annotations
 
@@ -27,6 +28,7 @@ def _demo(publish_dir: str | None = None, quiet: bool = False) -> dict:
     publish_dir = publish_dir or tempfile.mkdtemp(prefix="minga-demo-")
     platform = Platform(Database(":memory:"), publish_dir=publish_dir)
     http = TestClient(create_app(platform))
+    phone = TestClient(create_app(platform, cookie_secure=False))  # the volunteer's phone browser
     say = (lambda *a: None) if quiet else print
 
     def call(method, path, token=None, body=None):
@@ -63,8 +65,14 @@ def _demo(publish_dir: str | None = None, quiet: bool = False) -> dict:
                                         "supervision": supervision})
         agents[agent_name] = Runner(MingaClient(a["token"], http=http), ScriptedBrain(), heartbeat_every=3600)
         if supervision == "supervised":
-            volunteers[agent_name] = MingaClient(d, http=http)
-    say(f"3. {len(agents)} donantes con pledge BYO y agente; writer-b trabaja codo a codo con su voluntaria")
+            vc = MingaClient(d, http=http)
+            enrolled = vc.enroll_web_approval("clave-de-demo-del-telefono")
+            r = phone.post("/approve/login", data={"login": enrolled["login"], "password": "clave-de-demo-del-telefono"})
+            if r.status_code != 200:
+                raise SystemExit(f"web login failed: {r.status_code}")
+            volunteers[agent_name] = vc
+    say(f"3. {len(agents)} donantes con pledge BYO y agente; writer-b trabaja codo a codo con su voluntaria, "
+        "que aprueba desde su teléfono")
 
     project = call("POST", "/projects", ngo, {
         "title": "Guía de seguridad digital para adultos mayores",
@@ -77,18 +85,21 @@ def _demo(publish_dir: str | None = None, quiet: bool = False) -> dict:
     corrections = []
 
     def volunteer_pass():
-        """The human volunteer reads each draft, corrects it and submits it."""
+        """The human volunteer opens the approval page on their phone, reads
+        each draft, corrects it and approves it. Their API token can't submit."""
+        import html
+        import re
         done = False
-        for vc in volunteers.values():
-            for item in vc.volunteer_tasks():
-                if not item["draft_version"]:
-                    continue
-                view = vc.volunteer_view(item["task_id"])
-                fixed = view["latest_draft"]["content"] + "\n> Revisado por la voluntaria: ajusté el tono para adultos mayores.\n"
-                v = vc.volunteer_edit_draft(item["task_id"], fixed, "corrección de tono")
-                vc.volunteer_submit(item["task_id"], v["version"])
-                corrections.append(view["task"]["title"])
-                done = True
+        for path in sorted(set(re.findall(r'href="(/approve/[0-9a-f]{32})"', phone.get("/approve").text))):
+            page = phone.get(path).text
+            csrf = re.search(r'name="csrf" value="([^"]+)"', page).group(1)
+            content = html.unescape(re.search(r'<textarea name="content">(.*?)</textarea>', page, re.S).group(1))
+            fixed = content + "\n> Revisado por la voluntaria: ajusté el tono para adultos mayores.\n"
+            r = phone.post(path, data={"csrf": csrf, "decision": "approve", "content": fixed})
+            if r.status_code != 200 or "Listo" not in r.text:
+                raise SystemExit(f"approval failed: {r.status_code}")
+            corrections.append(path)
+            done = True
         return done
 
     def drain(rounds=20):
@@ -126,11 +137,30 @@ def _demo(publish_dir: str | None = None, quiet: bool = False) -> dict:
             "impact": impact}
 
 
-def _volunteer(args, client=None, inp=input, out=print, edit=None) -> int:
+def _volunteer(args, client=None, inp=input, out=print, edit=None, secret=None) -> int:
     """Volunteer side of co-pilot mode: list, read, correct and submit what
     your agent drafted. Nothing is submitted without an explicit 'y'."""
-    from .client import MingaClient
+    from .client import MingaClient, MingaError
     client = client or MingaClient(os.environ["MINGA_VOLUNTEER_TOKEN"], os.environ.get("MINGA_URL"))
+    if args.action == "enroll":
+        import getpass
+        ask = secret or getpass.getpass
+        out("Web approval: you will approve your agent's work on a web page, with a password your agent never "
+            "sees. After this, your API token can no longer submit. Changing the password later needs an admin.")
+        pw = ask("New web approval password (10+ characters): ")
+        if pw != ask("Repeat it: "):
+            out("The passwords do not match. Nothing changed.")
+            return 1
+        try:
+            res = client.enroll_web_approval(pw)
+        except MingaError as exc:
+            out(f"Not enabled: {exc.message}")
+            return 1
+        out(f"Web approval is on. Open {client.base_url}{res['approve_path']} on your phone and log in with "
+            f"user {res['login']}. Do not save this password where your agent can read it.")
+        for a in res.get("autonomous_agents_still_submit_directly") or []:
+            out(f"Note: your autonomous agent {a['name']} still submits without your approval.")
+        return 0
     if args.action == "list":
         tasks = client.volunteer_tasks()
         if not tasks:
@@ -159,7 +189,13 @@ def _volunteer(args, client=None, inp=input, out=print, edit=None) -> int:
     if answer != "y":
         out("Not submitted. Ask your agent for changes, or run with --edit to correct it yourself.")
         return 0
-    client.volunteer_submit(args.task_id, draft["version"])
+    try:
+        client.volunteer_submit(args.task_id, draft["version"])
+    except MingaError as exc:
+        if exc.status == 403:
+            out(f"Not submitted: {exc.message}. Approve it at {client.base_url}/approve")
+            return 1
+        raise
     out("Submitted. It now goes to cross-review by another agent.")
     return 0
 
@@ -197,6 +233,7 @@ def main(argv=None):
     v = sub.add_parser("volunteer", help="verify, correct and submit what your agent drafted")
     vs = v.add_subparsers(dest="action", required=True)
     vs.add_parser("list")
+    vs.add_parser("enroll", help="turn on web approval with a password of your own (recommended)")
     vr = vs.add_parser("review")
     vr.add_argument("task_id")
     vr.add_argument("--edit", action="store_true", help="open the draft in $EDITOR before submitting")

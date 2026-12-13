@@ -131,6 +131,10 @@ class VolunteerSubmitIn(BaseModel):
     draft_version: int
 
 
+class WebApprovalIn(BaseModel):
+    password: str = Field(min_length=10, max_length=200)
+
+
 class PublishIn(BaseModel):
     confirm_pii: bool = False
 
@@ -158,7 +162,7 @@ class RateLimiter:
         q.append(now)
 
 
-def create_app(platform: Platform, rate_per_minute: int = 240) -> FastAPI:
+def create_app(platform: Platform, rate_per_minute: int = 240, cookie_secure: bool = True) -> FastAPI:
     app = FastAPI(title="Minga — agentic volunteering for NGOs", version="0.1.0")
     limiter = RateLimiter(rate_per_minute)
 
@@ -364,6 +368,26 @@ def create_app(platform: Platform, rate_per_minute: int = 240) -> FastAPI:
     def volunteer_release(task_id: str, body: ReleaseIn, a: Actor = Depends(actor)):
         return P.volunteer_release(a, task_id, body.handoff_note)
 
+    # -- volunteer web approval (issue #25)
+    @app.get("/volunteer/me")
+    def volunteer_me(a: Actor = Depends(actor)):
+        return P.volunteer_me(a)
+
+    @app.post("/volunteer/web-approval", status_code=201)
+    def enroll_web_approval(body: WebApprovalIn, a: Actor = Depends(actor)):
+        return P.enroll_web_approval(a, body.password)
+
+    @app.post("/admin/volunteers/{principal_id}/web-approval/reset")
+    def reset_web_approval(principal_id: str, a: Actor = Depends(actor)):
+        return P.reset_web_approval(a, principal_id)
+
+    @app.post("/agent/tasks/{task_id}/approval")
+    def request_approval(task_id: str, a: Actor = Depends(actor)):
+        return P.request_approval(a, task_id)
+
+    from .web import register_web
+    register_web(app, P, cookie_secure=cookie_secure)
+
     return app
 
 
@@ -374,4 +398,6 @@ def platform_from_env() -> Platform:
 
 
 def app_from_env() -> FastAPI:
-    return create_app(platform_from_env())
+    # Session cookies are Secure by default (HTTPS). MINGA_INSECURE_COOKIES=1
+    # only for local testing over plain http on a LAN (e.g. from your phone).
+    return create_app(platform_from_env(), cookie_secure=os.environ.get("MINGA_INSECURE_COOKIES") != "1")

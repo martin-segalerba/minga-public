@@ -19,6 +19,10 @@ class MingaClient:
         self.http = http or httpx.Client(base_url=base_url or "http://127.0.0.1:8000", timeout=30)
         self.headers = {"Authorization": f"Bearer {token}"}
 
+    @property
+    def base_url(self) -> str:
+        return str(self.http.base_url).rstrip("/")
+
     def _call(self, method: str, path: str, json: Any = None) -> Any:
         r = self.http.request(method, path, json=json, headers=self.headers)
         if r.status_code >= 400:
@@ -61,6 +65,9 @@ class MingaClient:
     def get_draft(self, task_id: str):
         return self._call("GET", f"/agent/tasks/{task_id}/draft")
 
+    def request_approval(self, task_id: str):
+        return self._call("POST", f"/agent/tasks/{task_id}/approval")
+
     # volunteer (human) side — uses the volunteer's own mng_ token, never the agent's
     def volunteer_tasks(self):
         return self._call("GET", "/volunteer/tasks")
@@ -73,6 +80,12 @@ class MingaClient:
 
     def volunteer_submit(self, task_id: str, draft_version: int):
         return self._call("POST", f"/volunteer/tasks/{task_id}/submit", {"draft_version": draft_version})
+
+    def volunteer_me(self):
+        return self._call("GET", "/volunteer/me")
+
+    def enroll_web_approval(self, password: str):
+        return self._call("POST", "/volunteer/web-approval", {"password": password})
 
     def volunteer_release(self, task_id: str, note: str = ""):
         return self._call("POST", f"/volunteer/tasks/{task_id}/release", {"handoff_note": note})

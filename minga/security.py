@@ -32,6 +32,28 @@ def sha256(text: str) -> str:
     return hashlib.sha256(text.encode()).hexdigest()
 
 
+# Passwords for the volunteer's web approval login (issue #25). scrypt from
+# the standard library: memory-hard, no extra dependency.
+_SCRYPT_N, _SCRYPT_R, _SCRYPT_P = 2 ** 14, 8, 1
+
+
+def hash_password(password: str) -> str:
+    salt = secrets.token_bytes(16)
+    dk = hashlib.scrypt(password.encode(), salt=salt, n=_SCRYPT_N, r=_SCRYPT_R, p=_SCRYPT_P, dklen=32)
+    return f"scrypt${_SCRYPT_N}${_SCRYPT_R}${_SCRYPT_P}${salt.hex()}${dk.hex()}"
+
+
+def verify_password(password: str, stored: str) -> bool:
+    try:
+        algo, n, r, p, salt, expected = stored.split("$")
+        if algo != "scrypt":
+            return False
+        dk = hashlib.scrypt(password.encode(), salt=bytes.fromhex(salt), n=int(n), r=int(r), p=int(p), dklen=32)
+    except (ValueError, TypeError):
+        return False
+    return hmac.compare_digest(dk.hex(), expected)
+
+
 # Patterns for credentials that must never be published. Conservative on
 # purpose: a false positive blocks a submission and the agent retries.
 _SECRET_PATTERNS = [
@@ -41,7 +63,7 @@ _SECRET_PATTERNS = [
     ("github_token", re.compile(r"\bgh[pousr]_[A-Za-z0-9]{30,}\b")),
     ("slack_token", re.compile(r"\bxox[baprs]-[A-Za-z0-9\-]{10,}")),
     ("private_key", re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH |)PRIVATE KEY-----")),
-    ("minga_token", re.compile(r"\b(?:mng|agt)_[A-Za-z0-9_\-]{40,}")),
+    ("minga_token", re.compile(r"\b(?:mng|agt|web)_[A-Za-z0-9_\-]{40,}")),
 ]
 
 

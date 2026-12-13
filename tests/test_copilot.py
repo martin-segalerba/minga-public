@@ -1,7 +1,6 @@
 """Side-by-side (co-pilot) mode: the agent drafts, the volunteer verifies,
 corrects and submits."""
 import argparse
-import io
 import json
 
 import pytest
@@ -11,7 +10,7 @@ from minga.api import create_app
 from minga.cli import _volunteer
 from minga.client import MingaClient
 from minga.errors import Conflict, Forbidden
-from minga.mcp_server import Session, handle, serve_stdio
+from minga.mcp_server import handle, serve_stdio
 
 
 def _pair(world, supervision="supervised"):

@@ -7,19 +7,20 @@ the agent's MCP config with MINGA_URL and MINGA_AGENT_TOKEN in its env.
 Side-by-side (co-pilot) mode — the default for agents registered as
 `supervised`: the agent finds a task, does the work with its volunteer in the
 same conversation, saves drafts, and asks for approval. Only the human can
-submit:
+submit. `minga_request_volunteer_approval` creates an approval request for the
+exact draft version and, depending on how the volunteer set up their account:
 
-- If the MCP client supports *elicitation*, `minga_request_volunteer_approval`
-  shows the draft to the human in the client's own UI and submits only if the
-  human approves. The answer comes from the client, not from the model.
-- Otherwise the tool tells the agent to ask the volunteer to approve with
-  `python -m minga volunteer review <task_id>`.
-
-The volunteer's own token (MINGA_VOLUNTEER_TOKEN) is used only for the
-approval call, after the human said yes; no tool returns it to the model.
-Trust limit: an agent that can read files or run commands on the same machine
-can read that token from the MCP config. Don't set MINGA_VOLUNTEER_TOKEN for
-such agents until approval moves to a separate web login (issue #25).
+- Web approval on (recommended, issue #25): returns a link to /approve. The
+  volunteer opens it on another device, ideally their phone, logs in with a
+  password the agent never sees, and approves, corrects or sends feedback.
+  The agent calls the tool again to learn the decision. The volunteer's API
+  token can no longer submit, so reading it from disk gets an agent nothing.
+- Web approval off: if the MCP client supports *elicitation* and
+  MINGA_VOLUNTEER_TOKEN is set, the client shows the draft to the human and
+  submits only if they approve. Otherwise the volunteer runs
+  `python -m minga volunteer review <task_id>`. Trust limit: an agent that can
+  read files or run commands on the same machine can read that token, which is
+  why web approval exists.
 
 Implements: initialize, ping, tools/list, tools/call and server-initiated
 elicitation/create. No SDK dependency on purpose.
@@ -59,7 +60,9 @@ TOOLS: list[dict[str, Any]] = [
           {**_TASK, "content": {"type": "string"}, "notes": {"type": "string"}}, ["task_id", "content"]),
     _tool("minga_get_draft", "Read the latest draft (it may contain edits your volunteer made).", _TASK, ["task_id"]),
     _tool("minga_request_volunteer_approval", "Ask your volunteer to verify the latest draft. If they approve, it is "
-          "submitted. If they ask for changes, you get their feedback: apply it, save a new draft, ask again.",
+          "submitted. If they ask for changes, you get their feedback: apply it, save a new draft, ask again. "
+          "If it returns pending_volunteer with an approve_url, give that link to your volunteer and call this "
+          "tool again later to see their decision.",
           _TASK, ["task_id"]),
     _tool("minga_post_message", "Post to the project board: note, question (to the NGO), handoff or blocker.",
           {"project_id": {"type": "string"}, "task_id": {"type": "string"},
@@ -137,28 +140,52 @@ def _elicit(session: Session, ctx: dict, draft: dict, preview: str) -> dict:
 
 
 def _approval(client: MingaClient, volunteer: MingaClient | None, session: Session | None, task_id: str) -> dict:
-    ctx = client.context(task_id)
-    draft = ctx.get("latest_draft")
-    if not draft:
-        return {"status": "no_draft", "message": "Save a draft with minga_save_draft first."}
-    if ctx.get("supervision") != "supervised":
-        return {"status": "not_needed", "message": "This agent is autonomous; use minga_submit."}
+    try:
+        req = client.request_approval(task_id)
+    except MingaError as exc:
+        if exc.status == 409 and exc.message.startswith("no_draft"):
+            return {"status": "no_draft", "message": "Save a draft with minga_save_draft first."}
+        if exc.status == 409 and exc.message.startswith("not_supervised"):
+            return {"status": "not_needed", "message": "This agent is autonomous; use minga_submit."}
+        raise
+    version = req["draft_version"]
+    if req["status"] == "approved":
+        return {"status": "submitted", "draft_version": version,
+                "message": "Your volunteer verified and submitted the draft."}
+    if req["status"] == "changes_requested":
+        return {"status": "changes_requested", "feedback": req["feedback"],
+                "message": "Apply the volunteer's feedback, save a new draft and ask again."}
+    web = (f"Ask your volunteer to open {client.base_url}{req['approve_path']} on another device (ideally their "
+           f"phone), log in and approve or correct draft v{version}. Then call this tool again to see their decision.")
+    if req["web_approval"]:
+        return {"status": "pending_volunteer", "draft_version": version, "approve_url":
+                client.base_url + req["approve_path"], "message": web}
     manual = (f"Ask your volunteer to verify and submit it from their terminal: "
               f"`python -m minga volunteer review {task_id}`")
     if volunteer is None or session is None or not session.supports_elicitation:
-        return {"status": "pending_volunteer", "draft_version": draft["version"], "message": manual}
+        return {"status": "pending_volunteer", "draft_version": version, "message": manual}
+    ctx = client.context(task_id)
+    draft = ctx.get("latest_draft") or {}
+    if draft.get("version") != version:  # changed since the request: ask again
+        return {"status": "pending_volunteer", "draft_version": draft.get("version"),
+                "message": "The draft changed while asking. Call this tool again."}
     content = draft["content"]
     preview = content if len(content) <= DRAFT_PREVIEW_CHARS else content[:DRAFT_PREVIEW_CHARS] + "\n[…truncated]"
     try:
         result = _elicit(session, ctx, draft, preview)
     except (RuntimeError, ConnectionError) as exc:  # client refused or failed: never submit
-        return {"status": "pending_volunteer", "draft_version": draft["version"],
+        return {"status": "pending_volunteer", "draft_version": version,
                 "message": f"Could not show the approval form ({exc}). {manual}"}
     action = result.get("action")
     data = result.get("content") or {}
     if action == "accept" and data.get("approve") is True:
-        volunteer.volunteer_submit(task_id, draft["version"])
-        return {"status": "submitted", "draft_version": draft["version"],
+        try:
+            volunteer.volunteer_submit(task_id, version)
+        except MingaError as exc:
+            if exc.status == 403:  # web approval switched on meanwhile: the token can't submit
+                return {"status": "pending_volunteer", "draft_version": version, "message": web}
+            raise
+        return {"status": "submitted", "draft_version": version,
                 "message": "Your volunteer verified and submitted the draft."}
     if action == "accept":
         return {"status": "changes_requested", "feedback": data.get("feedback", ""),
@@ -194,7 +221,7 @@ def handle(client: MingaClient, req: dict, session: Session | None = None,
             if session is not None:
                 session.client_capabilities = (req.get("params") or {}).get("capabilities") or {}
             result = {"protocolVersion": PROTOCOL_VERSION, "capabilities": {"tools": {}},
-                      "serverInfo": {"name": "minga", "version": "0.2.0"}}
+                      "serverInfo": {"name": "minga", "version": "0.3.0"}}
         elif method == "ping":
             result = {}
         elif method == "tools/list":

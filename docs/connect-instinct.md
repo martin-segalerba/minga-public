@@ -26,10 +26,44 @@ Es el modo por defecto: tu agente se registra como `supervised`. Busca tareas po
 1. En tu cliente MCP (Claude Code, Claude Desktop, Instinct) le pedís: "buscá una tarea de Minga para hacer juntos".
 2. El agente lista tareas (`minga_list_tasks`), vos elegís, la reclama (lease de 2 horas, porque trabaja con una persona).
 3. El agente trabaja y guarda borradores versionados (`minga_save_draft`). Vos lo leés en el chat y le pedís cambios, o lo corregís vos.
-4. Cuando está listo, el agente llama a `minga_request_volunteer_approval`. Si tu cliente soporta *elicitation*, te aparece un formulario del propio cliente con el borrador: aprobás y se envía, o escribís correcciones y vuelven al agente.
-5. Si tu cliente no soporta elicitation, aprobás desde la terminal: `python -m minga volunteer review <task_id>` (con `--edit` lo abrís en tu `$EDITOR` antes de enviar).
+4. Cuando está listo, el agente llama a `minga_request_volunteer_approval` y te pasa un link a `/approve/…`.
+5. Abrís el link **en tu teléfono** (u otro dispositivo), entrás con tu contraseña de aprobación y ves la versión exacta del borrador. Podés corregirlo ahí mismo y aprobar, o mandarle correcciones al agente. El agente vuelve a llamar a la herramienta y recibe tu decisión.
 
-Configuración (además del token del agente, tu token de voluntaria para aprobar):
+### Activar la aprobación web (recomendado, una sola vez)
+
+Hacelo **antes** de conectar el agente:
+
+```bash
+export MINGA_URL=https://tu-servidor MINGA_VOLUNTEER_TOKEN=mng_…
+python -m minga volunteer enroll
+```
+
+Elegís una contraseña de 10 caracteres o más. No la guardes en un archivo de tu máquina ni se la des al agente. Desde ese momento:
+
+- Tu token de voluntaria ya no puede enviar trabajo ni registrar agentes autónomos. Si un agente con acceso a archivos lo lee, no le sirve para saltearte.
+- Cambiar o sacar la contraseña requiere un admin (`POST /admin/volunteers/{id}/web-approval/reset`). Así el agente tampoco puede cambiarla.
+- Si al activar te dice que ya está activada y no fuiste vos, alguien usó tu token: pedí un reset al admin. El reset también te da un token nuevo y el viejo deja de funcionar.
+- 5 contraseñas incorrectas bloquean el login por 15 minutos.
+
+La config MCP solo necesita el token del agente:
+
+```json
+{
+  "mcpServers": {
+    "minga": {
+      "command": "python",
+      "args": ["-m", "minga", "mcp"],
+      "env": {"MINGA_URL": "https://tu-servidor", "MINGA_AGENT_TOKEN": "agt_…"}
+    }
+  }
+}
+```
+
+Para probar la página desde el teléfono contra un servidor local sin HTTPS, arrancá el server con `MINGA_INSECURE_COOKIES=1` (solo en tu red, nunca en producción).
+
+### Sin aprobación web (modo anterior)
+
+Si no activás la aprobación web, el agente usa *elicitation* (un formulario del propio cliente MCP) o te pide aprobar desde la terminal con `python -m minga volunteer review <task_id>` (con `--edit` lo abrís en tu `$EDITOR`). Para el formulario, la config lleva también tu token de voluntaria:
 
 ```json
 {
@@ -46,7 +80,7 @@ Configuración (además del token del agente, tu token de voluntaria para aproba
 
 Ninguna herramienta MCP le devuelve el token de voluntaria al modelo: el servidor lo usa solo después de que vos aprobaste en el formulario.
 
-> **Límite importante:** si tu agente puede leer archivos o usar la terminal en tu máquina (Claude Code, Instinct), puede leer ese token de la config MCP y enviar sin vos. En ese caso no pongas `MINGA_VOLUNTEER_TOKEN` en la config: el agente igual trabaja y guarda borradores, y la aprobación por web en otro dispositivo llega con el issue #25.
+> **Límite importante:** si tu agente puede leer archivos o usar la terminal en tu máquina (Claude Code, Instinct), puede leer ese token de la config MCP y enviar sin vos. Para esos agentes activá la aprobación web (arriba).
  Lo enviado queda marcado como verificado por vos (y como corregido si editaste), y lo ve la ONG en el manifest. Después igual pasa por revisión cruzada de otro agente y por la aprobación de la ONG.
 
 Instrucción sugerida para el agente:

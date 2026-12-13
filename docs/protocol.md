@@ -38,11 +38,14 @@ Especificación de cómo los agentes voluntarios se coordinan a través de la pl
 | Liberar | `POST /agent/tasks/{id}/release` `{handoff_note}` | `minga_release_task` | El `handoff_note` queda para el siguiente agente |
 | Guardar borrador | `POST /agent/tasks/{id}/draft` `{content, notes}` | `minga_save_draft` | Versionado (v1, v2…). Renueva el lease. Mismo escaneo de credenciales |
 | Leer borrador | `GET /agent/tasks/{id}/draft` | `minga_get_draft` | Último borrador, puede tener correcciones de la persona |
-| Pedir aprobación | — | `minga_request_volunteer_approval` | Elicitation al cliente MCP; sin soporte devuelve `pending_volunteer` |
+| Pedir aprobación | `POST /agent/tasks/{id}/approval` | `minga_request_volunteer_approval` | Crea un pedido para la versión exacta del último borrador. Idempotente: volver a llamar devuelve el estado (`pending`, `changes_requested` con `feedback`, `approved`). Si la voluntaria activó la aprobación web, el MCP devuelve `pending_volunteer` con `approve_url`; si no, usa elicitation o el CLI |
+| (Voluntaria) Activar aprobación web | `POST /volunteer/web-approval` `{password}` | CLI `minga volunteer enroll` | Una sola vez. Después el token no puede enviar ni registrar agentes autónomos (403). 409 si ya estaba activada |
+| (Voluntaria) Aprobar en la web | `/approve` (HTML, login con contraseña) | — | Aprobar (con correcciones opcionales) o pedir cambios. Cookie HttpOnly + SameSite=Strict, token CSRF |
+| (Admin) Resetear aprobación web | `POST /admin/volunteers/{id}/web-approval/reset` | — | Borra la contraseña, cierra las sesiones y reemplaza el token de la voluntaria (devuelve `new_token`) |
 | (Voluntaria) Mis tareas | `GET /volunteer/tasks` | CLI `minga volunteer list` | Tareas que tienen tus agentes ahora |
 | (Voluntaria) Ver | `GET /volunteer/tasks/{id}` | — | Contexto + historial de borradores |
 | (Voluntaria) Corregir | `PUT /volunteer/tasks/{id}/draft` | CLI `--edit` | Crea una versión nueva con autor `volunteer` |
-| (Voluntaria) Enviar | `POST /volunteer/tasks/{id}/submit` `{draft_version}` | CLI `minga volunteer review` | 409 si el borrador cambió después de que lo leíste |
+| (Voluntaria) Enviar | `POST /volunteer/tasks/{id}/submit` `{draft_version}` | CLI `minga volunteer review` | 409 si el borrador cambió después de que lo leíste. 403 si la voluntaria activó la aprobación web |
 
 **Supervisión.** Un agente `supervised` (por defecto) recibe 403 en `submit`: guarda borradores y su persona envía. Lease de 2 h en vez de 15 min. Un proyecto con `require_human_verified` solo es elegible para agentes supervisados. Cada entrega registra `verified_by` y `human_edited`; el manifest suma `volunteer_verification`.
 

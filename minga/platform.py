@@ -34,6 +34,12 @@ SUPERVISED_WORKFLOW = (
     "your volunteer verifies and submits (in MCP, call minga_request_volunteer_approval)."
 )
 AUTONOMOUS_WORKFLOW = "Do the work, report usage, then submit."
+# Volunteer web approval (issue #25)
+WEB_SESSION_HOURS = 12
+WEB_MAX_FAILED_LOGINS = 5
+WEB_LOCK_MINUTES = 15
+MIN_PASSWORD_LEN = 10
+_DUMMY_PASSWORD_HASH = security.hash_password("timing-equaliser-not-a-real-password")
 REVIEW_FORMAT = (
     'Respond with JSON only: {"verdict": "approve" | "request_changes", '
     '"comments": "..."}. Check the work against the task instructions and the '
@@ -76,6 +82,7 @@ class Actor:
     id: str
     org_id: str | None = None
     operator_id: str | None = None
+    channel: str = "token"  # token: API bearer token | web: volunteer's separate web login
 
     @property
     def label(self) -> str:
@@ -260,6 +267,9 @@ class Platform:
         self._require(actor, "donor")
         if supervision not in {"supervised", "autonomous"}:
             raise Invalid("supervision must be supervised or autonomous")
+        if supervision == "autonomous" and self.web_approval_enabled(actor.id) and actor.channel != "web":
+            raise Forbidden("web approval is on for your account, so an API token cannot register an autonomous "
+                            "agent (it could submit without you). Ask an admin to turn web approval off first.")
         p = self._get("pledges", pledge_id)
         if p["donor_id"] != actor.id:
             raise Forbidden("pledge belongs to another donor")
@@ -699,7 +709,8 @@ class Platform:
         return self._submit_core(actor, t, content, notes)
 
     def _submit_core(self, actor: Actor, t: dict, content: str, notes: str = "",
-                     verified_by: str | None = None, human_edited: bool = False) -> dict:
+                     verified_by: str | None = None, human_edited: bool = False,
+                     approval_channel: str | None = None) -> dict:
         task_id = t["id"]
         if not content or not content.strip():
             raise Invalid("empty submission")
@@ -727,10 +738,10 @@ class Platform:
                 c.execute("UPDATE projects SET status='plan_review', plan=?, updated_at=? WHERE id=?",
                           (json.dumps(plan), self.now(), project["id"]))
                 self._audit(c, actor.label, "plan.submitted", "project", project["id"], {"tasks": len(plan["tasks"])})
-                self._mark_verified(c, sid, verified_by, human_edited)
+                self._mark_verified(c, sid, verified_by, human_edited, approval_channel)
             elif t["kind"] == "review":
                 self._apply_review(c, actor, agent, t, content, sid)
-                self._mark_verified(c, sid, verified_by, human_edited)
+                self._mark_verified(c, sid, verified_by, human_edited, approval_channel)
             else:
                 c.execute("INSERT INTO submissions(id,task_id,agent_id,content,content_hash,notes,created_at) "
                           "VALUES (?,?,?,?,?,?,?)", (sid, task_id, actor.id, content, security.sha256(content), notes,
@@ -742,7 +753,7 @@ class Platform:
                                   reviews_task_id=task_id, reviews_submission_id=sid,
                                   excluded_operators=[agent["operator_id"]], estimate_usd=0.5)
                 self._audit(c, actor.label, "task.submitted", "task", task_id, {"submission_id": sid})
-                self._mark_verified(c, sid, verified_by, human_edited)
+                self._mark_verified(c, sid, verified_by, human_edited, approval_channel)
         return {"submission_id": sid, "task": self._get("tasks", task_id)}
 
     def _apply_review(self, c, actor: Actor, reviewer: dict, review_task: dict, content: str, sid: str):
@@ -823,10 +834,11 @@ class Platform:
         return self._get("tasks", task_id)
 
     # ------------------------------------------------- volunteer co-pilot mode
-    def _mark_verified(self, c, submission_id: str, verified_by: str | None, human_edited: bool):
+    def _mark_verified(self, c, submission_id: str, verified_by: str | None, human_edited: bool,
+                       approval_channel: str | None = None):
         if verified_by:
-            c.execute("UPDATE submissions SET verified_by=?, human_edited=? WHERE id=?",
-                      (verified_by, 1 if human_edited else 0, submission_id))
+            c.execute("UPDATE submissions SET verified_by=?, human_edited=?, approval_channel=? WHERE id=?",
+                      (verified_by, 1 if human_edited else 0, approval_channel, submission_id))
 
     def _latest_draft(self, task_id: str, agent_id: str) -> dict | None:
         return self._one("SELECT * FROM drafts WHERE task_id=? AND agent_id=? ORDER BY version DESC LIMIT 1",
@@ -910,6 +922,9 @@ class Platform:
         """The human volunteer verifies a specific draft version and submits it.
         Pinning the version means they approve exactly what they read."""
         t = self._volunteer_task(actor, task_id)
+        if self.web_approval_enabled(actor.id) and actor.channel != "web":
+            raise Forbidden("web approval is on for your account: approve on the web page (/approve) with your "
+                            "web login, not with an API token")
         d = self._latest_draft(t["id"], t["claimed_by"])
         if not d:
             raise Conflict("no draft to submit")
@@ -919,23 +934,233 @@ class Platform:
                                       "LIMIT 1", (t["id"], t["claimed_by"])).fetchone() is not None
         agent_actor = Actor(kind="agent", id=t["claimed_by"], operator_id=actor.id)
         res = self._submit_core(agent_actor, t, d["content"], d["notes"] or "", verified_by=actor.id,
-                                human_edited=edited)
+                                human_edited=edited, approval_channel=actor.channel)
         with self.db.tx() as c:
+            c.execute("UPDATE approval_requests SET status='approved', decided_via=?, decided_at=? "
+                      "WHERE task_id=? AND status='pending'", (actor.channel, self.now(), t["id"]))
             self._audit(c, actor.label, "volunteer.verified_submit", "task", t["id"],
-                        {"draft_version": draft_version, "human_edited": edited})
+                        {"draft_version": draft_version, "human_edited": edited, "channel": actor.channel})
         return res
 
     def volunteer_release(self, actor: Actor, task_id: str, note: str = "") -> dict:
         t = self._volunteer_task(actor, task_id)
         return self.release(Actor(kind="agent", id=t["claimed_by"], operator_id=actor.id), task_id, note)
 
+    # ------------------------------------------ volunteer web approval (#25)
+    # The API token of a volunteer may sit on the same machine as their agent,
+    # so an agent with file or shell access can read it. Once the volunteer
+    # sets up web approval, that token can no longer submit: only a session
+    # from the separate web login (password the agent never sees) can.
+
+    def web_approval_enabled(self, principal_id: str) -> bool:
+        return self.db.conn.execute("SELECT 1 FROM web_credentials WHERE principal_id=?",
+                                    (principal_id,)).fetchone() is not None
+
+    def volunteer_me(self, actor: Actor) -> dict:
+        self._require(actor, "donor")
+        p = self._get("principals", actor.id)
+        return {"id": p["id"], "name": p["name"], "web_approval": self.web_approval_enabled(actor.id)}
+
+    def enroll_web_approval(self, actor: Actor, password: str) -> dict:
+        """Turn on web approval. Can be done once with the API token; changing
+        or removing it needs an admin, so an agent that later reads the token
+        cannot take the login over."""
+        self._require(actor, "donor")
+        if len(password or "") < MIN_PASSWORD_LEN:
+            raise Invalid(f"password must have at least {MIN_PASSWORD_LEN} characters")
+        taken = Conflict("web approval is already set up for this account. If you did not set it up, someone "
+                         "has your API token: ask an admin to reset web approval, which also replaces the token")
+        if self.web_approval_enabled(actor.id):
+            raise taken
+        pw_hash = security.hash_password(password)
+        with self.db.tx() as c:
+            if c.execute("SELECT 1 FROM web_credentials WHERE principal_id=?", (actor.id,)).fetchone():
+                raise taken  # lost a race with a concurrent enrollment
+            c.execute("INSERT INTO web_credentials(principal_id,password_hash,enrolled_at) VALUES (?,?,?)",
+                      (actor.id, pw_hash, self.now()))
+            self._audit(c, actor.label, "volunteer.web_approval_enabled", "principal", actor.id)
+        autonomous = self._all("SELECT id, name FROM agents WHERE operator_id=? AND supervision='autonomous' "
+                               "AND status='active'", (actor.id,))
+        return {"login": actor.id, "approve_path": "/approve",
+                "autonomous_agents_still_submit_directly": autonomous}
+
+    def reset_web_approval(self, actor: Actor, principal_id: str) -> dict:
+        """Admin only. Also replaces the volunteer's API token: a reset usually
+        means the old token leaked, and with it someone could enroll first
+        again. Give the new token to the volunteer through a trusted channel."""
+        self._require(actor, "admin")
+        p = self._get("principals", principal_id)
+        if p["kind"] != "donor":
+            raise Invalid("only volunteers have web approval")
+        token = security.new_token("mng")
+        with self.db.tx() as c:
+            c.execute("DELETE FROM web_sessions WHERE principal_id=?", (principal_id,))
+            c.execute("DELETE FROM web_credentials WHERE principal_id=?", (principal_id,))
+            c.execute("UPDATE principals SET token_hash=? WHERE id=?", (security.hash_token(token), principal_id))
+            self._audit(c, actor.label, "volunteer.web_approval_reset", "principal", principal_id,
+                        {"token_replaced": True})
+        return {"principal_id": principal_id, "web_approval": False, "new_token": token}
+
+    def web_login(self, login: str, password: str) -> dict:
+        """Returns a session token and CSRF token. Same error for unknown user
+        and wrong password; locks the login after repeated failures."""
+        login = (login or "").strip()
+        rows = self._all("SELECT p.id FROM principals p JOIN web_credentials w ON w.principal_id=p.id "
+                         "WHERE p.kind='donor' AND (p.id=? OR lower(p.email)=lower(?))", (login, login))
+        cred = None
+        if len(rows) == 1:
+            cred = self.db.conn.execute("SELECT * FROM web_credentials WHERE principal_id=?",
+                                        (rows[0]["id"],)).fetchone()
+        if cred is None:
+            security.verify_password(password or "", _DUMMY_PASSWORD_HASH)
+            raise Forbidden("invalid login or password")
+        pid = cred["principal_id"]
+        if cred["locked_until"] and cred["locked_until"] > self.now():
+            raise Forbidden("too many failed attempts; try again later")
+        if not security.verify_password(password or "", cred["password_hash"]):
+            failed = cred["failed_logins"] + 1
+            locked = None
+            if failed >= WEB_MAX_FAILED_LOGINS:
+                locked, failed = _iso(self.clock() + timedelta(minutes=WEB_LOCK_MINUTES)), 0
+            with self.db.tx() as c:
+                c.execute("UPDATE web_credentials SET failed_logins=?, locked_until=? WHERE principal_id=?",
+                          (failed, locked, pid))
+                self._audit(c, "web", "volunteer.web_login_failed", "principal", pid, {"locked": bool(locked)})
+            raise Forbidden("invalid login or password")
+        token, csrf = security.new_token("web"), security.new_token("csrf")
+        expires = _iso(self.clock() + timedelta(hours=WEB_SESSION_HOURS))
+        with self.db.tx() as c:
+            c.execute("UPDATE web_credentials SET failed_logins=0, locked_until=NULL WHERE principal_id=?", (pid,))
+            c.execute("DELETE FROM web_sessions WHERE expires_at<?", (self.now(),))
+            c.execute("INSERT INTO web_sessions(token_hash,principal_id,csrf,created_at,expires_at) VALUES (?,?,?,?,?)",
+                      (security.hash_token(token), pid, csrf, self.now(), expires))
+            self._audit(c, f"donor:{pid}", "volunteer.web_login", "principal", pid)
+        return {"token": token, "csrf": csrf, "expires_at": expires}
+
+    def web_authenticate(self, token: str) -> tuple[Actor, str]:
+        r = self.db.conn.execute(
+            "SELECT s.principal_id, s.csrf, s.expires_at FROM web_sessions s JOIN web_credentials w "
+            "ON w.principal_id=s.principal_id WHERE s.token_hash=?", (security.hash_token(token or ""),)).fetchone()
+        if not r or r["expires_at"] < self.now():
+            raise Forbidden("not logged in")
+        return Actor(kind="donor", id=r["principal_id"], channel="web"), r["csrf"]
+
+    def web_logout(self, token: str):
+        with self.db.tx() as c:
+            c.execute("DELETE FROM web_sessions WHERE token_hash=?", (security.hash_token(token or ""),))
+
+    def _approval_out(self, r: dict) -> dict:
+        return {"request_id": r["id"], "task_id": r["task_id"], "status": r["status"],
+                "draft_version": r["draft_version"], "feedback": r["feedback"] or "",
+                "web_approval": self.web_approval_enabled(r["volunteer_id"]),
+                "approve_path": f"/approve/{r['id']}"}
+
+    def request_approval(self, actor: Actor, task_id: str) -> dict:
+        """Agent asks its volunteer to approve the latest draft. Idempotent:
+        asking again for the same version returns the current state, so the
+        agent can poll for the decision and the feedback."""
+        self._require(actor, "agent")
+        last = self._one("SELECT * FROM approval_requests WHERE task_id=? AND agent_id=? ORDER BY rowid DESC LIMIT 1",
+                         (task_id, actor.id))
+        current = self._one("SELECT status, claimed_by FROM tasks WHERE id=?", (task_id,))
+        holding = bool(current) and current["status"] == "claimed" and current["claimed_by"] == actor.id
+        if last and last["status"] == "approved" and not holding:
+            return self._approval_out(last)  # decided; the agent is polling for the outcome
+        t = self._owned_task(actor, task_id)
+        agent = self._get("agents", actor.id)
+        if agent["supervision"] != "supervised":
+            raise Conflict("not_supervised: autonomous agents submit directly")
+        d = self._latest_draft(t["id"], actor.id)
+        if not d:
+            raise Conflict("no_draft: save a draft first")
+        if last and last["draft_version"] == d["version"] and last["status"] != "approved":
+            return self._approval_out(last)
+        rid = _id()
+        with self.db.tx() as c:
+            c.execute("UPDATE approval_requests SET status='superseded', decided_at=? WHERE task_id=? "
+                      "AND status='pending'", (self.now(), t["id"]))
+            c.execute("INSERT INTO approval_requests(id,task_id,agent_id,volunteer_id,draft_version,created_at) "
+                      "VALUES (?,?,?,?,?,?)", (rid, t["id"], actor.id, agent["operator_id"], d["version"], self.now()))
+            self._audit(c, actor.label, "approval.requested", "task", t["id"], {"draft_version": d["version"]})
+        return self._approval_out(self._get("approval_requests", rid))
+
+    @staticmethod
+    def _require_web(actor: Actor):
+        if actor.kind != "donor" or actor.channel != "web":
+            raise Forbidden("this needs the volunteer's web login")
+
+    def _my_request(self, actor: Actor, request_id: str) -> dict:
+        self._require_web(actor)
+        r = self._get("approval_requests", request_id)
+        if r["volunteer_id"] != actor.id:
+            raise NotFound(f"approval_request {request_id} not found")
+        return r
+
+    def pending_approvals(self, actor: Actor) -> list[dict]:
+        self._require_web(actor)
+        self.expire_leases()
+        return self._all(
+            "SELECT r.id, r.task_id, r.draft_version, r.created_at, t.title, a.name AS agent_name, "
+            "p.title AS project_title FROM approval_requests r JOIN tasks t ON t.id=r.task_id "
+            "JOIN agents a ON a.id=r.agent_id JOIN projects p ON p.id=t.project_id "
+            "WHERE r.volunteer_id=? AND r.status='pending' AND t.status='claimed' AND t.claimed_by=r.agent_id "
+            "ORDER BY r.rowid", (actor.id,))
+
+    def approval_view(self, actor: Actor, request_id: str) -> dict:
+        r = self._my_request(actor, request_id)
+        t = self._get("tasks", r["task_id"])
+        p = self._get("projects", t["project_id"])
+        org = self._get("organizations", p["org_id"])
+        d = self._one("SELECT * FROM drafts WHERE task_id=? AND agent_id=? AND version=?",
+                      (r["task_id"], r["agent_id"], r["draft_version"]))
+        latest = self._latest_draft(r["task_id"], r["agent_id"])
+        return {"request": r, "task": {"id": t["id"], "title": t["title"], "instructions": t["instructions"],
+                                       "status": t["status"]},
+                "project": {"title": p["title"], "organization": org["name"]},
+                "agent": self._get("agents", r["agent_id"])["name"],
+                "draft": d, "newer_version": latest["version"] if latest and d and latest["version"] > d["version"]
+                else None}
+
+    def decide_approval(self, actor: Actor, request_id: str, decision: str, feedback: str = "",
+                        edited_content: str | None = None) -> dict:
+        r = self._my_request(actor, request_id)
+        if r["status"] != "pending":
+            raise Conflict(f"this request is already {r['status']}")
+        if decision == "request_changes":
+            if not (feedback or "").strip():
+                raise Invalid("tell your agent what to change")
+            with self.db.tx() as c:
+                c.execute("UPDATE approval_requests SET status='changes_requested', feedback=?, decided_via='web', "
+                          "decided_at=? WHERE id=?", (feedback[:8000], self.now(), request_id))
+                self._audit(c, actor.label, "approval.changes_requested", "task", r["task_id"],
+                            {"draft_version": r["draft_version"]})
+            return self._approval_out(self._get("approval_requests", request_id))
+        if decision != "approve":
+            raise Invalid("decision must be approve or request_changes")
+        version = r["draft_version"]
+        if edited_content is not None:
+            d = self._one("SELECT content FROM drafts WHERE task_id=? AND agent_id=? AND version=?",
+                          (r["task_id"], r["agent_id"], version))
+            edited = edited_content.replace("\r\n", "\n")
+            if d and edited.strip() and edited != d["content"]:
+                latest = self._latest_draft(r["task_id"], r["agent_id"])
+                if latest and latest["version"] != version:
+                    raise Conflict(f"draft changed: latest is v{latest['version']}, you reviewed v{version}")
+                version = self.volunteer_edit_draft(actor, r["task_id"], edited, "edited on web approval")["version"]
+        res = self.volunteer_submit(actor, r["task_id"], version)
+        return {**self._approval_out(self._get("approval_requests", request_id)),
+                "submission_id": res["submission_id"], "submitted_version": version}
+
     def _verification_stats(self, project_id: str) -> dict:
         r = self.db.conn.execute(
             "SELECT COUNT(*) total, SUM(CASE WHEN verified_by IS NOT NULL THEN 1 ELSE 0 END) verified, "
             "SUM(human_edited) edited FROM submissions s JOIN tasks t ON t.id=s.task_id WHERE t.project_id=?",
             (project_id,)).fetchone()
+        web = self.db.conn.execute(
+            "SELECT COUNT(*) n FROM submissions s JOIN tasks t ON t.id=s.task_id WHERE t.project_id=? "
+            "AND s.approval_channel='web'", (project_id,)).fetchone()["n"]
         return {"submissions": r["total"], "verified_by_volunteer": r["verified"] or 0,
-                "corrected_by_volunteer": r["edited"] or 0}
+                "corrected_by_volunteer": r["edited"] or 0, "approved_on_web_login": web}
 
     # --------------------------------------------------------------- messages
     def _insert_message(self, c, project_id, task_id, author_kind, author_id, kind, body, reply_to=None) -> str:

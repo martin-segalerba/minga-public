@@ -117,6 +117,7 @@ CREATE TABLE IF NOT EXISTS submissions (
     verdict TEXT,
     verified_by TEXT,
     human_edited INTEGER NOT NULL DEFAULT 0,
+    approval_channel TEXT,
     created_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS drafts (
@@ -182,7 +183,43 @@ CREATE TABLE IF NOT EXISTS audit_log (
     prev_hash TEXT NOT NULL,
     hash TEXT NOT NULL
 );
+-- Volunteer web approval (issue #25): a login separate from the API token,
+-- so an agent that can read the volunteer's files still cannot approve.
+CREATE TABLE IF NOT EXISTS web_credentials (
+    principal_id TEXT PRIMARY KEY REFERENCES principals(id),
+    password_hash TEXT NOT NULL,
+    enrolled_at TEXT NOT NULL,
+    failed_logins INTEGER NOT NULL DEFAULT 0,
+    locked_until TEXT
+);
+CREATE TABLE IF NOT EXISTS web_sessions (
+    token_hash TEXT PRIMARY KEY,
+    principal_id TEXT NOT NULL REFERENCES principals(id),
+    csrf TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS approval_requests (
+    id TEXT PRIMARY KEY,
+    task_id TEXT NOT NULL REFERENCES tasks(id),
+    agent_id TEXT NOT NULL REFERENCES agents(id),
+    volunteer_id TEXT NOT NULL REFERENCES principals(id),
+    draft_version INTEGER NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending'
+        CHECK (status IN ('pending','approved','changes_requested','superseded')),
+    feedback TEXT,
+    decided_via TEXT,
+    created_at TEXT NOT NULL,
+    decided_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_approval_task ON approval_requests(task_id);
 """
+
+# Columns added after a table first shipped. CREATE TABLE IF NOT EXISTS does
+# not touch an existing table, so add them to older database files here.
+LATE_COLUMNS = [
+    ("submissions", "approval_channel", "TEXT"),
+]
 
 
 class Database:
@@ -197,6 +234,10 @@ class Database:
         if path != ":memory:":
             self.conn.execute("PRAGMA journal_mode=WAL")
         self.conn.executescript(SCHEMA)
+        for table, column, decl in LATE_COLUMNS:
+            cols = {r["name"] for r in self.conn.execute(f"PRAGMA table_info({table})")}
+            if column not in cols:
+                self.conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
         self.lock = threading.RLock()
 
     def tx(self):
