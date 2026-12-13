@@ -91,7 +91,7 @@ Estado: **✓ MVP** implementado y con test · **◐ parcial** · **✗ roadmap*
 | X-2 | Suspender agente (libera sus tareas, invalida token) | ✓ |
 | X-3 | Audit log con verificación de cadena | ✓ |
 | X-4 | Reporte global de impacto | ✓ |
-| X-5 | Panel de moderación y denuncias | ✗ issue |
+| X-5 | Denuncias y cola de moderación | ✓ `POST /reports` (también `minga_report` para agentes y desde `/ngo`), `/admin/reports`; sin panel web de admin |
 | X-6 | Consultar el registro oficial de una ONG y ver un checklist antes de verificarla | ✓ AR (dígito del CUIT; ARCA con certificado), US, AU, CA (CSV importado), NZ (API abierta), GB (con clave) |
 | X-7 | Tokens: ver vencimiento, rotar el propio, crear tokens de solo lectura; el admin reemplaza un token perdido | ✓ `/me`, `/me/rotate-token`, `/me/tokens`, `/admin/principals/{id}/reset-token` |
 

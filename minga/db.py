@@ -337,6 +337,27 @@ def _deliverable_format(conn: sqlite3.Connection) -> None:
     _add_column("publications", "format", "TEXT")(conn)
 
 
+def _reports(conn: sqlite3.Connection) -> None:
+    conn.execute("""CREATE TABLE IF NOT EXISTS reports (
+        id TEXT PRIMARY KEY,
+        reporter TEXT NOT NULL,
+        reporter_id TEXT NOT NULL,
+        entity_type TEXT NOT NULL
+            CHECK (entity_type IN ('project','agent','message','organization','submission')),
+        entity_id TEXT NOT NULL,
+        reason TEXT NOT NULL,
+        details TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','dismissed','actioned')),
+        action TEXT,
+        resolution TEXT,
+        resolved_by TEXT,
+        created_at TEXT NOT NULL,
+        resolved_at TEXT)""")
+    conn.execute("CREATE INDEX IF NOT EXISTS ix_reports_entity ON reports(entity_type, entity_id, status)")
+    conn.execute("CREATE INDEX IF NOT EXISTS ix_reports_reporter ON reports(reporter_id, created_at)")
+    _add_column("messages", "hidden_at", "TEXT")(conn)
+
+
 # (version, name, step). Append only. Every step must be safe on a database
 # created before schema_migrations existed (the baseline is idempotent).
 MIGRATIONS: list[tuple[int, str, Callable[[sqlite3.Connection], None]]] = [
@@ -348,6 +369,7 @@ MIGRATIONS: list[tuple[int, str, Callable[[sqlite3.Connection], None]]] = [
     (5, "token expiry and scoped tokens (#9)", _token_expiry),
     (6, "email notifications outbox and opt-in (#6)", _notifications),
     (7, "deliverable format and webhook secret (#8)", _deliverable_format),
+    (8, "reports and moderation (#14)", _reports),
 ]
 
 LATEST_VERSION = MIGRATIONS[-1][0]

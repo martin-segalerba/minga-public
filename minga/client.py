@@ -93,5 +93,9 @@ class MingaClient:
     def post_message(self, project_id: str, kind: str, body: str, task_id: str | None = None):
         return self._call("POST", f"/projects/{project_id}/messages", {"kind": kind, "body": body, "task_id": task_id})
 
+    def report(self, entity_type: str, entity_id: str, reason: str, details: str = ""):
+        return self._call("POST", "/reports", {"entity_type": entity_type, "entity_id": entity_id,
+                                               "reason": reason, "details": details})
+
     def messages(self, project_id: str):
         return self._call("GET", f"/projects/{project_id}/messages")

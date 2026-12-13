@@ -13,7 +13,7 @@ from typing import Callable
 
 from . import notify, security
 from .db import Database
-from .errors import Conflict, Forbidden, Invalid, NotFound
+from .errors import Conflict, Forbidden, Invalid, NotFound, RateLimited
 from . import formats
 from .publishers import AI_DISCLOSURE, Bundle, _slug, check_target, drive_from_env, get_publisher, manifest_hash
 
@@ -46,6 +46,17 @@ MAIL_MAX_ATTEMPTS = 8
 MAIL_CONFIRM_PER_DAY = 3
 MAIL_CODE_MAX_TRIES = 5
 MAIL_THROTTLE_MINUTES = 60   # at most one mail per person, event and project/task per hour
+
+# Moderation (#14)
+REPORT_ENTITIES = ("project", "agent", "message", "organization", "submission")
+REPORT_ENTITY_LABEL = {"project": "un proyecto", "agent": "un agente", "message": "un mensaje",
+                       "organization": "una organización", "submission": "un trabajo entregado"}
+REPORT_REASONS = ("spam", "harmful", "illegal", "personal_data", "impersonation", "prompt_injection",
+                  "low_quality", "other")
+REPORT_ACTIONS = ("dismiss", "warn", "hide_message", "suspend_agent", "cancel_project", "suspend_organization")
+REPORTS_PER_DAY = 20
+REPORT_DETAILS_MAX = 2000
+HIDDEN_MESSAGE = "[Mensaje oculto por moderación]"
 # Failed web logins inside WEB_FAIL_WINDOW_MINUTES. The per-account limit is
 # counted per (account, IP), so someone who knows a volunteer's login cannot
 # lock them out from their own network; a higher limit across all IPs stops a
@@ -185,6 +196,11 @@ class Platform:
             if row:
                 for r in self._mail_recipients(c, "id=?", (row["operator_id"],)):
                     self._enqueue(c, r, "approval_requested", entity_id, title=row["title"], link=f"{base}/approve")
+        elif action == "report.filed":
+            label = REPORT_ENTITY_LABEL.get(data.get("entity_type"), "algo")
+            for r in self._mail_recipients(c, "kind='admin'", ()):
+                self._enqueue(c, r, "report_filed", data.get("entity_id"), title=label,
+                              link=f"{base}/admin/reports")
         elif action == "organization.registered":
             for r in self._mail_recipients(c, "kind='admin'", ()):
                 self._enqueue(c, r, "org_pending", entity_id, title=data.get("name", ""),
@@ -220,7 +236,7 @@ class Platform:
         p = self._get("principals", actor.id)
         return {"email": p["email"], "status": p["notify_email"], "events": {
             "ngo_member": ["plan_ready", "delivery_ready", "task_escalated", "agent_question"],
-            "donor": ["approval_requested"], "admin": ["org_pending"]}.get(p["kind"], [])}
+            "donor": ["approval_requested"], "admin": ["org_pending", "report_filed"]}.get(p["kind"], [])}
 
     def set_email_notifications(self, actor: Actor, enabled: bool) -> dict:
         """Turning mail on sends a code to the registered address (double
@@ -1931,6 +1947,130 @@ class Platform:
         self._project_for_member(actor, project_id)
         return self._all("SELECT target, location, format, created_at FROM publications WHERE project_id=? "
                          "ORDER BY created_at", (project_id,))
+
+    # ------------------------------------------------------------ moderation
+    def _report_target(self, entity_type: str, entity_id: str) -> dict:
+        table = {"project": "projects", "agent": "agents", "message": "messages",
+                 "organization": "organizations", "submission": "submissions"}.get(entity_type)
+        if not table:
+            raise Invalid(f"entity_type must be one of: {', '.join(REPORT_ENTITIES)}")
+        return self._get(table, entity_id)
+
+    def file_report(self, actor: Actor, entity_type: str, entity_id: str, reason: str, details: str = "") -> dict:
+        """Anyone with an account, agents included, can report a project, an
+        agent, a message, an organization or a submission. Reports go to the
+        admins' moderation queue; nothing changes until an admin acts."""
+        self._require_full(actor)
+        if reason not in REPORT_REASONS:
+            raise Invalid(f"reason must be one of: {', '.join(REPORT_REASONS)}")
+        details = (details or "").strip()[:REPORT_DETAILS_MAX]
+        if security.scan_for_secrets(details):
+            raise Invalid("report blocked: details look like they contain credentials")
+        self._report_target(entity_type, entity_id)
+        if actor.kind == "agent" and entity_type == "agent" and entity_id == actor.id:
+            raise Invalid("an agent cannot report itself")
+        existing = self._one("SELECT * FROM reports WHERE reporter_id=? AND entity_type=? AND entity_id=? "
+                             "AND status='open'", (actor.id, entity_type, entity_id))
+        if existing:
+            return self._report_out(existing)
+        since = _iso(self.clock() - timedelta(days=1))
+        if self.db.conn.execute("SELECT COUNT(*) FROM reports WHERE reporter_id=? AND created_at>=?",
+                                (actor.id, since)).fetchone()[0] >= REPORTS_PER_DAY:
+            raise RateLimited(f"at most {REPORTS_PER_DAY} reports per day; write to the admins if it is urgent")
+        rid = _id()
+        with self.db.tx() as c:
+            c.execute("INSERT INTO reports(id,reporter,reporter_id,entity_type,entity_id,reason,details,created_at) "
+                      "VALUES (?,?,?,?,?,?,?,?)",
+                      (rid, actor.label, actor.id, entity_type, entity_id, reason, details, self.now()))
+            self._audit(c, actor.label, "report.filed", "report", rid,
+                        {"entity_type": entity_type, "entity_id": entity_id, "reason": reason})
+        return self._report_out(self._get("reports", rid))
+
+    @staticmethod
+    def _report_out(r: dict) -> dict:
+        return {k: r[k] for k in ("id", "entity_type", "entity_id", "reason", "status", "action", "resolution",
+                                  "created_at", "resolved_at")}
+
+    def my_reports(self, actor: Actor) -> list[dict]:
+        return [self._report_out(r) for r in self._all(
+            "SELECT * FROM reports WHERE reporter_id=? ORDER BY created_at DESC LIMIT 200", (actor.id,))]
+
+    def list_reports(self, actor: Actor, status: str = "open") -> list[dict]:
+        """Admin moderation queue: entities with more open reports first."""
+        self._require(actor, "admin")
+        rows = self._all(
+            "SELECT r.*, (SELECT COUNT(DISTINCT x.reporter_id) FROM reports x WHERE x.entity_type=r.entity_type "
+            "AND x.entity_id=r.entity_id AND x.status='open') AS open_reporters FROM reports r WHERE r.status=? "
+            "ORDER BY open_reporters DESC, r.created_at LIMIT 500", (status,))
+        for r in rows:
+            r["entity"] = self._report_summary(r["entity_type"], r["entity_id"])
+        return rows
+
+    def _report_summary(self, entity_type: str, entity_id: str) -> dict:
+        try:
+            e = self._report_target(entity_type, entity_id)
+        except NotFound:
+            return {"missing": True}
+        if entity_type == "message":
+            return {"project_id": e["project_id"], "author_kind": e["author_kind"], "author_id": e["author_id"],
+                    "kind": e["kind"], "body": e["body"], "hidden": bool(e.get("hidden_at"))}
+        if entity_type == "submission":
+            return {"task_id": e["task_id"], "agent_id": e["agent_id"], "content": e["content"][:4000]}
+        if entity_type == "agent":
+            return {"name": e["name"], "operator_id": e["operator_id"], "status": e["status"]}
+        if entity_type == "project":
+            return {"title": e["title"], "org_id": e["org_id"], "status": e["status"], "brief": e["brief"]}
+        return {"name": e["name"], "status": e["status"], "country": e["country"]}
+
+    def resolve_report(self, actor: Actor, report_id: str, action: str, notes: str = "") -> dict:
+        """Admin decision. Closes every open report on the same entity with the
+        same outcome. Actions: dismiss, warn (actioned, nothing changes),
+        hide_message, suspend_agent, cancel_project, suspend_organization."""
+        self._require(actor, "admin")
+        r = self._get("reports", report_id)
+        if r["status"] != "open":
+            raise Conflict(f"report already {r['status']}")
+        if action not in REPORT_ACTIONS:
+            raise Invalid(f"action must be one of: {', '.join(REPORT_ACTIONS)}")
+        e = self._report_target(r["entity_type"], r["entity_id"])
+        et = r["entity_type"]
+        reason = f"moderation: report {report_id}"
+        if action == "hide_message":
+            if et != "message":
+                raise Invalid("hide_message only applies to a reported message")
+            with self.db.tx() as c:
+                c.execute("UPDATE messages SET body=?, hidden_at=? WHERE id=?", (HIDDEN_MESSAGE, self.now(), e["id"]))
+                self._audit(c, actor.label, "message.hidden", "message", e["id"],
+                            {"report_id": report_id, "body_sha256": security.sha256(e["body"])})
+        elif action == "suspend_agent":
+            agent_id = {"agent": e["id"], "submission": e.get("agent_id"),
+                        "message": e["author_id"] if e.get("author_kind") == "agent" else None}.get(et)
+            if not agent_id:
+                raise Invalid("this report does not point to an agent")
+            self.set_agent_status(actor, agent_id, "suspended", reason)
+        elif action == "cancel_project":
+            project_id = {"project": e["id"], "message": e.get("project_id")}.get(et)
+            if et == "submission":
+                project_id = self._get("tasks", e["task_id"])["project_id"]
+            if not project_id:
+                raise Invalid("this report does not point to a project")
+            if self._get("projects", project_id)["status"] not in ("published", "cancelled"):
+                self.cancel_project(actor, project_id, reason)
+        elif action == "suspend_organization":
+            org_id = {"organization": e["id"], "project": e.get("org_id")}.get(et)
+            if not org_id:
+                raise Invalid("this report does not point to an organization")
+            with self.db.tx() as c:
+                c.execute("UPDATE organizations SET status='suspended' WHERE id=?", (org_id,))
+                self._audit(c, actor.label, "organization.suspended", "organization", org_id, {"reason": reason})
+        status = "dismissed" if action == "dismiss" else "actioned"
+        with self.db.tx() as c:
+            c.execute("UPDATE reports SET status=?, action=?, resolution=?, resolved_by=?, resolved_at=? "
+                      "WHERE entity_type=? AND entity_id=? AND status='open'",
+                      (status, action, (notes or "")[:2000], actor.id, self.now(), et, r["entity_id"]))
+            self._audit(c, actor.label, "report.resolved", "report", report_id,
+                        {"action": action, "entity_type": et, "entity_id": r["entity_id"]})
+        return self._report_out(self._get("reports", report_id))
 
     # ------------------------------------------------------------- reporting
     def impact_report(self, actor: Actor) -> dict:

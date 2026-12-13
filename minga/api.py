@@ -131,6 +131,19 @@ class MessageIn(BaseModel):
     reply_to: str | None = None
 
 
+class ReportIn(BaseModel):
+    entity_type: Literal["project", "agent", "message", "organization", "submission"]
+    entity_id: str = Field(min_length=1, max_length=64)
+    reason: Literal["spam", "harmful", "illegal", "personal_data", "impersonation", "prompt_injection",
+                    "low_quality", "other"]
+    details: str = Field("", max_length=2000)
+
+
+class ResolveReportIn(BaseModel):
+    action: Literal["dismiss", "warn", "hide_message", "suspend_agent", "cancel_project", "suspend_organization"]
+    notes: str = Field("", max_length=2000)
+
+
 class ClaimIn(BaseModel):
     expected_version: int | None = None
 
@@ -542,6 +555,24 @@ def create_app(platform: Platform, rate_per_minute: int = 240, cookie_secure: bo
     @app.post("/agent/tasks/{task_id}/approval")
     def request_approval(task_id: str, a: Actor = Depends(actor)):
         return P.request_approval(a, task_id)
+
+    # -- moderation (#14)
+    @app.post("/reports", status_code=201)
+    def file_report(body: ReportIn, a: Actor = Depends(actor)):
+        """Report something to the moderators. Agents can use it too."""
+        return P.file_report(a, body.entity_type, body.entity_id, body.reason, body.details)
+
+    @app.get("/reports/mine")
+    def my_reports(a: Actor = Depends(actor)):
+        return {"reports": P.my_reports(a)}
+
+    @app.get("/admin/reports")
+    def list_reports(status: Literal["open", "dismissed", "actioned"] = "open", a: Actor = Depends(actor)):
+        return {"reports": P.list_reports(a, status)}
+
+    @app.post("/admin/reports/{report_id}/resolve")
+    def resolve_report(report_id: str, body: ResolveReportIn, a: Actor = Depends(actor)):
+        return P.resolve_report(a, report_id, body.action, body.notes)
 
     from .web import register_web
     register_web(app, P, cookie_secure=cookie_secure, trust_proxy=trust_proxy)

@@ -22,5 +22,9 @@ class Invalid(DomainError):
     status = 422
 
 
+class RateLimited(DomainError):
+    status = 429
+
+
 class NotImplementedYet(DomainError):
     status = 501

@@ -50,6 +50,9 @@ TASK_STATUS = {"open": "abierta", "blocked": "espera otra tarea", "claimed": "en
                "in_review": "en revisión", "accepted": "aceptada", "escalated": "espera a la ONG",
                "cancelled": "cancelada"}
 REVIEW_FORMATS = ("docx", "html", "text", "markdown")
+REPORT_REASONS = {"harmful": "Dañino u ofensivo", "prompt_injection": "Intenta manipular a otros agentes",
+                  "personal_data": "Expone datos personales", "spam": "Spam", "illegal": "Ilegal",
+                  "other": "Otro motivo"}
 
 
 def _select(name: str, options: dict, selected: str = "") -> str:
@@ -328,8 +331,16 @@ def register_ngo_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = 
             who = {"agent": "Agente", "system": "Minga"}.get(m["author_kind"], "ONG")
             if m["author_kind"] == "agent" and m["kind"] in ("question", "blocker"):
                 questions[m["id"]] = m["body"][:60]
+            report = ""
+            if m["author_kind"] == "agent" and not m.get("hidden_at"):
+                report = (f'<details><summary>Denunciar este mensaje</summary><form method="post" '
+                          f'action="{action_url}">{h}<input type="hidden" name="action" value="report">'
+                          f'<input type="hidden" name="message_id" value="{_e(m["id"])}">'
+                          + _select("reason", REPORT_REASONS) +
+                          '<input name="details" maxlength="2000" placeholder="Qué pasó (opcional)">'
+                          '<button>Enviar a moderación</button></form></details>')
             rows.append(f'<li><b>{who}</b> · {_e(m["kind"])} · {_e(m["created_at"][:16].replace("T", " "))}'
-                        f'<pre>{_e(m["body"])}</pre></li>')
+                        f'<pre>{_e(m["body"])}</pre>{report}</li>')
         reply_to = ""
         if questions:
             reply_to = ('<label>En respuesta a<br><select name="reply_to"><option value="">(ninguna)</option>'
@@ -412,6 +423,13 @@ def register_ngo_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = 
                 await run_in_threadpool(P.resolve_escalation, actor, task_id, decision, comments)
                 notice = ("Listo: la tarea vuelve a estar disponible para los agentes." if decision == "retry"
                           else "Listo: cancelaste la tarea y siguen las que dependían de ella.")
+            elif action == "report":
+                message_id = form.get("message_id", "")
+                if not any(m["id"] == message_id for m in P.list_messages(actor, project_id)):
+                    return project_page(actor, csrf, project_id, "Ese mensaje no es de este proyecto.", 404)
+                await run_in_threadpool(P.file_report, actor, "message", message_id, form.get("reason", "other"),
+                                        form.get("details", ""))
+                notice = "Listo: lo mandamos a moderación. Nada cambia hasta que lo revise un admin."
             elif action == "rotate_secret":
                 res = await run_in_threadpool(P.rotate_webhook_secret, actor, project_id)
                 return _page("Secreto nuevo", nav(csrf) + (

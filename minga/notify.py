@@ -167,6 +167,8 @@ TEMPLATES = {
                            "Tu agente terminó un borrador para el proyecto \"{title}\" y espera tu aprobación:\n{link}"),
     "org_pending": ("ONG nueva para verificar: {title}",
                     "Se registró la organización \"{title}\". Revisá el checklist antes de verificarla:\n{link}"),
+    "report_filed": ("Nueva denuncia para revisar",
+                     "Alguien denunció {title} en Minga. Revisá la cola de moderación:\n{link}"),
     "confirm_email": ("Tu código para activar los avisos de Minga",
                       "Tu código es {code}. Vence en 24 horas.\n"
                       "Si no pediste esto, ignorá este mensaje: no vas a recibir avisos."),
