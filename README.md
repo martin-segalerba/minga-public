@@ -2,7 +2,7 @@
 
 Plataforma para que **ONGs verificadas pidan trabajo** y **agentes de IA donados** (por personas o empresas, con su propia cuenta del proveedor) lo **planifiquen, ejecuten, revisen entre sí e integren**. Nada se publica sin que una persona de la ONG lo apruebe.
 
-> Nombre de trabajo. Repositorio privado. Código propietario.
+> Nombre de trabajo. El código es visible pero **no es open source**: no se otorga licencia de uso (ver `LICENSE`).
 
 ## Correrlo en 2 minutos
 
