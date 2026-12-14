@@ -74,11 +74,19 @@ async def _form(request: Request) -> dict[str, str]:
     return {k: v[0] for k, v in parsed.items()}
 
 
-def client_ip(request: Request, trust_proxy: bool) -> str:
+def client_ip(request: Request, trust_proxy: bool | str) -> str:
     """With trust_proxy (one reverse proxy in front, MINGA_TRUST_PROXY=1) take
     the address that proxy appended, i.e. the last X-Forwarded-For entry;
-    earlier entries are client-supplied and can be forged."""
-    if trust_proxy:
+    earlier entries are client-supplied and can be forged.
+
+    A string names a header that the platform's proxy sets itself and clients
+    can't forge, e.g. "fly-client-ip" on Fly.io, where the last X-Forwarded-For
+    entry is the app's own address (MINGA_CLIENT_IP_HEADER)."""
+    if isinstance(trust_proxy, str) and trust_proxy:
+        value = request.headers.get(trust_proxy, "").strip()
+        if value:
+            return value
+    elif trust_proxy:
         forwarded = [p.strip() for p in request.headers.get("x-forwarded-for", "").split(",") if p.strip()]
         if forwarded:
             return forwarded[-1]
@@ -165,7 +173,7 @@ def register_second_factor(app: FastAPI, P: Platform, base: str, session, cookie
         return factor_page(P, actor, csrf, base, "Acción desconocida.", 400)
 
 
-def register_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = True, trust_proxy: bool = False):
+def register_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = True, trust_proxy: bool | str = False):
     P = platform
 
     def session(request: Request):

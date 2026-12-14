@@ -90,7 +90,7 @@ def _login_page(error: str = "", status: int = 200):
         '<button type="submit">Entrar</button></form>'), status)
 
 
-def register_ngo_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = True, trust_proxy: bool = False):
+def register_ngo_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = True, trust_proxy: bool | str = False):
     P = platform
 
     def session(request: Request):

@@ -1,0 +1,41 @@
+# Minga en Fly.io: una sola máquina chica con un volumen para SQLite y archivos.
+# Pasos completos en docs/deploy-fly.md. Cambiá `app` por el nombre que crees.
+app = "minga-demo"
+primary_region = "gru"
+
+[build]
+  dockerfile = "Dockerfile"
+
+[env]
+  # Los datos viven en el volumen montado en /data (ver deploy/run.sh).
+  MINGA_DATA_DIR = "/data"
+  # Fly.io pone la IP real de quien se conecta en este header.
+  MINGA_CLIENT_IP_HEADER = "fly-client-ip"
+  MINGA_MAIL_TRANSPORT = "outbox"
+  MINGA_SWEEP_SECONDS = "60"
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  # SQLite: una sola máquina, siempre prendida (el barrido de leases y los
+  # avisos corren en segundo plano). No escalar a más de 1.
+  auto_stop_machines = "off"
+  auto_start_machines = true
+  min_machines_running = 1
+
+  [[http_service.checks]]
+    grace_period = "10s"
+    interval = "30s"
+    method = "GET"
+    path = "/health"
+    timeout = "5s"
+
+[mounts]
+  source = "minga_data"
+  destination = "/data"
+  # Fly saca un snapshot del volumen por día; se guardan 14 días.
+  snapshot_retention = 14
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "512mb"

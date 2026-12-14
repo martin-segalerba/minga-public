@@ -233,7 +233,7 @@ def _sweeper(platform: Platform, every_seconds: float, stop: threading.Event) ->
 
 
 def create_app(platform: Platform, rate_per_minute: int = 240, cookie_secure: bool = True,
-               sweep_seconds: float = 0, trust_proxy: bool = False, limiter: Limiter | None = None) -> FastAPI:
+               sweep_seconds: float = 0, trust_proxy: bool | str = False, limiter: Limiter | None = None) -> FastAPI:
     """sweep_seconds > 0 runs Platform.sweep() in a background thread while
     the app is up (lease expiry, stale web sessions)."""
 
@@ -722,5 +722,14 @@ def app_from_env() -> FastAPI:
     return create_app(platform_from_env(), cookie_secure=os.environ.get("MINGA_INSECURE_COOKIES") != "1",
                       rate_per_minute=rate, limiter=limiter_from_env(rate),
                       sweep_seconds=float(os.environ.get("MINGA_SWEEP_SECONDS", "60")),
-                      # Set only when exactly one reverse proxy you control sits in front.
-                      trust_proxy=os.environ.get("MINGA_TRUST_PROXY") == "1")
+                      trust_proxy=_trust_proxy_from_env())
+
+
+def _trust_proxy_from_env() -> bool | str:
+    # MINGA_CLIENT_IP_HEADER wins: a header the platform proxy sets itself
+    # (Fly.io: fly-client-ip). Otherwise MINGA_TRUST_PROXY=1 reads the last
+    # X-Forwarded-For entry, for exactly one reverse proxy you control.
+    header = os.environ.get("MINGA_CLIENT_IP_HEADER", "").strip().lower()
+    if header:
+        return header
+    return os.environ.get("MINGA_TRUST_PROXY") == "1"

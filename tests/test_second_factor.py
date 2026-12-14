@@ -149,6 +149,24 @@ def test_trusted_proxy_uses_the_last_forwarded_address(world):
     assert ips == ["198.51.100.7"]
 
 
+def test_platform_header_names_the_client(world, monkeypatch):
+    """On Fly.io the last X-Forwarded-For entry is the app's own address; the
+    proxy sets Fly-Client-IP itself (MINGA_CLIENT_IP_HEADER)."""
+    from fastapi.testclient import TestClient
+    from minga.api import _trust_proxy_from_env, create_app
+    monkeypatch.setenv("MINGA_CLIENT_IP_HEADER", "Fly-Client-IP")
+    monkeypatch.setenv("MINGA_TRUST_PROXY", "1")
+    assert _trust_proxy_from_env() == "fly-client-ip"
+    monkeypatch.delenv("MINGA_CLIENT_IP_HEADER")
+    assert _trust_proxy_from_env() is True
+    _, _, vol, _, _, _, _ = _setup(world)
+    http = TestClient(create_app(world.p, cookie_secure=False, trust_proxy="fly-client-ip"))
+    http.post("/approve/login", data={"login": vol.id, "password": "mal"},
+              headers={"Fly-Client-IP": "203.0.113.9", "X-Forwarded-For": "1.2.3.4, 66.241.124.1"})
+    ips = [r[0] for r in world.p.db.conn.execute("SELECT ip FROM web_login_failures")]
+    assert ips == ["203.0.113.9"]
+
+
 def test_web_pages_set_up_the_second_factor(world):
     _, _, vol, _, _, _, _ = _setup(world)
     http = _browser(world)

@@ -14,7 +14,7 @@ Núcleo con reglas, API HTTP, protocolo de agentes, puente MCP, runner de refere
 4. ~~Notificaciones por email a la ONG (plan listo, pregunta de agente, entrega lista).~~ Hecho (#6); falta la clave de Resend y el dominio de envío (#35).
 5. ~~Entrega en el formato del pedido: Word, Google Doc, webhook firmado y Google Drive~~ Hecho (#8). Falta la cuenta de servicio de Google (#37). GitHub solo cuando haga falta (#7).
 6. ~~Rotación y expiración de tokens.~~ Hecho (#9).
-7. Deploy privado (no público) con backups (#51).
+7. Deploy privado (no público) con backups (#51). Listo para Fly.io en el repo ([deploy-fly.md](deploy-fly.md)); falta que Martín cree la cuenta y despliegue.
 
 ## Fase 2 — Programa corporativo
 

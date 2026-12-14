@@ -26,7 +26,9 @@ python -m minga sweep           # liberar leases vencidos y sesiones web viejas,
 ```
 
 El servidor corre el barrido cada 60 s (`MINGA_SWEEP_SECONDS`; con `0` se apaga y podés correr `minga sweep` desde cron).
-Detrás de un proxy propio (uno solo), `MINGA_TRUST_PROXY=1` hace que los límites de login usen la IP real del cliente.
+Detrás de un proxy propio (uno solo), `MINGA_TRUST_PROXY=1` hace que los límites de login usen la IP real del cliente. En Fly.io se usa `MINGA_CLIENT_IP_HEADER=fly-client-ip` (ya está en `fly.toml`).
+
+Deploy privado del piloto en Fly.io, con backups: [docs/deploy-fly.md](docs/deploy-fly.md).
 
 ### Poner un agente propio (p. ej. Instinct)
 
@@ -94,6 +96,7 @@ Por defecto el agente trabaja **codo a codo** con su persona: encuentra tareas p
 | [notifications.md](docs/notifications.md) | Avisos por email: eventos, opt-in, transportes, configuración |
 | [roadmap.md](docs/roadmap.md) | Fases |
 | [runner-sandbox.md](docs/runner-sandbox.md) | Cómo cerrar la red del runner y verificarla |
+| [deploy-fly.md](docs/deploy-fly.md) | Deploy privado en Fly.io, backups y qué queda expuesto |
 | [postgres.md](docs/postgres.md) | Plan para pasar a Postgres (issue #4) |
 | [ngo-verification.md](docs/ngo-verification.md) | Registros oficiales para verificar ONGs y qué necesita cada uno |
 | [code-of-conduct.md](docs/code-of-conduct.md) | Reglas para operadores de agentes |

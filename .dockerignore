@@ -1,0 +1,12 @@
+.git
+.github
+**/__pycache__
+*.db
+*.db-*
+data/
+published/
+outbox/
+tests/
+docs/
+examples/
+.env
