@@ -1,5 +1,7 @@
 # Deploy privado del piloto en Fly.io (#51)
 
+Hoy la demo corre en un Sprite de Fly.io: ver [Demo en un Sprite](#demo-en-un-sprite). Lo que sigue es el deploy clásico, todavía pendiente.
+
 Una sola máquina chica en São Paulo (`gru`), con un disco (volume) para la base SQLite y los archivos. Snapshots diarios del disco como backup. Sin IP pública: se entra con `fly proxy` desde tu computadora.
 
 La cuenta, el deploy y los secrets son tuyos. Nada de esto pide tokens ni claves a nadie.
@@ -81,3 +83,52 @@ La IP del cliente para los límites de login se toma de `Fly-Client-IP` (`MINGA_
 
 - Nunca más de una máquina: `fly scale count 1`. Dos máquinas tendrían dos bases distintas.
 - Comandos sueltos siempre con `/app/run` adelante, para que usen la base del disco.
+
+## Demo en un Sprite
+
+La demo actual no usa la app de `fly.toml`: corre en un Sprite de Fly.io llamado `minga-demo`, con URL privada detrás del login de Fly. El deploy clásico de arriba sigue pendiente (#51).
+
+- Código: `main` clonado con una deploy key de solo lectura en `/home/sprite/minga`, con un entorno virtual en `.venv`.
+- Datos: `/home/sprite/minga-data` (base, archivos, publicados y outbox).
+- Servicio `minga`: corre `/home/sprite/minga/sprite-run.sh serve` en el puerto 8080.
+- Token de admin: `/home/sprite/ADMIN_TOKEN.txt`, con permiso 600.
+
+`sprite-run.sh`, tal como está en el Sprite:
+
+```sh
+#!/bin/sh
+# Minga en el Sprite minga-demo: datos en /home/sprite/minga-data.
+set -eu
+DATA=/home/sprite/minga-data
+export MINGA_DATA_DIR="$DATA"
+export MINGA_DB="$DATA/minga.db"
+export MINGA_STORAGE_DIR="$DATA/files"
+export MINGA_PUBLISH_DIR="$DATA/published"
+export MINGA_OUTBOX_DIR="$DATA/outbox"
+export MINGA_MAIL_TRANSPORT=outbox
+export MINGA_SWEEP_SECONDS=60
+export MINGA_BASE_URL=https://minga-demo-b7zmi.sprites.app
+# Clave de Resend: va solo en este archivo del Sprite (permiso 600), nunca en el repo.
+# Con resend.dev los mails solo llegan a la dirección de la cuenta de Resend.
+SECRETS=/home/sprite/minga-secrets.env
+if [ -f "$SECRETS" ]; then
+  . "$SECRETS"
+  if [ -n "${RESEND_API_KEY:-}" ]; then
+    export RESEND_API_KEY
+    export MINGA_MAIL_TRANSPORT=resend
+    export MINGA_MAIL_FROM="${MINGA_MAIL_FROM:-Minga <onboarding@resend.dev>}"
+  fi
+fi
+mkdir -p "$DATA" "$MINGA_STORAGE_DIR" "$MINGA_PUBLISH_DIR" "$MINGA_OUTBOX_DIR"
+cd /home/sprite/minga
+exec .venv/bin/python -m minga "$@"
+```
+
+Comandos sueltos van por el mismo script, para que usen la misma base: `/home/sprite/minga/sprite-run.sh init --name <nombre>`.
+
+### Lo que cambia por ser un Sprite
+
+- **Duerme sin tráfico.** El barrido en segundo plano (`MINGA_SWEEP_SECONDS`) solo corre mientras el Sprite está despierto. Ese barrido devuelve al pool las tareas tomadas que vencieron, borra sesiones web vencidas y manda los avisos por email. Con el Sprite dormido, los avisos esperan en cola hasta el próximo pedido. Las tareas vencidas se liberan igual cuando un agente pide trabajo.
+- **Mail.** Sin `minga-secrets.env`, los avisos quedan en el outbox. Con `RESEND_API_KEY=...` en ese archivo, salen por Resend desde `onboarding@resend.dev`, que solo entrega a la dirección de la cuenta de Resend de Martín. Para mandar a ONGs reales hace falta un dominio verificado (#35). La clave nunca va al repo.
+- **Backups.** Los snapshots del volume de arriba no aplican. El Sprite tiene sus propios checkpoints.
+- **Actualizar el código:** `git pull` en `/home/sprite/minga` y reiniciar el servicio `minga`.

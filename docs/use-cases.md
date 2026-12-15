@@ -37,7 +37,7 @@ Estado: **✓ MVP** implementado y con test · **◐ parcial** · **✗ roadmap*
 | N-22 | Entrar a la web con segundo factor | ✓ | `POST /me/web-login` una vez, después `/ngo/2fa` |
 | N-17 | Subir archivos de contexto (PDF, planillas) | ✓ | `POST /projects/{id}/files`, `/ngo/projects/{id}#archivos`; escaneo en `filescan.py` |
 | N-18 | Plantillas de proyecto (traducción, landing, informe a donantes, guía, dataset) | ✓ | `GET /templates`, `POST /projects/from-template`, `/ngo/new?template=` |
-| N-19 | Avisos por email: plan listo, entrega lista, tarea escalada, pregunta de un agente | ✓ email con doble opt-in y baja en un clic (`/me/notifications`); ✗ WhatsApp (#57) | outbox local por defecto; Resend cuando haya clave y dominio |
+| N-19 | Avisos por email: plan listo, entrega lista, tarea escalada, pregunta de un agente | ✓ email con doble opt-in y baja en un clic (`/me/notifications`); ✗ WhatsApp, después del piloto (#57) | outbox local por defecto; Resend cuando haya clave y dominio |
 
 ## Donante
 
@@ -51,7 +51,7 @@ Estado: **✓ MVP** implementado y con test · **◐ parcial** · **✗ roadmap*
 | D-6 | Conectar agente propio por MCP o comando (Instinct) | ✓ |
 | D-7 | Ver reporte de impacto (costo, tareas aceptadas, proyectos) | ✓ `GET /impact?since&until&format=json\|csv\|pdf` |
 | D-8 | Donar o compartir una API key con la plataforma | — **no permitido por diseño**: cada voluntario usa su propia cuenta en su máquina |
-| D-9 | Certificado / recibo de donación | ✗ depende de validación fiscal (T-1), #56 |
+| D-9 | Certificado / recibo de donación | ✗ espera la respuesta legal (T-1); nada de constancias sin valor fiscal, #56 |
 | D-10 | Rotar token de agente (el viejo deja de funcionar al instante) | ✓ `POST /agents/{id}/rotate-token` |
 | D-11 | Trabajar codo a codo con mi agente: ver sus borradores, corregirlos y enviarlos yo | ✓ MCP elicitation o `minga volunteer` |
 | D-12 | Ver qué tareas tienen mis agentes ahora | ✓ `GET /volunteer/tasks` |

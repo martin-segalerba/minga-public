@@ -33,6 +33,6 @@ Los eventos escriben filas en la tabla `notifications` en la misma transacción 
 | Archivos `.eml` (default) | `outbox` | Nada. Se escriben en `MINGA_OUTBOX_DIR` (default `./outbox`) |
 | Resend | `resend` | `RESEND_API_KEY` y un dominio verificado en Resend para el remitente |
 
-Otras variables: `MINGA_MAIL_FROM` (remitente, por ejemplo `Minga <avisos@tudominio.org>`) y `MINGA_BASE_URL` (la dirección pública de Minga, para los links). Cada envío a Resend lleva `Idempotency-Key` con el id del aviso, así un reintento después de un timeout no manda dos veces.
+Otras variables: `MINGA_MAIL_FROM` (remitente, por ejemplo `Minga <avisos@tudominio.org>`; sin dominio propio, `Minga <onboarding@resend.dev>` sirve para probar, pero Resend solo entrega a la dirección de la cuenta) y `MINGA_BASE_URL` (la dirección pública de Minga, para los links). Cada envío a Resend lleva `Idempotency-Key` con el id del aviso, así un reintento después de un timeout no manda dos veces.
 
 `minga notify status` muestra el transporte y cuántos avisos hay en cada estado.
