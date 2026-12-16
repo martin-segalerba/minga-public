@@ -232,3 +232,53 @@ def test_mail_links_point_to_the_ngo_pages(world):
     world.p.deliver_notifications()
     bodies = [m.text for m in world.p.mail.transport.sent if proj["title"] in m.text and "entrega" in m.text]
     assert bodies and f"/ngo/projects/{proj['id']}" in bodies[0]
+
+
+def _turn(page: str) -> str:
+    m = re.search(r'<div class="tetoca">.*?<span class="t">(.*?)</span>', page)
+    return m.group(1) if m else ""
+
+
+def test_project_page_shows_progress_turn_and_who_wrote_what(world):
+    """Panel layout (issue #62): the band shows where the project is, the
+    maize band appears only when it is the NGO's turn, agent text is dashed."""
+    member = _member(world)
+    http = _browser(world, member)
+    _post(http, "/ngo/new", title="Folleto", brief="Un folleto corto para la feria del barrio.",
+          deliverable_type="document", deliverable_format="markdown", target="filesystem", sensitivity="public",
+          budget_cap_usd="20", open_now="1")
+    proj = world.p.list_projects(member)[0]
+    path = f"/ngo/projects/{proj['id']}"
+    page = http.get(path).text
+    assert _turn(page) == ""  # an agent is planning: nothing for the NGO to do
+    assert re.search(r'<li class="ahora" aria-current="step"><span><span class="n">02</span> Plan aprobado', page)
+    assert "USD 0,00 / 20,00" in page and page.count("<span class=g>") == 0
+
+    planner, _ = world.agent(["planning"])
+    t = [x for x in world.p.available_tasks(planner) if x["kind"] == "plan"][0]
+    world.p.claim(planner, t["id"])
+    world.p.submit(planner, t["id"], json.dumps({"tasks": [
+        {"key": "a", "title": "Escribir", "instructions": "Escribilo", "skills": ["writing"]}]}))
+    page = http.get(path).text
+    assert _turn(page) == "El plan está listo para que lo revises" and 'href="#plan"' in page
+    assert 'class="agente pila"' in page and "Escrito por un agente" in page
+
+    _post(http, path, action="plan", decision="approve")
+    _work(world, proj["id"])
+    page = http.get(path).text
+    assert _turn(page) == "La entrega está lista para que la revises"
+    assert '<pre class="agente">' in page and "s-revisar" in page
+
+    home = http.get("/ngo").text
+    assert "1 proyecto espera algo de vos." in home and "Te toca: la entrega" in home
+
+
+def test_escalated_task_puts_it_on_the_ngo(world):
+    member = _member(world)
+    proj = world.manual_project(member)
+    tid = [t for t in proj["tasks"] if t["kind"] == "execute"][0]["id"]
+    world.p.db.conn.execute("UPDATE tasks SET status='escalated' WHERE id=?", (tid,))
+    page = _browser(world, member).get(f"/ngo/projects/{proj['id']}").text
+    assert world.p.project_view(proj["id"])["status"] == "in_progress"
+    assert _turn(page) == "Una tarea espera tu decisión"
+    assert "espera a la ONG" in page

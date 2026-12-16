@@ -19,7 +19,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import RedirectResponse, Response
 from starlette.concurrency import run_in_threadpool
 
-from . import filescan, security, templates
+from . import filescan, security, templates, ui
 from .errors import DomainError
 from .platform import Platform
 from .web import _e, _form, _page, client_ip, register_second_factor
@@ -37,6 +37,21 @@ STATUS = {
     "published": "Publicada",
     "cancelled": "Cancelado",
 }
+STATUS_SELLO = {"draft": ("borrador", "Sin abrir"), "planning": ("trabajando", "Armando el plan"),
+                "plan_review": ("revisar", "Te toca: el plan"), "in_progress": ("trabajando", "Agentes trabajando"),
+                "awaiting_approval": ("revisar", "Te toca: la entrega"), "approved": ("revisar", "Falta publicar"),
+                "published": ("ok", "Publicado"), "cancelled": ("cancelado", "Cancelado")}
+STEPS = ("Pedido", "Plan aprobado", "Trabajo", "Tu revisión", "Publicado")
+STEP_NOW = {"draft": 0, "planning": 1, "plan_review": 1, "in_progress": 2, "awaiting_approval": 3, "approved": 4,
+            "published": 5}
+TURN = {"plan_review": ("El plan está listo para que lo revises", "#plan", "Revisar el plan"),
+        "awaiting_approval": ("La entrega está lista para que la revises", "#entrega", "Ir a la entrega"),
+        "approved": ("Aprobaste la entrega: falta publicarla", "#entrega", "Publicar"),
+        "draft": ("Cuando quieras, pedí el plan a los agentes", "#abrir", "Pedir el plan")}
+TASK_SELLO = {"open": "borrador", "blocked": "borrador", "claimed": "trabajando", "submitted": "trabajando",
+              "in_review": "trabajando", "accepted": "ok", "escalated": "revisar", "cancelled": "cancelado"}
+MESSAGE_KIND = {"question": "Pregunta", "blocker": "Bloqueo", "answer": "Respuesta", "note": "Nota",
+                "decision": "Decisión", "status": "Novedad", "handoff": "Traspaso"}
 FILE_STATUS = {"clean": "Lo pueden leer los agentes", "needs_confirmation": "Esperando tu confirmación",
                "blocked": "Bloqueado: los agentes no lo ven"}
 FINDING_LABEL = {
@@ -71,6 +86,14 @@ REPORT_REASONS = {"harmful": "Dañino u ofensivo", "prompt_injection": "Intenta 
                   "other": "Otro motivo"}
 
 
+def _faja(status: str) -> str:
+    now = STEP_NOW.get(status)
+    if now is None:
+        return ui.faja([(s, "falta") for s in STEPS], "Avance del proyecto")
+    return ui.faja([(s, "hecho" if i < now else "ahora" if i == now else "falta") for i, s in enumerate(STEPS)],
+                   "Avance del proyecto")
+
+
 def _select(name: str, options: dict, selected: str = "") -> str:
     return f'<select name="{name}">' + "".join(
         f'<option value="{_e(k)}"{" selected" if k == selected else ""}>{_e(v)}</option>'
@@ -102,11 +125,23 @@ def register_ngo_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = 
     def hidden(csrf: str) -> str:
         return f'<input type="hidden" name="csrf" value="{_e(csrf)}">'
 
-    def nav(csrf: str) -> str:
-        return (f'<p><a href="{BASE}">Proyectos</a> · <a href="{BASE}/new">Nuevo proyecto</a> · '
-                f'<a href="{BASE}/2fa">Segundo factor</a> '
-                f'<form class="inline" method="post" action="{BASE}/logout">{hidden(csrf)}'
-                f'<button>Salir</button></form></p>')
+    def top(csrf: str, current: str = "", who: str = "") -> str:
+        items = [("Proyectos", BASE, current == "home"), ("Nuevo pedido", f"{BASE}/new", current == "new"),
+                 ("Segundo factor", f"{BASE}/2fa", current == "2fa")]
+        right = (f'<span class="quien">{_e(who)}</span>' if who else "") + (
+            f'<form class="inline" method="post" action="{BASE}/logout">{hidden(csrf)}'
+            f'<button class="sec">Salir</button></form>')
+        return ui.header(items, right, home=BASE)
+
+    def page(actor, csrf, title: str, body: str, status: int = 200, current: str = "", **kw):
+        who = P.web_me(actor)["name"]
+        return _page(title, body, status, top=top(csrf, current, who), **kw)
+
+    def notice_html(notice: str) -> str:
+        if not notice:
+            return ""
+        cls = "ok" if notice.startswith("Listo") else "warn"
+        return f'<p class="{cls}" role="status">{_e(notice)}</p>'
 
     def expired():
         return _login_page("Tu sesión venció. Entrá de nuevo.", 403)
@@ -126,12 +161,21 @@ def register_ngo_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = 
                 f'<p class="warn">Te recomendamos activar el segundo factor: <a href="{BASE}/2fa">configurarlo</a>.'
                 f'</p>')
         if not projects:
-            lst = f'<p>Todavía no hay proyectos. <a href="{BASE}/new">Crear el primero</a>.</p>'
+            lst = (f'<div class="persona pila"><p>Todavía no hay proyectos.</p><p><a class="btn" href="{BASE}/new">'
+                   'Crear el primer pedido <span aria-hidden="true">→</span></a></p></div>')
         else:
-            lst = "<ul>" + "".join(
-                f'<li><a href="{BASE}/projects/{_e(p["id"])}">{_e(p["title"])}</a> — '
-                f'{_e(STATUS.get(p["status"], p["status"]))}</li>' for p in reversed(projects)) + "</ul>"
-        return _page("Proyectos de tu organización", warn + nav(csrf) + lst)
+            mine = [p for p in projects if p["status"] in TURN and p["status"] != "draft"]
+            head = (f'<p class="nota">{len(mine)} {"proyecto espera" if len(mine) == 1 else "proyectos esperan"} '
+                    'algo de vos.</p>' if mine else "")
+            rows = []
+            for p in reversed(projects):
+                kind, label = STATUS_SELLO.get(p["status"], ("borrador", p["status"]))
+                rows.append(f'<li><div class="cuerpo"><h3><a href="{BASE}/projects/{_e(p["id"])}">{_e(p["title"])}'
+                            f'</a></h3><span class="nota">{_e(STATUS.get(p["status"], p["status"]))}</span></div>'
+                            f'{ui.sello(kind, label)}</li>')
+            lst = head + f'<ul class="filas">{"".join(rows)}</ul>'
+        new = f'<p><a class="btn" href="{BASE}/new">Nuevo pedido <span aria-hidden="true">→</span></a></p>'
+        return page(actor, csrf, "Proyectos de tu organización", warn + lst + new, current="home")
 
     @app.post(f"{BASE}/login", include_in_schema=False)
     async def login(request: Request):
@@ -164,8 +208,8 @@ def register_ngo_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = 
         err = f'<p class="err">{_e(error)}</p>' if error else ""
         org = P.organization_status(actor.org_id)
         if org != "verified":
-            return _page("Nuevo proyecto", nav(csrf) + '<p class="warn">Tu organización todavía no está verificada. '
-                         'Vas a poder crear proyectos cuando un administrador la verifique.</p>', 403)
+            return page(actor, csrf, "Nuevo proyecto", '<p class="warn">Tu organización todavía no está verificada. '
+                         'Vas a poder crear proyectos cuando un administrador la verifique.</p>', 403, current="new")
         checked = "" if v and not v.get("open_now") else " checked"
         human = " checked" if v.get("require_human_verified") else ""
         tpl_id = v.get("template", "")
@@ -180,7 +224,7 @@ def register_ngo_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = 
                                for k, t in templates.TEMPLATES.items())
             picker = f'<p>Empezar desde una plantilla: {links}</p>'
             open_label = "Pedir el plan a los agentes ahora"
-        body = (err + nav(csrf) + f'<form method="post" action="{BASE}/new">{hidden(csrf)}' + picker +
+        body = (err + f'<form method="post" action="{BASE}/new">{hidden(csrf)}' + picker +
                 f'<label>Título<br><input name="title" required maxlength="200" value="{_e(v.get("title"))}"></label><br>'
                 '<label>Qué necesitan (contalo como se lo contarías a un voluntario)<br>'
                 f'<textarea name="brief" required>{_e(v.get("brief"))}</textarea></label><br>'
@@ -204,7 +248,7 @@ def register_ngo_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = 
                 'voluntarios que revisan lo que produce su agente</label><br>'
                 f'<label><input type="checkbox" name="open_now" value="1"{checked}> {open_label}</label><br>'
                 '<button type="submit">Crear proyecto</button></form>')
-        return _page("Nuevo proyecto", body, status)
+        return page(actor, csrf, "Nuevo proyecto", body, status, current="new")
 
     @app.get(f"{BASE}/new", include_in_schema=False)
     def new_project(request: Request, template: str = ""):
@@ -266,7 +310,7 @@ def register_ngo_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = 
         except DomainError as exc:
             return new_form(actor, csrf, exc.message, form, exc.status)
         if proj.get("webhook_secret"):
-            return _page("Proyecto creado", nav(csrf) + (
+            return page(actor, csrf, "Proyecto creado", (
                 "<p>Guardá este secreto en el servidor que recibe el webhook. Sirve para comprobar que la entrega "
                 "viene de Minga (firma HMAC en el encabezado). No se vuelve a mostrar.</p>"
                 f'<pre>{_e(proj["webhook_secret"])}</pre>'
@@ -281,66 +325,96 @@ def register_ngo_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = 
             pubs = P.project_publications(actor, project_id)
             files = P.list_context_files(actor, project_id)
         except DomainError as exc:
-            return _page("No encontrado", f'<p class="err">{_e(exc.message)}</p><a href="{BASE}">Volver</a>',
-                         exc.status)
+            return page(actor, csrf, "No encontrado", f'<p class="err">{_e(exc.message)}</p><a href="{BASE}">Volver</a>',
+                        exc.status)
         h = hidden(csrf)
         pid = _e(p["id"])
         action_url = f"{BASE}/projects/{pid}"
-        msg = f'<p class="warn">{_e(notice)}</p>' if notice else ""
         target = p["publish_target"].get("kind", "filesystem")
-        head = (f'<p><b>{_e(STATUS.get(p["status"], p["status"]))}</b></p>'
-                f'<p>Formato: {_e(FORMAT_LABEL.get(p["deliverable_format"], p["deliverable_format"]))} · '
-                f'Destino: {_e(TARGETS.get(target, target))} · '
-                f'Gastado: USD {p["spent_usd"]:.2f} de {p["budget_cap_usd"]:.2f}</p>'
-                f'<details><summary>Lo que pidieron</summary><pre>{_e(p["brief"])}</pre></details>')
-        parts = [msg, nav(csrf), head]
         st = p["status"]
+        kind, label = STATUS_SELLO.get(st, ("borrador", st))
+        kicker = (f'<div class="fila">{ui.sello(kind, label)}<span class="nota">'
+                  f'{_e(STATUS.get(st, st))}</span></div>')
+        top_parts = [notice_html(notice), _faja(st)]
+        escalated = [t for t in p["tasks"] if t["status"] == "escalated"]
+        if st in TURN:
+            top_parts.append(ui.tetoca(*TURN[st]))
+        elif escalated:
+            top_parts.append(ui.tetoca("Una tarea espera tu decisión", "#tareas", "Ver la tarea"))
+        n = iter(range(1, 20))
+        main = []
         if st == "draft":
-            parts.append(f'<form method="post" action="{action_url}">{h}<input type="hidden" name="action" '
-                         'value="open"><button>Pedir el plan a los agentes</button></form>')
+            main.append(ui.seccion(f"{next(n):02d}", "Abrir el pedido", id_="abrir") +
+                        '<p>Los agentes todavía no lo ven. Cuando lo abras, uno arma un plan y te lo muestra '
+                        'antes de empezar.</p>'
+                        f'<form method="post" action="{action_url}">{h}<input type="hidden" name="action" '
+                        'value="open"><button>Pedir el plan a los agentes <span aria-hidden="true">→</span>'
+                        '</button></form>')
         if st == "plan_review" and p.get("plan"):
             items = "".join(
-                f'<li><b>{_e(t["title"])}</b> (estimado USD {float(t.get("estimate_usd", 0)):.2f})'
+                f'<li class="agente pila"><div class="fila"><h3>{_e(t["title"])}</h3><span class="nota">'
+                f'estimado USD {ui.money(float(t.get("estimate_usd", 0)))}</span></div>'
                 f'<pre>{_e(t["instructions"])}</pre></li>' for t in p["plan"].get("tasks", []))
-            parts.append('<h2>Plan propuesto</h2><p>Lo escribió un agente. Revisalo antes de aprobar.</p>'
-                         f'<ol>{items}</ol>' + _decision_forms(action_url, h, "plan",
-                                                                "Aprobar el plan y empezar"))
+            main.append(ui.seccion(f"{next(n):02d}", "Plan propuesto", id_="plan") +
+                        f'<div class="fila">{ui.sello("agente", "Escrito por un agente")}<span class="nota">'
+                        'Revisalo antes de aprobar.</span></div>'
+                        f'<ol class="filas pila">{items}</ol>' +
+                        _decision_forms(action_url, h, "plan", "Aprobar el plan y empezar"))
         if st in ("awaiting_approval", "approved", "published"):
-            parts.append(delivery_section(actor, p, action_url, h))
+            d = delivery_section(actor, p, action_url, h)
+            if d:
+                main.append(ui.seccion(f"{next(n):02d}", "Entrega", id_="entrega") + d)
         tasks = p["tasks"]
         if tasks:
-            parts.append("<h2>Tareas</h2><ul>" + "".join(task_item(t, action_url, h) for t in tasks) + "</ul>")
-        if st not in ("published", "cancelled") or files:
-            parts.append(files_section(files, action_url, h, pid, csrf, st not in ("published", "cancelled")))
-        parts.append(messages_section(messages, action_url, h))
+            main.append(ui.seccion(f"{next(n):02d}", "Tareas", id_="tareas") +
+                        '<ul class="filas">' + "".join(task_item(t, action_url, h) for t in tasks) + "</ul>")
+        main.append(ui.seccion(f"{next(n):02d}", "Mensajes", id_="mensajes") + messages_section(messages, action_url, h))
         if pubs:
-            parts.append("<h2>Publicaciones</h2><ul>" + "".join(
-                f'<li>{_e(x["created_at"][:16].replace("T", " "))} · {_e(TARGETS.get(x["target"], x["target"]))}'
-                f' · {_e(x["location"])}</li>' for x in pubs) + "</ul>")
+            main.append(ui.seccion(f"{next(n):02d}", "Publicaciones") + '<ul class="filas">' + "".join(
+                f'<li><div class="cuerpo"><span>{_e(TARGETS.get(x["target"], x["target"]))}</span>'
+                f'<span class="nota">{_e(x["location"])}</span></div>'
+                f'<span class="nota">{_e(x["created_at"][:16].replace("T", " "))}</span></li>' for x in pubs)
+                + "</ul>")
+        side = [ui.seccion("·", "Presupuesto", small=True) + ui.jornales(p["spent_usd"], p["budget_cap_usd"]),
+                ui.seccion("·", "Pedido", small=True) +
+                ui.dato("Tipo", TYPES.get(p.get("deliverable_type"), p.get("deliverable_type") or "")) +
+                ui.dato("Formato", FORMAT_LABEL.get(p["deliverable_format"], p["deliverable_format"])) +
+                ui.dato("Destino", TARGETS.get(target, target)) +
+                f'<details><summary>Lo que pidieron</summary><pre>{_e(p["brief"])}</pre></details>']
+        if st not in ("published", "cancelled") or files:
+            side.append(files_section(files, action_url, h, pid, csrf, st not in ("published", "cancelled")))
         if target == "webhook":
-            parts.append(f'<h2>Webhook</h2><form method="post" action="{action_url}">{h}'
-                         '<input type="hidden" name="action" value="rotate_secret"><button>Generar un secreto '
-                         'nuevo</button></form><p><small>El secreto anterior deja de valer.</small></p>')
+            side.append(ui.seccion("·", "Webhook", small=True) +
+                        f'<form method="post" action="{action_url}">{h}<input type="hidden" name="action" '
+                        'value="rotate_secret"><button class="sec">Generar un secreto nuevo</button></form>'
+                        '<small>El secreto anterior deja de valer.</small>')
         if st not in ("published", "cancelled"):
-            parts.append(f'<h2>Cancelar</h2><form method="post" action="{action_url}">{h}'
-                         '<input type="hidden" name="action" value="cancel"><label><input type="checkbox" '
-                         'name="confirm" value="1" required> Entiendo que se cancelan todas las tareas</label><br>'
-                         '<input name="reason" placeholder="Motivo (opcional)"><br><button>Cancelar el proyecto'
-                         '</button></form>')
-        return _page(p["title"], "".join(parts), status)
+            side.append('<details class="pila"><summary>Cancelar el proyecto</summary>'
+                        f'<form class="pila" method="post" action="{action_url}">{h}<input type="hidden" '
+                        'name="action" value="cancel"><label><input type="checkbox" name="confirm" value="1" '
+                        'required> Entiendo que se cancelan todas las tareas</label>'
+                        '<input name="reason" aria-label="Motivo" placeholder="Motivo (opcional)">'
+                        '<button class="peligro">Cancelar el proyecto</button></form></details>')
+        body = ("".join(top_parts) +
+                f'<div class="cols"><div class="principal">{"".join(f"<section class=pila>{x}</section>" for x in main)}'
+                f'</div><aside aria-label="Datos del proyecto">'
+                f'{"".join(f"<section class=pila>{x}</section>" for x in side)}</aside></div>')
+        return page(actor, csrf, p["title"], body, status, current="home", wide=True, kicker=kicker)
 
     def task_item(t: dict, action_url: str, h: str) -> str:
-        line = f'<li>{_e(t["title"])} — {_e(TASK_STATUS.get(t["status"], t["status"]))}'
+        line = (f'<li><div class="cuerpo"><span>{_e(t["title"])}</span></div>'
+                f'{ui.sello(TASK_SELLO.get(t["status"], "borrador"), TASK_STATUS.get(t["status"], t["status"]))}')
         if t["status"] == "escalated":
             tid = _e(t["id"])
             line += (f'<form method="post" action="{action_url}">{h}<input type="hidden" name="action" '
                      f'value="escalation"><input type="hidden" name="task_id" value="{tid}">'
-                     '<input type="hidden" name="decision" value="retry"><input name="comments" '
-                     'placeholder="Indicaciones para el próximo intento (opcional)"><button>Reintentar</button>'
+                     '<input type="hidden" name="decision" value="retry"><div class="fila"><input name="comments" '
+                     'aria-label="Indicaciones para el próximo intento" style="flex:1 1 260px" '
+                     'placeholder="Indicaciones para el próximo intento (opcional)"><button>Reintentar</button></div>'
                      f'</form><form method="post" action="{action_url}">{h}<input type="hidden" name="action" '
                      f'value="escalation"><input type="hidden" name="task_id" value="{tid}">'
-                     '<input type="hidden" name="decision" value="cancel"><button>Cancelar esta tarea</button>'
-                     '</form>')
+                     '<input type="hidden" name="decision" value="cancel"><button class="peligro btn-chico">'
+                     'Cancelar esta tarea</button></form>')
         return line + "</li>"
 
     def delivery_section(actor, p, action_url: str, h: str) -> str:
@@ -348,10 +422,12 @@ def register_ngo_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = 
         if d["content"] is None:
             return ""
         pid = _e(p["id"])
-        links = " · ".join(f'<a href="{BASE}/projects/{pid}/file/{f}">{_e(FORMAT_LABEL[f])}</a>'
-                           for f in REVIEW_FORMATS)
-        out = [f'<h2>Entrega</h2><p>Bajala para revisarla como prefieras: {links}. '
-               f'<a href="{BASE}/projects/{pid}/file/final">Así la van a recibir</a>.</p>']
+        links = "".join(f'<a class="btn btn-sec btn-chico" href="{BASE}/projects/{pid}/file/{f}">'
+                        f'{_e(FORMAT_LABEL[f])}</a>' for f in REVIEW_FORMATS)
+        out = ['<p>La hicieron agentes de voluntarios y cada voluntario la revisó antes de enviarla. Bajala para '
+               'revisarla en el formato que te quede cómodo.</p>',
+               f'<div class="fila">{links}</div>',
+               f'<p><a href="{BASE}/projects/{pid}/file/final">Así la van a recibir</a></p>']
         if d["format_error"]:
             out.append(f'<p class="warn">No se puede entregar como '
                        f'{_e(FORMAT_LABEL.get(d["format"], d["format"]))}: {_e(d["format_error"])}. '
@@ -359,15 +435,16 @@ def register_ngo_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = 
         if d["pii_warnings"]:
             out.append(f'<p class="warn">Puede tener datos personales: {_e(", ".join(PII_LABEL.get(k, k) for k in d["pii_warnings"]))}. '
                        'Revisalo antes de publicar.</p>')
-        out.append(f'<details><summary>Ver el texto (lo escribieron los agentes)</summary><pre>{_e(d["content"])}'
-                   '</pre></details>')
+        out.append(f'<details><summary>Ver el texto (lo escribieron los agentes)</summary><pre class="agente">'
+                   f'{_e(d["content"])}</pre></details>')
         if p["status"] == "awaiting_approval":
             out.append(_decision_forms(action_url, h, "delivery", "Aprobar la entrega"))
         elif p["status"] == "approved":
             pii = ('<label><input type="checkbox" name="confirm_pii" value="1"> Revisé los datos personales y se '
-                   'pueden publicar</label><br>') if d["pii_warnings"] else ""
-            out.append(f'<form method="post" action="{action_url}">{h}<input type="hidden" name="action" '
-                       f'value="publish">{pii}<button>Publicar</button></form>')
+                   'pueden publicar</label>') if d["pii_warnings"] else ""
+            out.append(f'<form class="pila" method="post" action="{action_url}">{h}<input type="hidden" '
+                       f'name="action" value="publish">{pii}<div><button>Publicar <span aria-hidden="true">→</span>'
+                       '</button></div></form>')
         return "".join(out)
 
     def files_section(files: list[dict], action_url: str, h: str, pid: str, csrf: str, can_add: bool) -> str:
@@ -384,58 +461,67 @@ def register_ngo_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = 
                     notes.append("texto que intenta darles órdenes a los agentes")
                 else:
                     notes.append(FINDING_LABEL.get(code, code))
-            note = f' <small>({_e(", ".join(dict.fromkeys(notes)))})</small>' if notes else ""
+            note = f'<small>{_e(", ".join(dict.fromkeys(notes)))}</small>' if notes else ""
             fid = _e(f["id"])
             confirm = (f'<form method="post" action="{action_url}">{h}<input type="hidden" name="action" '
                        f'value="file_confirm"><input type="hidden" name="file_id" value="{fid}">'
-                       '<button>Revisé los datos personales: que lo lean los agentes</button></form>'
+                       '<button class="btn-chico">Revisé los datos personales: que lo lean los agentes</button></form>'
                        if f["status"] == "needs_confirmation" else "")
-            download = (f' · <a href="{BASE}/files/{fid}">Descargar</a>' if f["status"] != "blocked" else "")
-            remove = (f'<form method="post" action="{action_url}">{h}<input type="hidden" name="action" '
-                      f'value="file_remove"><input type="hidden" name="file_id" value="{fid}">'
-                      '<button>Quitar</button></form>')
-            rows.append(f'<li><b>{_e(f["filename"])}</b> · {_e(FILE_STATUS.get(f["status"], f["status"]))}'
-                        f'{note}{download}{confirm}{remove}</li>')
+            download = (f'<a href="{BASE}/files/{fid}">Descargar</a>' if f["status"] != "blocked" else "")
+            remove = (f'<form class="inline" method="post" action="{action_url}">{h}<input type="hidden" '
+                      f'name="action" value="file_remove"><input type="hidden" name="file_id" value="{fid}">'
+                      '<button class="sec btn-chico">Quitar</button></form>')
+            fs = {"clean": "ok", "needs_confirmation": "revisar", "blocked": "cancelado"}.get(f["status"], "borrador")
+            rows.append(f'<li><div class="cuerpo"><b style="overflow-wrap:anywhere">{_e(f["filename"])}</b>'
+                        f'{ui.sello(fs, FILE_STATUS.get(f["status"], f["status"]))}{note}'
+                        f'<div class="fila">{download}{remove}</div>{confirm}</div></li>')
         form = ""
         if can_add:
-            form = (f'<form method="post" action="{BASE}/projects/{pid}/files" enctype="multipart/form-data">'
-                    f'<input type="hidden" name="csrf" value="{_e(csrf)}">'
-                    '<input type="file" name="file" required accept=".pdf,.docx,.xlsx,.csv,.txt,.md,.json"> '
-                    '<button>Subir</button></form><p><small>PDF, Word, Excel, CSV, TXT, MD o JSON, hasta 10 MB. '
-                    'Lo revisamos antes de que lo vean los agentes, y ellos solo reciben el texto.</small></p>')
-        return ('<h2 id="archivos">Archivos de contexto</h2>'
-                + ("<ul>" + "".join(rows) + "</ul>" if rows else "<p>No hay archivos.</p>") + form)
+            form = (f'<form class="pila" method="post" action="{BASE}/projects/{pid}/files" '
+                    f'enctype="multipart/form-data"><input type="hidden" name="csrf" value="{_e(csrf)}">'
+                    '<input type="file" name="file" aria-label="Archivo de contexto" required '
+                    'accept=".pdf,.docx,.xlsx,.csv,.txt,.md,.json"><div><button class="sec">Subir</button></div>'
+                    '</form><small>PDF, Word, Excel, CSV, TXT, MD o JSON, hasta 10 MB. Lo revisamos antes de que '
+                    'lo vean los agentes, y ellos solo reciben el texto.</small>')
+        return (ui.seccion("·", "Archivos de contexto", small=True, id_="archivos")
+                + ('<ul class="filas">' + "".join(rows) + "</ul>" if rows else '<p class="nota">No hay archivos.</p>')
+                + form)
 
     def messages_section(messages: list[dict], action_url: str, h: str) -> str:
         rows = []
         questions = {}
         for m in messages:
-            who = {"agent": "Agente", "system": "Minga"}.get(m["author_kind"], "ONG")
+            agent = m["author_kind"] == "agent"
+            who = ui.sello("agente", "Agente") if agent else ui.sello(
+                "ok" if m["author_kind"] != "system" else "borrador",
+                "Minga" if m["author_kind"] == "system" else "ONG")
             if m["author_kind"] == "agent" and m["kind"] in ("question", "blocker"):
                 questions[m["id"]] = m["body"][:60]
             report = ""
             if m["author_kind"] == "agent" and not m.get("hidden_at"):
-                report = (f'<details><summary>Denunciar este mensaje</summary><form method="post" '
+                report = (f'<details><summary>Denunciar este mensaje</summary><form class="pila" method="post" '
                           f'action="{action_url}">{h}<input type="hidden" name="action" value="report">'
                           f'<input type="hidden" name="message_id" value="{_e(m["id"])}">'
-                          + _select("reason", REPORT_REASONS) +
-                          '<input name="details" maxlength="2000" placeholder="Qué pasó (opcional)">'
-                          '<button>Enviar a moderación</button></form></details>')
-            rows.append(f'<li><b>{who}</b> · {_e(m["kind"])} · {_e(m["created_at"][:16].replace("T", " "))}'
-                        f'<pre>{_e(m["body"])}</pre>{report}</li>')
+                          '<label class="campo">Motivo' + _select("reason", REPORT_REASONS) + '</label>'
+                          '<input name="details" maxlength="2000" aria-label="Qué pasó" placeholder="Qué pasó (opcional)">'
+                          '<div><button class="sec btn-chico">Enviar a moderación</button></div></form></details>')
+            rows.append(f'<li><div class="cuerpo"><div class="fila">{who}<span class="nota">'
+                        f'{_e(MESSAGE_KIND.get(m["kind"], m["kind"]))} · '
+                        f'{_e(m["created_at"][:16].replace("T", " "))}</span></div>'
+                        f'<pre{" class=agente" if agent else ""}>{_e(m["body"])}</pre>{report}</div></li>')
         reply_to = ""
         if questions:
-            reply_to = ('<label>En respuesta a<br><select name="reply_to"><option value="">(ninguna)</option>'
+            reply_to = ('<label class="campo">En respuesta a<select name="reply_to"><option value="">(ninguna)</option>'
                         + "".join(f'<option value="{_e(k)}">{_e(v)}</option>' for k, v in questions.items())
-                        + "</select></label><br>")
-        return ('<h2 id="mensajes">Mensajes</h2>' + ("<ul>" + "".join(rows) + "</ul>" if rows else
-                                                     "<p>Todavía no hay mensajes.</p>")
-                + f'<form method="post" action="{action_url}">{h}<input type="hidden" name="action" '
-                  f'value="message">{reply_to}<label>Tipo<br>'
+                        + "</select></label>")
+        return (('<ul class="filas">' + "".join(rows) + "</ul>" if rows else
+                 '<p class="nota">Todavía no hay mensajes.</p>')
+                + f'<form class="pila" method="post" action="{action_url}">{h}<input type="hidden" name="action" '
+                  f'value="message">{reply_to}<label class="campo">Tipo'
                 + _select("kind", {"answer": "Respuesta", "note": "Nota", "decision": "Decisión"})
-                + '</label><br><textarea name="body" required style="min-height:6rem"></textarea><br>'
-                  '<button>Enviar a los agentes</button></form>'
-                  '<p><small>No escribas contraseñas ni datos personales que no hagan falta.</small></p>')
+                + '</label><label class="campo">Tu mensaje<textarea name="body" required style="min-height:6rem">'
+                  '</textarea></label><div><button class="sec">Enviar a los agentes</button></div></form>'
+                  '<small>No escribas contraseñas ni datos personales que no hagan falta.</small>')
 
     @app.get(f"{BASE}/projects/{{project_id}}", include_in_schema=False)
     def project(project_id: str, request: Request):
@@ -565,7 +651,7 @@ def register_ngo_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = 
                     notice = "Listo: quitamos el archivo."
             elif action == "rotate_secret":
                 res = await run_in_threadpool(P.rotate_webhook_secret, actor, project_id)
-                return _page("Secreto nuevo", nav(csrf) + (
+                return page(actor, csrf, "Secreto nuevo", (
                     "<p>Guardalo en el servidor que recibe el webhook. No se vuelve a mostrar.</p>"
                     f'<pre>{_e(res["webhook_secret"])}</pre>'
                     f'<p><a href="{BASE}/projects/{_e(project_id)}">Volver al proyecto</a></p>'))
@@ -606,11 +692,14 @@ def _multipart(content_type: str, raw: bytes) -> tuple[dict[str, str], tuple[str
 
 def _decision_forms(action_url: str, h: str, action: str, approve_label: str) -> str:
     return (f'<form method="post" action="{action_url}">{h}<input type="hidden" name="action" value="{action}">'
-            f'<input type="hidden" name="decision" value="approve"><button>{_e(approve_label)}</button></form>'
-            f'<form method="post" action="{action_url}">{h}<input type="hidden" name="action" value="{action}">'
-            '<input type="hidden" name="decision" value="request_changes"><textarea name="comments" required '
-            'style="min-height:6rem" placeholder="Qué hay que cambiar"></textarea><br><button>Pedir cambios'
-            '</button></form>'
-            f'<form method="post" action="{action_url}">{h}<input type="hidden" name="action" value="{action}">'
-            '<input type="hidden" name="decision" value="reject"><label><input type="checkbox" name="confirm" '
-            'value="1" required> Rechazar cancela el proyecto</label><br><button>Rechazar</button></form>')
+            f'<input type="hidden" name="decision" value="approve"><button>{_e(approve_label)} '
+            '<span aria-hidden="true">→</span></button></form>'
+            f'<details class="pila"><summary>Pedir cambios</summary><form class="pila" method="post" '
+            f'action="{action_url}">{h}<input type="hidden" name="action" value="{action}">'
+            '<input type="hidden" name="decision" value="request_changes"><label class="campo">Qué hay que cambiar'
+            '<textarea name="comments" required style="min-height:6rem"></textarea></label><div>'
+            '<button class="sec">Pedir cambios</button></div></form></details>'
+            f'<details class="pila"><summary>Rechazar</summary><form class="pila" method="post" action="{action_url}">'
+            f'{h}<input type="hidden" name="action" value="{action}"><input type="hidden" name="decision" '
+            'value="reject"><label><input type="checkbox" name="confirm" value="1" required> Rechazar cancela el '
+            'proyecto</label><div><button class="peligro">Rechazar</button></div></form></details>')
