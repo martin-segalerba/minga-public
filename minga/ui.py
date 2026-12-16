@@ -253,3 +253,15 @@ def register_assets(app: FastAPI) -> None:
             "Cache-Control": "public, max-age=31536000, immutable",
             "X-Content-Type-Options": "nosniff",
             "Cross-Origin-Resource-Policy": "same-origin"})
+
+
+def login_form(action: str, user_label: str) -> str:
+    """Login form shared by the volunteer and NGO areas."""
+    return (f'<form class="pila persona" method="post" action="{_e(action)}">'
+            f'<label class="campo">{_e(user_label)}<input name="login" autocomplete="username" required></label>'
+            '<label class="campo">Contraseña<input name="password" type="password" '
+            'autocomplete="current-password" required></label>'
+            '<label class="campo">Código del segundo factor<input name="code" autocomplete="one-time-code" '
+            'inputmode="text"></label><small style="margin-top:-8px">Solo si lo activaste: el código de tu app de '
+            'autenticación o uno de recuperación.</small>'
+            '<div><button type="submit">Entrar <span aria-hidden="true">→</span></button></div></form>')

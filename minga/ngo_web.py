@@ -101,16 +101,12 @@ def _select(name: str, options: dict, selected: str = "") -> str:
 
 
 def _login_page(error: str = "", status: int = 200):
-    err = f'<p class="err">{_e(error)}</p>' if error else ""
+    err = f'<p class="err" role="alert">{_e(error)}</p>' if error else ""
     return _page("Minga para ONGs", err + (
         '<p>Entrá con tu usuario de Minga y tu contraseña web. Si todavía no tenés contraseña web, creala una '
         'vez con tu token de la API (<code>POST /me/web-login</code>).</p>'
-        f'<form method="post" action="{BASE}/login">'
-        '<label>Usuario (tu ID o email)<br><input name="login" autocomplete="username" required></label><br>'
-        '<label>Contraseña<br><input name="password" type="password" autocomplete="current-password" required>'
-        '</label><br><label>Código de tu app de autenticación o código de recuperación '
-        '(solo si activaste el segundo factor)<br><input name="code" autocomplete="one-time-code"></label><br>'
-        '<button type="submit">Entrar</button></form>'), status)
+        + ui.login_form(f"{BASE}/login", "Usuario (tu ID o email)")), status,
+        kicker=ui.sello("ok", "Para organizaciones"))
 
 
 def register_ngo_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = True, trust_proxy: bool | str = False):
@@ -200,12 +196,13 @@ def register_ngo_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = 
         resp.delete_cookie(COOKIE, path=BASE)
         return resp
 
-    register_second_factor(app, P, BASE, session, COOKIE)
+    register_second_factor(app, P, BASE, session, COOKIE,
+                           top=lambda actor, csrf: top(csrf, "2fa", P.web_me(actor)["name"]))
 
     # ------------------------------------------------------------ new project
     def new_form(actor, csrf, error: str = "", values: dict | None = None, status: int = 200):
         v = values or {}
-        err = f'<p class="err">{_e(error)}</p>' if error else ""
+        err = f'<p class="err" role="alert">{_e(error)}</p>' if error else ""
         org = P.organization_status(actor.org_id)
         if org != "verified":
             return page(actor, csrf, "Nuevo proyecto", '<p class="warn">Tu organización todavía no está verificada. '
@@ -215,39 +212,46 @@ def register_ngo_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = 
         tpl_id = v.get("template", "")
         tpl = templates.TEMPLATES.get(tpl_id)
         if tpl:
-            picker = (f'<p>Plantilla: <strong>{_e(tpl["name"])}</strong>. Completá las preguntas del cuadro. '
-                      f'<a href="{BASE}/new">Empezar sin plantilla</a></p>'
-                      f'<input type="hidden" name="template" value="{_e(tpl_id)}">')
+            picker = (f'<div class="persona pila"><p>Plantilla: <strong>{_e(tpl["name"])}</strong>. Completá las '
+                      f'preguntas del cuadro.</p><p><a href="{BASE}/new">Empezar sin plantilla</a></p>'
+                      f'<input type="hidden" name="template" value="{_e(tpl_id)}"></div>')
             open_label = "Abrir ahora con el plan de la plantilla"
         else:
-            links = " · ".join(f'<a href="{BASE}/new?template={_e(k)}">{_e(t["name"])}</a>'
-                               for k, t in templates.TEMPLATES.items())
-            picker = f'<p>Empezar desde una plantilla: {links}</p>'
+            links = "".join(f'<a class="btn btn-sec btn-chico" href="{BASE}/new?template={_e(k)}">{_e(t["name"])}</a>'
+                            for k, t in templates.TEMPLATES.items())
+            picker = (f'<div class="pila"><p class="nota">Empezar desde una plantilla</p>'
+                      f'<div class="fila">{links}</div></div>')
             open_label = "Pedir el plan a los agentes ahora"
-        body = (err + f'<form method="post" action="{BASE}/new">{hidden(csrf)}' + picker +
-                f'<label>Título<br><input name="title" required maxlength="200" value="{_e(v.get("title"))}"></label><br>'
-                '<label>Qué necesitan (contalo como se lo contarías a un voluntario)<br>'
-                f'<textarea name="brief" required>{_e(v.get("brief"))}</textarea></label><br>'
-                + ("" if tpl else f'<label>Tipo de trabajo<br>'
-                   f'{_select("deliverable_type", TYPES, v.get("deliverable_type", "document"))}</label><br>') +
-                f'<label>Causa (opcional, por ejemplo education)<br><input name="cause" value="{_e(v.get("cause"))}">'
-                '</label><br>'
-                f'<label>En qué formato lo quieren recibir<br>'
-                f'{_select("deliverable_format", FORMAT_LABEL, v.get("deliverable_format", "markdown"))}</label><br>'
-                f'<label>Cómo lo reciben<br>{_select("target", TARGETS, v.get("target", "filesystem"))}</label><br>'
-                f'<label>URL del webhook (solo si elegiste webhook)<br><input name="webhook_url" '
-                f'value="{_e(v.get("webhook_url"))}" placeholder="https://"></label><br>'
-                f'<label>ID de la carpeta de Drive (solo si elegiste Drive)<br><input name="folder_id" '
-                f'value="{_e(v.get("folder_id"))}"></label><br>'
-                f'<label>Qué tan sensible es<br>{_select("sensitivity", SENSITIVITY, v.get("sensitivity", "public"))}'
-                '</label><br><small>Un proyecto interno o con datos personales solo se puede descargar en forma '
-                'privada.</small><br>'
-                f'<label>Tope de gasto en créditos donados (USD)<br><input name="budget_cap_usd" inputmode="decimal" '
-                f'value="{_e(v.get("budget_cap_usd", "50"))}"></label><br>'
+
+        def field(label: str, control: str, hint: str = "") -> str:
+            return (f'<label class="campo">{label}{control}</label>'
+                    + (f'<small style="margin-top:-8px">{hint}</small>' if hint else ""))
+
+        body = (err + f'<form class="pila" method="post" action="{BASE}/new">{hidden(csrf)}' + picker +
+                ui.seccion("01", "Qué necesitan") +
+                field("Título", f'<input name="title" required maxlength="200" value="{_e(v.get("title"))}">') +
+                field("Contalo como se lo contarías a un voluntario",
+                      f'<textarea name="brief" required>{_e(v.get("brief"))}</textarea>') +
+                ("" if tpl else field("Tipo de trabajo",
+                                      _select("deliverable_type", TYPES, v.get("deliverable_type", "document")))) +
+                field("Causa (opcional)", f'<input name="cause" value="{_e(v.get("cause"))}">',
+                      "Por ejemplo education. Ayuda a que lo encuentren voluntarios de esa causa.") +
+                ui.seccion("02", "Cómo lo reciben") +
+                field("Formato", _select("deliverable_format", FORMAT_LABEL, v.get("deliverable_format", "markdown"))) +
+                field("Destino", _select("target", TARGETS, v.get("target", "filesystem"))) +
+                field("URL del webhook (solo si elegiste webhook)",
+                      f'<input name="webhook_url" value="{_e(v.get("webhook_url"))}" placeholder="https://">') +
+                field("ID de la carpeta de Drive (solo si elegiste Drive)",
+                      f'<input name="folder_id" value="{_e(v.get("folder_id"))}">') +
+                field("Qué tan sensible es", _select("sensitivity", SENSITIVITY, v.get("sensitivity", "public")),
+                      "Un proyecto interno o con datos personales solo se puede descargar en forma privada.") +
+                ui.seccion("03", "Presupuesto y quién trabaja") +
+                field("Tope de gasto en créditos donados (USD)",
+                      f'<input name="budget_cap_usd" inputmode="decimal" value="{_e(v.get("budget_cap_usd", "50"))}">') +
                 f'<label><input type="checkbox" name="require_human_verified" value="1"{human}> Que solo trabajen '
-                'voluntarios que revisan lo que produce su agente</label><br>'
-                f'<label><input type="checkbox" name="open_now" value="1"{checked}> {open_label}</label><br>'
-                '<button type="submit">Crear proyecto</button></form>')
+                'voluntarios que revisan lo que produce su agente</label>'
+                f'<label><input type="checkbox" name="open_now" value="1"{checked}> {open_label}</label>'
+                '<div><button type="submit">Crear proyecto <span aria-hidden="true">→</span></button></div></form>')
         return page(actor, csrf, "Nuevo proyecto", body, status, current="new")
 
     @app.get(f"{BASE}/new", include_in_schema=False)

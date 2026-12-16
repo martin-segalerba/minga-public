@@ -209,3 +209,14 @@ def test_turning_on_the_second_factor_ends_other_sessions(world):
     assert world.p.web_authenticate(mine)
     with pytest.raises(Forbidden):
         world.p.web_authenticate(other)
+
+
+def test_login_and_second_factor_pages_use_the_shared_forms(world):
+    _, _, vol, _, _, _, _ = _setup(world)
+    http = _browser(world)
+    for path in ("/approve", "/ngo"):
+        page = http.get(path).text
+        assert 'class="campo"' in page and 'autocomplete="one-time-code"' in page
+    http.post("/approve/login", data={"login": vol.id, "password": PASSWORD})
+    page = http.get("/approve/2fa").text
+    assert '<a href="/approve/2fa" aria-current=page>Segundo factor</a>' in page

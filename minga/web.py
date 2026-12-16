@@ -50,17 +50,16 @@ def _page(title: str, body: str, status: int = 200, *, top: str | None = None, w
     return HTMLResponse(doc, status_code=status, headers=_HEADERS)
 
 
+_base_page = _page
+
+
 def _login_page(error: str = "", status: int = 200) -> HTMLResponse:
-    err = f'<p class="err">{_e(error)}</p>' if error else ""
+    err = f'<p class="err" role="alert">{_e(error)}</p>' if error else ""
     return _page("Aprobar el trabajo de tu agente", err + (
         '<p>Entrá con tu usuario de Minga y la contraseña de aprobación web. Usá otro dispositivo, '
         'por ejemplo tu teléfono, y no guardes esta contraseña donde tu agente pueda leerla.</p>'
-        '<form method="post" action="/approve/login">'
-        '<label>Usuario (tu ID de voluntario o email)<br><input name="login" autocomplete="username" required></label><br>'
-        '<label>Contraseña<br><input name="password" type="password" autocomplete="current-password" required>'
-        '</label><br><label>Código de tu app de autenticación o código de recuperación '
-        '(solo si activaste el segundo factor)<br><input name="code" autocomplete="one-time-code" '
-        'inputmode="text"></label><br><button type="submit">Entrar</button></form>'), status)
+        + ui.login_form("/approve/login", "Usuario (tu ID de voluntario o email)")), status,
+        kicker=ui.sello("agente", "Codo a codo con tu agente"))
 
 
 async def _form(request: Request) -> dict[str, str]:
@@ -91,46 +90,58 @@ def client_ip(request: Request, trust_proxy: bool | str) -> str:
 
 
 def factor_page(P: Platform, actor, csrf, base: str, notice: str = "", status: int = 200,
-                setup: dict | None = None, codes: list[str] | None = None) -> Response:
-    """Second-factor setup page, shared by /approve (volunteers) and /ngo."""
+                setup: dict | None = None, codes: list[str] | None = None, top=None) -> Response:
+    """Second-factor setup page, shared by /approve (volunteers) and /ngo.
+    `top(actor, csrf)` draws the area's header."""
     hidden = f'<input type="hidden" name="csrf" value="{_e(csrf)}">'
-    msg = f'<p class="warn">{_e(notice)}</p>' if notice else ""
+    msg = (f'<p class="{"ok" if notice.startswith("Listo") else "warn"}" role="status">{_e(notice)}</p>'
+           if notice else "")
+
+    def _page(title, body, status=200):
+        return _base_page(title, body, status, top=top(actor, csrf) if top else None)
     keep = ("fuera de la computadora donde corre tu agente" if base == "/approve"
             else "fuera de la computadora que usás para Minga")
     if codes:
         return _page("Segundo factor activado", msg + (
             f"<p>Guardá estos códigos de recuperación en un lugar seguro, {keep}. Cada uno sirve una sola vez "
             "si perdés el teléfono. No se vuelven a mostrar.</p>"
-            "<pre>" + "\n".join(_e(c) for c in codes) + f'</pre><a href="{base}">Seguir</a>'), status)
+            "<pre>" + "\n".join(_e(c) for c in codes) + f'</pre><p><a class="btn" href="{base}">Seguir</a></p>'),
+            status)
     if P.web_me(actor)["second_factor"]:
         left = P.web_recovery_codes_left(actor)
         return _page("Segundo factor", msg + (
+            f'<div class="fila">{ui.sello("ok", "Activado")}</div>'
             f"<p>Está activado. Te quedan {left} códigos de recuperación.</p>"
-            f'<form method="post" action="{base}/2fa">{hidden}<input type="hidden" name="action" '
-            f'value="disable"><label>Código actual para desactivarlo<br><input name="code" required '
-            f'autocomplete="one-time-code"></label><br><button>Desactivar</button></form>'
-            f'<p><a href="{base}">Volver</a></p>'), status)
+            f'<details class="pila"><summary>Desactivarlo</summary><form class="pila" method="post" '
+            f'action="{base}/2fa">{hidden}<input type="hidden" name="action" value="disable">'
+            '<label class="campo">Código actual para desactivarlo<input name="code" required '
+            'autocomplete="one-time-code"></label><div><button class="peligro">Desactivar</button></div></form>'
+            f'</details><p><a href="{base}">Volver</a></p>'), status)
     if setup:
         return _page("Activar el segundo factor", msg + (
             "<p>En tu app de autenticación (por ejemplo Google Authenticator, Aegis o 1Password) agregá una "
             "cuenta con esta clave:</p>"
             f'<pre>{_e(setup["secret"])}</pre><p>O abrí este enlace en el teléfono: '
             f'<a href="{_e(setup["uri"])}">agregar a la app</a></p>'
-            f'<form method="post" action="{base}/2fa">{hidden}<input type="hidden" name="action" '
-            f'value="confirm"><label>Código que muestra la app<br><input name="code" required '
-            f'autocomplete="one-time-code" inputmode="numeric"></label><br><button>Activar</button></form>'),
+            f'<form class="pila" method="post" action="{base}/2fa">{hidden}<input type="hidden" name="action" '
+            'value="confirm"><label class="campo">Código que muestra la app<input name="code" required '
+            'autocomplete="one-time-code" inputmode="numeric"></label><div><button>Activar</button></div></form>'),
             status)
     who = "aprobar en tu nombre" if base == "/approve" else "actuar en nombre de tu organización"
     return _page("Segundo factor", msg + (
         "<p>Con el segundo factor, entrar a esta página pide además un código de tu teléfono. "
         f"Así, aunque alguien sepa tu contraseña, no puede {who}.</p>"
         f'<form method="post" action="{base}/2fa">{hidden}<input type="hidden" name="action" '
-        f'value="begin"><button>Configurar</button></form><p><a href="{base}">Volver</a></p>'), status)
+        f'value="begin"><button>Configurar <span aria-hidden="true">→</span></button></form>'
+        f'<p><a href="{base}">Volver</a></p>'), status)
 
 
-def register_second_factor(app: FastAPI, P: Platform, base: str, session, cookie: str):
+def register_second_factor(app: FastAPI, P: Platform, base: str, session, cookie: str, top=None):
     """GET/POST {base}/2fa for a web area whose `session(request)` returns
-    (actor, csrf) or None."""
+    (actor, csrf) or None. `top(actor, csrf)` draws the area's header."""
+
+    def fp(*a, **kw):
+        return factor_page(*a, top=top, **kw)
 
     def login_redirect():
         return RedirectResponse(base, status_code=303)
@@ -140,7 +151,7 @@ def register_second_factor(app: FastAPI, P: Platform, base: str, session, cookie
         s = session(request)
         if not s:
             return login_redirect()
-        return factor_page(P, *s, base)
+        return fp(P, *s, base)
 
     @app.post(f"{base}/2fa", include_in_schema=False)
     async def second_factor_post(request: Request):
@@ -151,23 +162,23 @@ def register_second_factor(app: FastAPI, P: Platform, base: str, session, cookie
         try:
             form = await _form(request)
         except DomainError as exc:
-            return factor_page(P, actor, csrf, base, exc.message, 413)
+            return fp(P, actor, csrf, base, exc.message, 413)
         if not security.constant_eq(form.get("csrf", ""), csrf):
             return _page("Pedido rechazado", '<p class="err">El formulario venció. Volvé a abrir la página.</p>', 403)
         action = form.get("action", "")
         try:
             if action == "begin":
-                return factor_page(P, actor, csrf, base, setup=await run_in_threadpool(P.web_totp_begin, actor))
+                return fp(P, actor, csrf, base, setup=await run_in_threadpool(P.web_totp_begin, actor))
             if action == "confirm":
                 res = await run_in_threadpool(P.web_totp_confirm, actor, form.get("code", ""),
                                               request.cookies.get(cookie, ""))
-                return factor_page(P, actor, csrf, base, codes=res["recovery_codes"])
+                return fp(P, actor, csrf, base, codes=res["recovery_codes"])
             if action == "disable":
                 await run_in_threadpool(P.web_totp_disable, actor, form.get("code", ""))
-                return factor_page(P, actor, csrf, base, "Listo: el segundo factor quedó desactivado.")
+                return fp(P, actor, csrf, base, "Listo: el segundo factor quedó desactivado.")
         except DomainError as exc:
-            return factor_page(P, actor, csrf, base, exc.message, exc.status)
-        return factor_page(P, actor, csrf, base, "Acción desconocida.", 400)
+            return fp(P, actor, csrf, base, exc.message, exc.status)
+        return fp(P, actor, csrf, base, "Acción desconocida.", 400)
 
 
 def register_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = True, trust_proxy: bool | str = False):
@@ -242,7 +253,8 @@ def register_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = True
         resp.delete_cookie(COOKIE, path="/approve")
         return resp
 
-    register_second_factor(app, P, "/approve", session, COOKIE)
+    register_second_factor(app, P, "/approve", session, COOKIE,
+                           top=lambda actor, csrf: top(actor, csrf, "2fa"))
 
     def detail(actor, csrf, request_id: str, notice: str = "", status: int = 200) -> Response:
         try:
