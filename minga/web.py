@@ -184,7 +184,17 @@ def register_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = True
 
     def logout_form(csrf: str) -> str:
         return (f'<form class="inline" method="post" action="/approve/logout">'
-                f'<input type="hidden" name="csrf" value="{_e(csrf)}"><button>Salir</button></form>')
+                f'<input type="hidden" name="csrf" value="{_e(csrf)}"><button class="sec">Salir</button></form>')
+
+    def top(actor, csrf, current: str = "") -> str:
+        n = len(P.pending_approvals(actor))
+        items = [(f"Para revisar{f' ({n})' if n else ''}", "/approve", current == "home"),
+                 ("Segundo factor", "/approve/2fa", current == "2fa")]
+        who = f'<span class="quien">{_e(P.web_me(actor)["name"])}</span>'
+        return ui.header(items, who + logout_form(csrf), home="/approve")
+
+    def page(actor, csrf, title: str, body: str, status: int = 200, current: str = "", **kw):
+        return _page(title, body, status, top=top(actor, csrf, current), **kw)
 
     @app.get("/approve", include_in_schema=False)
     def approve_home(request: Request):
@@ -194,17 +204,20 @@ def register_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = True
         actor, csrf = s
         items = P.pending_approvals(actor)
         if not items:
-            lst = "<p>No hay borradores esperando tu aprobación.</p>"
+            lst = ('<div class="persona"><p>No hay borradores esperando tu aprobación. Cuando tu agente termine '
+                   'algo, aparece acá.</p></div>')
         else:
-            lst = "<ul>" + "".join(
-                f'<li><a href="/approve/{_e(i["id"])}">{_e(i["title"])}</a> — v{_e(i["draft_version"])} '
-                f'de {_e(i["agent_name"])} · proyecto «{_e(i["project_title"])}»</li>' for i in items) + "</ul>"
+            lst = ('<p class="nota">Tu agente los escribió. Nada llega a la ONG sin que lo apruebes.</p>'
+                   '<ul class="filas">' + "".join(
+                       f'<li><div class="cuerpo"><h3><a href="/approve/{_e(i["id"])}">{_e(i["title"])}</a></h3>'
+                       f'<span class="nota">Proyecto «{_e(i["project_title"])}» · {_e(i["agent_name"])} · '
+                       f'borrador v{_e(i["draft_version"])}</span></div>{ui.sello("revisar", "Te toca")}</li>'
+                       for i in items) + "</ul>")
         me = P.web_me(actor)
         factor = ("" if me["second_factor"] else
                   '<p class="warn">Te recomendamos activar el segundo factor: '
                   '<a href="/approve/2fa">configurarlo</a>.</p>')
-        return _page("Borradores para aprobar",
-                     factor + lst + f'<p><a href="/approve/2fa">Segundo factor</a> {logout_form(csrf)}</p>')
+        return page(actor, csrf, "Borradores para aprobar", factor + lst, current="home")
 
     @app.post("/approve/login", include_in_schema=False)
     async def approve_login(request: Request):
@@ -235,38 +248,58 @@ def register_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = True
         try:
             v = P.approval_view(actor, request_id)
         except DomainError as exc:
-            return _page("No encontrado", f'<p class="err">{_e(exc.message)}</p><a href="/approve">Volver</a>',
-                         exc.status)
+            return page(actor, csrf, "No encontrado",
+                        f'<p class="err">{_e(exc.message)}</p><a href="/approve">Volver</a>', exc.status)
         r, d = v["request"], v["draft"]
-        head = (f'<p><b>{_e(v["task"]["title"])}</b> · proyecto «{_e(v["project"]["title"])}» de '
-                f'{_e(v["project"]["organization"])}<br>Agente: {_e(v["agent"])} · borrador v{_e(r["draft_version"])}</p>'
-                f'<details><summary>Instrucciones de la tarea</summary><pre>{_e(v["task"]["instructions"])}</pre>'
-                f'</details>')
-        msg = f'<p class="warn">{_e(notice)}</p>' if notice else ""
+        intro = (f'<p>Tu agente hizo «{_e(v["task"]["title"])}» para el proyecto «{_e(v["project"]["title"])}» de '
+                 f'{_e(v["project"]["organization"])}. Corregí lo que haga falta acá mismo y aprobalo, o mandale '
+                 'correcciones.</p>')
+        instructions = (ui.seccion("·", "Instrucciones de la tarea", small=True)
+                        + f'<pre>{_e(v["task"]["instructions"])}</pre>')
+        msg = ""
+        if notice:
+            msg = f'<p class="{"ok" if notice.startswith("Listo") else "warn"}" role="status">{_e(notice)}</p>'
         if r["status"] != "pending":
             state = {"approved": "Aprobado y enviado.", "changes_requested": "Le pediste cambios a tu agente.",
                      "superseded": "Hay un pedido más nuevo para esta tarea."}.get(r["status"], r["status"])
-            return _page("Borrador", msg + head + f"<p>{_e(state)}</p><a href=\"/approve\">Volver</a>", status)
+            kind = {"approved": "ok", "changes_requested": "trabajando"}.get(r["status"], "borrador")
+            return page(actor, csrf, "Borrador", msg + intro + f'<div class="persona pila">{ui.sello(kind, state)}'
+                        '<p><a href="/approve">Volver a la lista</a></p></div>' + instructions, status,
+                        current="home")
         newer = (f'<p class="warn">Tu agente guardó una versión más nueva (v{_e(v["newer_version"])}). '
                  f'Pedile que vuelva a pedir aprobación.</p>') if v["newer_version"] else ""
         hidden = f'<input type="hidden" name="csrf" value="{_e(csrf)}">'
         rid = _e(r["id"])
-        downloads = (f'<p>Bajalo para revisarlo como prefieras: <a href="/approve/{rid}/file/docx">Word</a> · '
-                     f'<a href="/approve/{rid}/file/html">página web</a> · <a href="/approve/{rid}/file/text">texto</a>'
-                     f' · <a href="/approve/{rid}/file/markdown">Markdown</a>. La ONG lo recibe como '
-                     f'{_e(v["project"].get("format", "markdown"))}.</p>')
-        body = (msg + head + newer + downloads +
-                f'<h2>Lo que se va a enviar</h2><p>Podés corregirlo acá antes de aprobar.</p>'
-                f'<form method="post" action="/approve/{_e(r["id"])}">{hidden}'
-                f'<input type="hidden" name="decision" value="approve">'
-                f'<textarea name="content">{_e(d["content"] if d else "")}</textarea><br>'
-                f'<button type="submit">Aprobar y enviar a la ONG</button></form>'
-                f'<h2>Pedir cambios</h2><form method="post" action="/approve/{_e(r["id"])}">{hidden}'
-                f'<input type="hidden" name="decision" value="request_changes">'
-                f'<textarea name="feedback" style="min-height:6rem" placeholder="Qué tiene que corregir tu agente">'
-                f'</textarea><br><button type="submit">Mandar correcciones al agente</button></form>'
-                f'<p><a href="/approve">Volver</a> {logout_form(csrf)}</p>')
-        return _page("Revisar borrador", body, status)
+        downloads = "".join(f'<a href="/approve/{rid}/file/{f}">{label}</a>' for f, label in (
+            ("docx", "Bajar Word"), ("html", "Página web"), ("text", "Texto"), ("markdown", "Markdown")))
+        fmt = _e(v["project"].get("format", "markdown"))
+        draft = (ui.seccion("01", "Lo que se va a enviar") +
+                 f'<div class="fila" style="justify-content:space-between">'
+                 f'{ui.sello("agente", "Escrito por tu agente · v" + str(r["draft_version"]))}'
+                 f'<div class="fila">{downloads}</div></div>'
+                 f'<label class="sr" for="borrador">Borrador</label>'
+                 f'<textarea id="borrador" class="agente renglones" name="content" form="aprobar" '
+                 f'style="min-height:22rem">{_e(d["content"] if d else "")}</textarea>'
+                 '<small>El borde punteado marca lo que escribió tu agente. Podés corregirlo acá antes de '
+                 'aprobar.</small>')
+        turn = ('<div class="turno"><div><span class="k">Te toca</span><span class="t">¿Lo mandamos así?</span></div>'
+                f'<form id="aprobar" method="post" action="/approve/{rid}">{hidden}'
+                '<input type="hidden" name="decision" value="approve"><button type="submit" class="ancho">'
+                'Aprobar y enviar a la ONG <span aria-hidden="true">→</span></button></form>'
+                f'<small>Se envía con tus correcciones. La ONG lo recibe como {fmt}.</small></div>')
+        changes = (ui.seccion("02", "Pedirle cambios a tu agente", small=True) +
+                   f'<form class="pila" method="post" action="/approve/{rid}">{hidden}'
+                   '<input type="hidden" name="decision" value="request_changes">'
+                   '<label class="campo" for="correcciones">Qué tiene que corregir</label>'
+                   '<textarea id="correcciones" name="feedback" style="min-height:6rem"></textarea>'
+                   '<div><button type="submit" class="sec">Mandar correcciones al agente</button></div></form>')
+        body = (msg + intro + newer +
+                f'<div class="cols"><div class="principal"><section class="pila">{draft}</section></div>'
+                f'<aside aria-label="Tu decisión">{turn}<section class="pila">{changes}</section>'
+                f'<section class="pila">{instructions}</section></aside></div>')
+        return page(actor, csrf, "Revisar borrador", body, status, current="home", wide=True,
+                    kicker=f'<div class="fila">{ui.sello("revisar", "Te toca revisar")}<span class="nota">'
+                           'Codo a codo con tu agente</span></div>')
 
     @app.get("/approve/{request_id}", include_in_schema=False)
     def approve_detail(request_id: str, request: Request):

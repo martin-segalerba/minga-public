@@ -253,3 +253,21 @@ def test_old_database_gets_new_column(tmp_path):
     db = Database(path)
     cols = {r["name"] for r in db.conn.execute("PRAGMA table_info(submissions)")}
     assert "approval_channel" in cols
+
+
+def test_review_page_marks_the_agent_draft_and_the_volunteer_turn(world):
+    """Layout of /approve (issue #63): the draft is dashed (agent), the
+    approve button is in the maize "your turn" card and submits the edited
+    textarea through form="aprobar"."""
+    _, task, vol, _, agent, _, _ = _setup(world)
+    world.p.save_draft(agent, task["id"], "Capítulo 1")
+    req = world.p.request_approval(agent, task["id"])
+    http = _browser(world)
+    home = _login(http, vol.id).text
+    assert "Para revisar (1)" in home and "s-revisar" in home
+    page = http.get(req["approve_path"]).text
+    assert re.search(r'<textarea id="borrador" class="agente renglones" name="content" form="aprobar"', page)
+    assert '<form id="aprobar" method="post"' in page and '<div class="turno">' in page
+    assert "Escrito por tu agente · v1" in page
+    r = http.post(req["approve_path"], data={"csrf": _csrf(page), "decision": "approve", "content": "Capítulo 1."})
+    assert "Listo: lo aprobaste" in r.text and 'class="ok"' in r.text and "Aprobado y enviado." in r.text

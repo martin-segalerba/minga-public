@@ -93,7 +93,7 @@ def _demo(publish_dir: str | None = None, quiet: bool = False) -> dict:
         for path in sorted(set(re.findall(r'href="(/approve/[0-9a-f]{32})"', phone.get("/approve").text))):
             page = phone.get(path).text
             csrf = re.search(r'name="csrf" value="([^"]+)"', page).group(1)
-            content = html.unescape(re.search(r'<textarea name="content">(.*?)</textarea>', page, re.S).group(1))
+            content = html.unescape(re.search(r'<textarea[^>]*name="content"[^>]*>(.*?)</textarea>', page, re.S).group(1))
             fixed = content + "\n> Revisado por la voluntaria: ajusté el tono para adultos mayores.\n"
             r = phone.post(path, data={"csrf": csrf, "decision": "approve", "content": fixed})
             if r.status_code != 200 or "Listo" not in r.text:

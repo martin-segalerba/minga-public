@@ -138,8 +138,8 @@ CSS = (
     # "Te toca" band: the only place maize fills a block.
     f".tetoca{{background:{MAIZ};border:2px solid {TIERRA};padding:16px 20px;display:flex;flex-wrap:wrap;"
     "justify-content:space-between;align-items:center;gap:14px}"
-    ".tetoca .k{font-size:12px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;display:block}"
-    ".tetoca .t{font-family:'Bricolage Grotesque',sans-serif;font-weight:700;font-size:22px;line-height:1.2}"
+    ".tetoca .k,.turno .k{font-size:12px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;display:block}"
+    ".tetoca .t,.turno .t{font-family:'Bricolage Grotesque',sans-serif;font-weight:700;font-size:22px;line-height:1.2}"
     f".turno{{background:#fff;border:2px solid {TIERRA};border-top:8px solid {MAIZ};padding:18px 20px;"
     "display:flex;flex-direction:column;gap:12px}"
     # Notices.
