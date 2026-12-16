@@ -19,37 +19,34 @@ from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from starlette.concurrency import run_in_threadpool
 
-from . import security
+from . import security, ui
 from .errors import DomainError
 from .platform import Platform
 
 COOKIE = "minga_web"
 MAX_FORM_BYTES = 400_000
 _HEADERS = {
-    "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; "
+    "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; font-src 'self'; "
+                               "form-action 'self'; "
                                "frame-ancestors 'none'; base-uri 'none'",
     "X-Frame-Options": "DENY",
     "Referrer-Policy": "no-referrer",
     "Cache-Control": "no-store",
     "X-Content-Type-Options": "nosniff",
 }
-_CSS = ("body{font-family:system-ui,sans-serif;max-width:46rem;margin:1rem auto;padding:0 1rem;line-height:1.45}"
-        "pre,textarea{width:100%;box-sizing:border-box;white-space:pre-wrap;font:inherit}"
-        "pre{background:#f4f4f4;padding:.8rem;border-radius:6px}textarea{min-height:14rem}"
-        "input,button{font:inherit;padding:.5rem;margin:.25rem 0}button{cursor:pointer}"
-        ".warn{background:#fff3cd;padding:.6rem;border-radius:6px}.err{color:#a00}"
-        "li{margin:.5rem 0}form.inline{display:inline}")
 
 
 def _e(value) -> str:
     return html.escape(str(value if value is not None else ""), quote=True)
 
 
-def _page(title: str, body: str, status: int = 200) -> HTMLResponse:
-    doc = (f'<!doctype html><html lang="es"><head><meta charset="utf-8">'
-           f'<meta name="viewport" content="width=device-width,initial-scale=1">'
-           f"<title>{_e(title)} · Minga</title><style>{_CSS}</style></head><body>"
-           f"<h1>{_e(title)}</h1>{body}</body></html>")
+def _page(title: str, body: str, status: int = 200, *, top: str | None = None, wide: bool = False,
+          kicker: str = "") -> HTMLResponse:
+    """A full page in the shared look (minga/ui.py). `top` replaces the
+    default header; `kicker` goes above the title (a status stamp)."""
+    head = f'<div class="titulo">{kicker}<h1>{_e(title)}</h1></div>'
+    doc = ui.document(title, (top if top is not None else ui.header())
+                      + f'<main class="wrap{"" if wide else " angosto"}">{head}{body}</main>')
     return HTMLResponse(doc, status_code=status, headers=_HEADERS)
 
 

@@ -1,0 +1,255 @@
+"""Shared look for every web page: "Cuaderno de minga" (issue #61).
+
+Approved by Martín on 2026-12-16. Server-rendered, no JavaScript, nothing
+loaded from other origins: the two fonts (Bricolage Grotesque and Inter, SIL
+OFL 1.1, licences next to them in minga/static/fonts) are served by Minga
+itself, so the CSP only gains `font-src 'self'`.
+
+Visual rules the components follow:
+- Square corners, 2 px ink borders, flat fills, no shadows.
+- Dashed border = written by an agent; solid border = decided by a person.
+- Maize marks only what is the viewer's turn to do.
+- Sections are numbered and open with a 3 px rule instead of cards.
+"""
+from __future__ import annotations
+
+import html
+from pathlib import Path
+
+from fastapi import FastAPI
+from fastapi.responses import Response
+
+FONTS_DIR = Path(__file__).parent / "static" / "fonts"
+FONTS = {"bricolage-grotesque-latin.woff2", "inter-latin.woff2"}
+FONT_BASE = "/assets/fonts"
+
+MONTE, MONTE_OSC, MONTE_CLARO = "#1E5C46", "#153F30", "#E6F0EB"
+MAIZ, MAIZ_CLARO, MAIZ_TEXTO = "#E9A42B", "#FBF0DA", "#7A4E07"
+TIERRA, PIEDRA, LINEA, BRASA = "#1B1F1C", "#F5F6F4", "#DCDFDB", "#B4441F"
+SECUNDARIO, AZUL = "#59615C", "#24497A"
+
+
+def _e(value) -> str:
+    return html.escape(str(value if value is not None else ""), quote=True)
+
+
+CSS = (
+    f"@font-face{{font-family:'Bricolage Grotesque';font-style:normal;font-weight:700 800;font-display:swap;"
+    f"src:url({FONT_BASE}/bricolage-grotesque-latin.woff2) format('woff2')}}"
+    f"@font-face{{font-family:'Inter';font-style:normal;font-weight:400 700;font-display:swap;"
+    f"src:url({FONT_BASE}/inter-latin.woff2) format('woff2')}}"
+    "*,*::before,*::after{box-sizing:border-box}"
+    f"html{{background:{PIEDRA};color:{TIERRA}}}"
+    "body{margin:0;font-family:Inter,system-ui,sans-serif;font-size:16px;line-height:1.5}"
+    f"a{{color:{MONTE};text-underline-offset:3px}}a:hover{{color:{MONTE_OSC}}}"
+    f":focus-visible{{outline:3px solid {TIERRA};outline-offset:3px}}"
+    "h1,h2,h3{font-family:'Bricolage Grotesque',Inter,sans-serif;font-weight:800;margin:0}"
+    "h1{font-size:clamp(30px,5vw,44px);line-height:1.05;letter-spacing:-.02em}"
+    "h2{font-size:24px;line-height:1.15}h3{font-size:19px;font-weight:700}"
+    "p{margin:0}ul,ol{margin:0;padding-left:1.2em}li{margin:.35rem 0}"
+    f"small,.nota{{font-size:13px;color:{SECUNDARIO}}}"
+    ".aguayo{height:10px;background:repeating-linear-gradient(90deg,"
+    f"{MONTE} 0 28px,{MAIZ} 28px 34px,{TIERRA} 34px 46px,{MAIZ} 46px 52px,{MONTE_OSC} 52px 80px,"
+    f"{BRASA} 80px 86px)}}"
+    f".top{{background:#fff;border-bottom:2px solid {TIERRA}}}"
+    ".top .in{max-width:1200px;margin:0 auto;padding:12px 20px;display:flex;flex-wrap:wrap;align-items:center;"
+    "gap:12px 24px}"
+    f".marca{{display:flex;align-items:center;gap:10px;text-decoration:none;color:{TIERRA};"
+    "font-family:'Bricolage Grotesque',sans-serif;font-weight:800;font-size:24px;letter-spacing:-.01em}"
+    ".top nav{display:flex;flex-wrap:wrap;gap:6px 20px;flex:1 1 auto}"
+    f".top nav a{{font-weight:500;color:{SECUNDARIO};text-decoration:none;padding:6px 0;"
+    "border-bottom:3px solid transparent}"
+    f".top nav a[aria-current]{{font-weight:700;color:{TIERRA};border-color:{MAIZ}}}"
+    f".quien{{font-size:14px;color:{SECUNDARIO}}}"
+    "main.wrap{max-width:1200px;margin:0 auto;padding:28px 20px 64px;display:flex;flex-direction:column;gap:28px}"
+    "main.angosto{max-width:760px}"
+    ".titulo{display:flex;flex-direction:column;gap:12px}"
+    ".fila{display:flex;flex-wrap:wrap;gap:10px 14px;align-items:center}"
+    ".cols{display:flex;flex-wrap:wrap;gap:40px;align-items:flex-start}"
+    ".cols>.principal{flex:999 1 540px;min-width:0;display:flex;flex-direction:column;gap:36px}"
+    ".cols>aside{flex:1 1 280px;min-width:0;display:flex;flex-direction:column;gap:28px}"
+    ".pila{display:flex;flex-direction:column;gap:14px}"
+    # Section header: number + title over a 3 px rule.
+    f".seccion{{display:flex;align-items:baseline;gap:14px;border-top:3px solid {TIERRA};padding-top:12px}}"
+    f".seccion .n{{font-size:13px;font-weight:700;font-variant-numeric:tabular-nums;color:{SECUNDARIO}}}"
+    ".seccion.chica h2{font-size:20px}"
+    # Buttons and the plain <button> the older forms use.
+    "button,.btn{font:700 15px Inter,sans-serif;border-radius:0;padding:10px 18px;min-height:46px;cursor:pointer;"
+    "display:inline-flex;align-items:center;justify-content:center;gap:6px;text-decoration:none;"
+    f"background:{MONTE};color:#fff;border:2px solid {TIERRA}}}"
+    f"button:hover,.btn:hover{{background:{MONTE_OSC};color:#fff}}"
+    f".btn-sec,button.sec{{background:#fff;color:{TIERRA}}}"
+    f".btn-sec:hover,button.sec:hover{{background:{MONTE_CLARO};color:{TIERRA}}}"
+    f".btn-tinta,button.tinta{{background:{TIERRA};color:#fff}}"
+    f".btn-peligro,button.peligro{{background:#fff;color:{BRASA};border-color:{BRASA}}}"
+    f".btn-peligro:hover,button.peligro:hover{{background:#FBEDE8;color:{BRASA}}}"
+    ".btn-chico,.top button{min-height:38px;padding:6px 14px;font-size:14px}"
+    ".ancho{width:100%}"
+    "form.inline{display:inline}form{margin:0}"
+    # Fields.
+    "label{font-weight:600;font-size:14px}"
+    "input,select,textarea{font:16px Inter,sans-serif;color:inherit;border:2px solid " + TIERRA + ";"
+    "border-radius:0;padding:10px 12px;min-height:46px;background:#fff;max-width:100%}"
+    "input[type=checkbox],input[type=radio]{min-height:0;width:20px;height:20px;accent-color:" + MONTE + ";"
+    "vertical-align:-4px;margin-right:6px}"
+    "input[type=file]{border-style:dashed}"
+    "textarea{width:100%;min-height:14rem;resize:vertical;white-space:pre-wrap}"
+    ".campo{display:flex;flex-direction:column;gap:6px}"
+    ".campo>label{font-size:13px;font-weight:700;letter-spacing:.04em;text-transform:uppercase}"
+    # Text the agents wrote: dashed blue; text a person approved: solid ink.
+    f"pre{{font:15px/1.55 Inter,sans-serif;white-space:pre-wrap;margin:0;background:#fff;"
+    f"border:2px solid {LINEA};padding:12px 14px;overflow-wrap:anywhere}}"
+    f".agente{{border:2px dashed {AZUL};background:#fff;padding:14px 16px}}"
+    f"pre.agente,.agente pre{{border:2px dashed {AZUL}}}.agente pre{{border:0;padding:0}}"
+    f".persona{{border:2px solid {TIERRA};background:#fff;padding:14px 16px}}"
+    f".renglones{{background:#fff repeating-linear-gradient(180deg,transparent 0 27px,{MONTE_CLARO} 27px 28px);"
+    "line-height:28px;font-size:16px}"
+    f"textarea.agente{{border:2px dashed {AZUL};padding:14px 16px}}"
+    # Status stamps.
+    ".sello{display:inline-flex;align-items:center;gap:8px;font:700 12px Inter,sans-serif;letter-spacing:.08em;"
+    "text-transform:uppercase;border:2px solid currentColor;padding:4px 10px;white-space:nowrap;line-height:1.4}"
+    ".sello::before{content:'';width:8px;height:8px;background:currentColor;flex:none}"
+    ".s-borrador{color:#3E4641;border-style:dashed}"
+    f".s-trabajando{{color:{AZUL}}}"
+    f".s-revisar{{color:{MAIZ_TEXTO};background:{MAIZ_CLARO}}}.s-revisar::before{{background:{MAIZ}}}"
+    f".s-ok{{color:{MONTE}}}"
+    f".s-cancelado{{color:#8F3416}}"
+    f".s-agente{{color:{AZUL};border-style:dashed}}"
+    # Progress band.
+    ".faja{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));"
+    "gap:4px}"
+    ".faja li{margin:0;display:flex;flex-direction:column;gap:8px;min-width:0;font-size:13px;font-weight:600}"
+    ".faja li::before{content:'';height:18px;display:block}"
+    f".faja .hecho::before{{background:repeating-linear-gradient(135deg,{MONTE} 0 6px,{MONTE_OSC} 6px 12px);"
+    f"border:2px solid {TIERRA}}}"
+    f".faja .ahora::before{{background:repeating-linear-gradient(135deg,{MAIZ} 0 6px,#F4C368 6px 12px);"
+    f"border:2px solid {TIERRA}}}"
+    f".faja .falta{{color:{SECUNDARIO}}}.faja .falta::before{{background:#fff;border:2px dashed {SECUNDARIO}}}"
+    f".faja .n{{color:{SECUNDARIO};font-variant-numeric:tabular-nums}}"
+    # Budget shown as cells.
+    ".jornales{display:flex;flex-direction:column;gap:8px}"
+    f".jornales .celdas{{display:grid;border:2px solid {TIERRA};background:#fff}}"
+    f".jornales .celdas span{{height:14px;border-right:1px solid {TIERRA}}}"
+    f".jornales .celdas span:last-child{{border-right:0}}.jornales .celdas .g{{background:{MONTE}}}"
+    # Label ........ value rows.
+    ".dato{display:flex;align-items:baseline;gap:8px;font-size:14px}"
+    f".dato .k{{color:{SECUNDARIO}}}.dato .v{{font-weight:600;text-align:right}}"
+    f".dato .p{{flex:1;border-bottom:2px dotted {LINEA};transform:translateY(-4px);min-width:12px}}"
+    # "Te toca" band: the only place maize fills a block.
+    f".tetoca{{background:{MAIZ};border:2px solid {TIERRA};padding:16px 20px;display:flex;flex-wrap:wrap;"
+    "justify-content:space-between;align-items:center;gap:14px}"
+    ".tetoca .k{font-size:12px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;display:block}"
+    ".tetoca .t{font-family:'Bricolage Grotesque',sans-serif;font-weight:700;font-size:22px;line-height:1.2}"
+    f".turno{{background:#fff;border:2px solid {TIERRA};border-top:8px solid {MAIZ};padding:18px 20px;"
+    "display:flex;flex-direction:column;gap:12px}"
+    # Notices.
+    f".warn{{background:{MAIZ_CLARO};border-left:6px solid {MAIZ};padding:12px 14px}}"
+    f".err{{color:#8F3416;background:#FBEDE8;border-left:6px solid {BRASA};padding:12px 14px}}"
+    f".ok{{background:{MONTE_CLARO};border-left:6px solid {MONTE};padding:12px 14px}}"
+    # Lists of rows.
+    ".filas{list-style:none;padding:0;margin:0}"
+    f".filas>li{{margin:0;padding:14px 0;border-bottom:1px solid {LINEA};display:flex;flex-wrap:wrap;"
+    "gap:8px 14px;align-items:center;justify-content:space-between}"
+    ".filas>li>.cuerpo{flex:1 1 320px;min-width:0;display:flex;flex-direction:column;gap:6px}"
+    f"details>summary{{cursor:pointer;font-weight:600;color:{MONTE}}}details[open]>summary{{margin-bottom:10px}}"
+    f"code{{font-size:.92em;background:{MONTE_CLARO};padding:1px 5px}}"
+    f".pie{{border-top:2px solid {TIERRA};background:#fff}}"
+    f".pie .in{{max-width:1200px;margin:0 auto;padding:16px 20px;font-size:14px;color:{SECUNDARIO};"
+    "display:flex;flex-wrap:wrap;justify-content:space-between;gap:8px}"
+    ".sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}"
+    "@media (max-width:600px){main.wrap{padding:20px 16px 48px}.tetoca .t{font-size:19px}}"
+    "@media (prefers-reduced-motion:reduce){*{transition:none!important}}"
+)
+
+LOGO = ('<svg width="30" height="30" viewBox="0 0 40 40" aria-hidden="true" focusable="false">'
+        f'<rect width="40" height="40" fill="{MONTE}"/>'
+        f'<path d="M6 27 13 15 20 27 27 15 34 27" fill="none" stroke="{MAIZ}" stroke-width="4" '
+        'stroke-linejoin="miter"/></svg>')
+
+
+def marca(href: str = "/") -> str:
+    return f'<a class="marca" href="{_e(href)}">{LOGO}<span>minga</span></a>'
+
+
+def header(nav: list[tuple[str, str, bool]] | None = None, right: str = "", home: str = "/") -> str:
+    """Top bar with the woven band. nav items are (label, href, current)."""
+    links = "".join(f'<a href="{_e(h)}"{" aria-current=page" if cur else ""}>{_e(t)}</a>'
+                    for t, h, cur in (nav or []))
+    nav_html = f'<nav aria-label="Principal">{links}</nav>' if links else '<span style="flex:1"></span>'
+    return (f'<header class="top"><div class="aguayo" aria-hidden="true"></div><div class="in">'
+            f'{marca(home)}{nav_html}{right}</div></header>')
+
+
+SELLOS = {"borrador": "s-borrador", "trabajando": "s-trabajando", "revisar": "s-revisar", "ok": "s-ok",
+          "cancelado": "s-cancelado", "agente": "s-agente"}
+
+
+def sello(kind: str, label: str) -> str:
+    return f'<span class="sello {SELLOS.get(kind, "s-borrador")}">{_e(label)}</span>'
+
+
+def faja(steps: list[tuple[str, str]], label: str = "Avance") -> str:
+    """steps: (label, state) with state in hecho | ahora | falta."""
+    items = []
+    for i, (text, state) in enumerate(steps, 1):
+        extra = ' aria-current="step"' if state == "ahora" else ""
+        hidden = {"hecho": "hecho", "ahora": "en curso", "falta": "falta"}.get(state, "")
+        items.append(f'<li class="{_e(state)}"{extra}><span><span class="n">{i:02d}</span> {_e(text)}'
+                     f'<span class="sr"> ({hidden})</span></span></li>')
+    return f'<ol class="faja" aria-label="{_e(label)}">{"".join(items)}</ol>'
+
+
+def jornales(spent: float, cap: float) -> str:
+    """Budget as a strip of cells. Up to 60 dollars each cell is one dollar;
+    above that the strip has 40 cells and each one is cap/40."""
+    cap = max(float(cap), 0.01)
+    spent = max(float(spent), 0.0)
+    cells = int(round(cap)) if cap <= 60 else 40
+    cells = max(cells, 1)
+    per = cap / cells
+    filled = min(cells, int(spent / per + 1e-9)) if spent < cap else cells
+    unit = "un dólar" if abs(per - 1) < 0.01 else f"USD {per:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
+    strip = "".join(f'<span{" class=g" if i < filled else ""}></span>' for i in range(cells))
+    return (f'<div class="jornales"><div class="dato"><span class="k">Gastado</span><span class="p"></span>'
+            f'<span class="v">USD {money(spent)} / {money(cap)}</span></div>'
+            f'<div class="celdas" role="img" aria-label="Gastado USD {money(spent)} de {money(cap)}" '
+            f'style="grid-template-columns:repeat({cells},minmax(0,1fr))">{strip}</div>'
+            f'<small>Cada casilla es {unit} del presupuesto. Lo ponen voluntarios con su propia cuenta.</small></div>')
+
+
+def money(value: float) -> str:
+    return f"{float(value):,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
+
+
+def seccion(num: str, title: str, small: bool = False, id_: str = "") -> str:
+    ident = f' id="{_e(id_)}"' if id_ else ""
+    return (f'<div class="seccion{" chica" if small else ""}"{ident}><span class="n">{_e(num)}</span>'
+            f'<h2>{_e(title)}</h2></div>')
+
+
+def dato(key: str, value: str) -> str:
+    return f'<div class="dato"><span class="k">{_e(key)}</span><span class="p"></span><span class="v">{_e(value)}</span></div>'
+
+
+def tetoca(text: str, href: str, action: str) -> str:
+    return (f'<div class="tetoca"><div><span class="k">Te toca</span><span class="t">{_e(text)}</span></div>'
+            f'<a class="btn btn-tinta" href="{_e(href)}">{_e(action)} <span aria-hidden="true">→</span></a></div>')
+
+
+def document(title: str, body: str, *, head_html: str = "") -> str:
+    return (f'<!doctype html><html lang="es"><head><meta charset="utf-8">'
+            f'<meta name="viewport" content="width=device-width,initial-scale=1">'
+            f'<title>{_e(title)} · Minga</title><style>{CSS}</style>{head_html}</head><body>{body}</body></html>')
+
+
+def register_assets(app: FastAPI) -> None:
+    """Serve the two bundled fonts. Fixed allow-list, long cache."""
+
+    @app.get(f"{FONT_BASE}/{{name}}", include_in_schema=False)
+    def font(name: str):
+        if name not in FONTS:
+            return Response(status_code=404)
+        return Response((FONTS_DIR / name).read_bytes(), media_type="font/woff2", headers={
+            "Cache-Control": "public, max-age=31536000, immutable",
+            "X-Content-Type-Options": "nosniff",
+            "Cross-Origin-Resource-Policy": "same-origin"})

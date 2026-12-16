@@ -694,6 +694,8 @@ def create_app(platform: Platform, rate_per_minute: int = 240, cookie_secure: bo
     def decide_review_sample(sample_id: str, body: SampleDecisionIn, a: Actor = Depends(actor)):
         return P.decide_review_sample(a, sample_id, body.decision, body.notes)
 
+    from .ui import register_assets
+    register_assets(app)
     from .web import register_web
     register_web(app, P, cookie_secure=cookie_secure, trust_proxy=trust_proxy)
     from .ngo_web import register_ngo_web
