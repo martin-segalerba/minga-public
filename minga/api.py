@@ -700,6 +700,8 @@ def create_app(platform: Platform, rate_per_minute: int = 240, cookie_secure: bo
     register_web(app, P, cookie_secure=cookie_secure, trust_proxy=trust_proxy)
     from .ngo_web import register_ngo_web
     register_ngo_web(app, P, cookie_secure=cookie_secure, trust_proxy=trust_proxy)
+    from .landing import register_landing
+    register_landing(app)
 
     return app
 
