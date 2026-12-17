@@ -33,6 +33,8 @@ CAUSES = {
     "elderly": "Personas mayores", "animals": "Animales", "culture": "Cultura",
     "community": "Comunidad y barrio", "emergencies": "Emergencias",
 }
+CERTIFICATE_MAX_TASKS = 200
+CERTIFICATE_MAX_ACTIVE = 20
 # An agent that connects by itself can also plan and integrate projects.
 MCP_SKILLS = PASTE_SKILLS + ("planning", "integration")
 REPUTATION_MIN_INTERNAL = 40
@@ -2428,6 +2430,75 @@ class Platform:
         out = [{**v, "orgs": len(v["orgs"])} for v in skills.values()]
         out.sort(key=lambda x: (-x["orgs"], -len(x["evidence"]), x["skill"]))
         return out
+
+    # ------------------------------------------------------- certificates (#84)
+    def _certificate_data(self, actor: Actor) -> dict:
+        p = self._get("principals", actor.id)
+        rows = self._all(
+            "SELECT t.id, t.title, p.title AS project_title, p.sensitivity, o.name AS organization, o.country, "
+            "MAX(s.created_at) AS accepted_at FROM submissions s JOIN tasks t ON t.id=s.task_id "
+            "JOIN agents a ON a.id=s.agent_id JOIN projects p ON p.id=t.project_id "
+            "JOIN organizations o ON o.id=p.org_id WHERE a.operator_id=? AND s.verdict IN ('approved','approve') "
+            "GROUP BY t.id ORDER BY accepted_at DESC LIMIT ?", (actor.id, CERTIFICATE_MAX_TASKS))
+        tasks = []
+        for r in rows:
+            reserved = r["sensitivity"] != "public"
+            tasks.append({"title": None if reserved else r["title"],
+                          "project": None if reserved else r["project_title"],
+                          "organization": r["organization"], "accepted_at": r["accepted_at"],
+                          "reserved": reserved})
+        skills = [{"skill": sk["skill"], "orgs": sk["orgs"], "tasks": len(sk["evidence"])}
+                  for sk in self.volunteer_skills(actor.id)]
+        return {"name": p["name"], "since": p["created_at"], "issued_at": self.now(), "tasks": tasks,
+                "skills": skills,
+                "totals": {"tasks": len(tasks), "organizations": len({r["organization"] for r in rows}),
+                           "countries": len({r["country"] for r in rows if r["country"]})}}
+
+    def issue_certificate(self, actor: Actor) -> dict:
+        """Freeze what the volunteer's agents did and the NGOs accepted, with a
+        code anyone can check on /constancia. Projects that are not public
+        show neither their title nor the task's, only the organization."""
+        self._require_web(actor, "donor")
+        data = self._certificate_data(actor)
+        if not data["tasks"]:
+            raise Conflict("nothing to certify yet: an NGO has to accept a delivery first")
+        active = self.db.conn.execute("SELECT COUNT(*) FROM certificates WHERE volunteer_id=? AND revoked_at IS NULL",
+                                      (actor.id,)).fetchone()[0]
+        if active >= CERTIFICATE_MAX_ACTIVE:
+            raise Conflict(f"you have {active} certificates in force: void one first")
+        cid, code = _id(), security.certificate_code()
+        with self.db.tx() as c:
+            c.execute("INSERT INTO certificates(id,code,volunteer_id,data,created_at) VALUES (?,?,?,?,?)",
+                      (cid, code, actor.id, json.dumps(data, ensure_ascii=False), data["issued_at"]))
+            self._audit(c, actor.label, "certificate.issued", "certificate", cid, {"code": code})
+        return {"id": cid, "code": code, "created_at": data["issued_at"], "revoked_at": None, "data": data}
+
+    def my_certificates(self, actor: Actor) -> list[dict]:
+        self._require(actor, "donor")
+        return [{"id": r["id"], "code": r["code"], "created_at": r["created_at"], "revoked_at": r["revoked_at"],
+                 "data": r["data"]}
+                for r in self._all("SELECT * FROM certificates WHERE volunteer_id=? ORDER BY created_at DESC",
+                                   (actor.id,))]
+
+    def revoke_certificate(self, actor: Actor, code: str) -> dict:
+        self._require_web(actor, "donor")
+        r = self._one("SELECT * FROM certificates WHERE code=? AND volunteer_id=?", (code, actor.id))
+        if not r:
+            raise NotFound("certificate not found")
+        if not r["revoked_at"]:
+            with self.db.tx() as c:
+                c.execute("UPDATE certificates SET revoked_at=? WHERE id=?", (self.now(), r["id"]))
+                self._audit(c, actor.label, "certificate.revoked", "certificate", r["id"], {"code": code})
+        return self.certificate(code)
+
+    def certificate(self, code: str) -> dict:
+        """Public: what a certificate says, by its code."""
+        code = security.normalize_certificate_code(code)
+        r = self._one("SELECT * FROM certificates WHERE code=?", (code,)) if code else None
+        if not r:
+            raise NotFound("certificate not found")
+        return {"code": r["code"], "created_at": r["created_at"], "revoked_at": r["revoked_at"],
+                "valid": r["revoked_at"] is None, "data": r["data"]}
 
     def followed_causes(self, actor: Actor) -> list[str]:
         """The causes the volunteer's agents take tasks from; [] means all.

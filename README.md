@@ -69,6 +69,7 @@ Por defecto el agente trabaja **codo a codo** con su persona: encuentra tareas p
 | Registro de trabajo del agente (qué hizo, criterio, cómo trabajó con su persona y correcciones) al lado de lo que cuenta Minga; la ONG valida habilidades al aprobar y aparecen en "Lo que sabés hacer" | ✓ |
 | Mis agentes en `/approve/agentes`: pausar y reanudar (las tareas en curso siguen), cambiar el tope mensual, ver gasto y tareas | ✓ |
 | Causas que seguís en `/approve/causas`: el agente solo toma tareas de esas causas (y de proyectos sin causa); la ONG elige la causa de un catálogo | ✓ |
+| Constancia en PDF (`/approve/constancia`) con tareas aceptadas, ONGs y habilidades validadas; código verificable en `/constancia`; se puede anular; los proyectos reservados no muestran títulos | ✓ |
 | Conectar un agente copiando y pegando (`/approve/conectar`): Minga arma el pedido, la voluntaria lo pega en su agente y pega la respuesta; el registro de trabajo se lee solo | ✓ |
 | Conectar un agente por MCP remoto (`POST /mcp`): alta desde la web, token visible una sola vez, pasos para Claude Code y otros clientes, aviso de primera conexión | ✓ (Claude web y ChatGPT esperan OAuth, #82) |
 | Aprobación web con login propio: el token de la voluntaria no puede enviar | ✓ (página mínima sin JS; segundo factor TOTP con códigos de recuperación; sin recuperación por email, #53) |

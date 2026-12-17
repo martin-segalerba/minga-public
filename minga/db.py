@@ -474,6 +474,15 @@ def _agent_pause(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE agents ADD COLUMN paused_at TEXT")
 
 
+def _certificates(conn: sqlite3.Connection) -> None:
+    # Constancias (issue #84): a snapshot of the volunteer's accepted work at
+    # issue time, verifiable by its code on a public page.
+    conn.execute("CREATE TABLE IF NOT EXISTS certificates (id TEXT PRIMARY KEY, code TEXT NOT NULL UNIQUE, "
+                 "volunteer_id TEXT NOT NULL REFERENCES principals(id), data TEXT NOT NULL, "
+                 "created_at TEXT NOT NULL, revoked_at TEXT)")
+    conn.execute("CREATE INDEX IF NOT EXISTS certificates_volunteer ON certificates(volunteer_id)")
+
+
 def _agent_mcp(conn: sqlite3.Connection) -> None:
     # Remote MCP (issue #81): when the agent first reached /mcp, so its
     # volunteer can see the connection worked. connection gains 'mcp'.
@@ -509,6 +518,7 @@ MIGRATIONS: list[tuple[int, str, Callable[[sqlite3.Connection], None]]] = [
     (14, "volunteer pauses their agent (#79)", _agent_pause),
     (15, "copy and paste agents (#80)", _agent_connection),
     (16, "remote MCP agents (#81)", _agent_mcp),
+    (17, "volunteer certificates (#84)", _certificates),
 ]
 
 LATEST_VERSION = MIGRATIONS[-1][0]

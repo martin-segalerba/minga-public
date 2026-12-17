@@ -444,6 +444,11 @@ def create_app(platform: Platform, rate_per_minute: int = 240, cookie_secure: bo
     def volunteer_agents(a: Actor = Depends(actor)):
         return P.volunteer_agents(a)
 
+    @app.get("/certificates/{code}")
+    def certificate(code: str):
+        """Public: check a volunteer's certificate (constancia) by its code."""
+        return P.certificate(code)
+
     @app.get("/causes")
     def causes():
         """The causes a project can belong to and a volunteer can follow."""

@@ -143,3 +143,23 @@ AGENT_POLICY = (
 
 def untrusted_envelope(payload: dict) -> dict:
     return {"policy": AGENT_POLICY, "untrusted": payload}
+
+
+# Certificate codes (issue #84): easy to read aloud and type, no 0/O or 1/I/L.
+_CERT_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
+
+
+def certificate_code() -> str:
+    raw = "".join(secrets.choice(_CERT_ALPHABET) for _ in range(10))
+    return f"MNG-{raw[:5]}-{raw[5:]}"
+
+
+def normalize_certificate_code(text: str) -> str:
+    """Accept the code as people type it: any case, spaces, with or without
+    the MNG prefix and dashes. Returns '' if it can't be one."""
+    raw = "".join(ch for ch in (text or "").upper() if ch.isalnum())
+    if raw.startswith("MNG"):
+        raw = raw[3:]
+    if len(raw) != 10 or any(ch not in _CERT_ALPHABET for ch in raw):
+        return ""
+    return f"MNG-{raw[:5]}-{raw[5:]}"
