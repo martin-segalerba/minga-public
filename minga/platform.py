@@ -907,6 +907,74 @@ class Platform:
             self._audit(c, actor.label, f"agent.{status}", "agent", agent_id, {"reason": reason})
         return self._get("agents", agent_id)
 
+    def _my_agent(self, actor: Actor, agent_id: str) -> dict:
+        self._require(actor, "donor")
+        a = self._one("SELECT * FROM agents WHERE id=?", (agent_id,))
+        if not a or a["operator_id"] != actor.id:
+            raise NotFound("agent not found")
+        return a
+
+    def pause_agent(self, actor: Actor, agent_id: str, paused: bool) -> dict:
+        """The volunteer pauses their agent: it takes no new tasks and keeps
+        the ones it holds. An agent an admin suspended stays suspended."""
+        a = self._my_agent(actor, agent_id)
+        if a["status"] == "suspended":
+            raise Conflict("an admin suspended this agent; only an admin can reactivate it")
+        if bool(a["paused_at"]) == paused:
+            return self._get("agents", agent_id)
+        with self.db.tx() as c:
+            c.execute("UPDATE agents SET paused_at=? WHERE id=?", (self.now() if paused else None, agent_id))
+            self._audit(c, actor.label, "agent.paused" if paused else "agent.resumed", "agent", agent_id)
+        return self._get("agents", agent_id)
+
+    def set_pledge_cap(self, actor: Actor, pledge_id: str, monthly_cap_usd: float) -> dict:
+        """Change the monthly cap of the volunteer's own pledge. The per-task
+        cap comes down with it if it would be higher."""
+        self._require(actor, "donor")
+        p = self._one("SELECT * FROM pledges WHERE id=?", (pledge_id,))
+        if not p or p["donor_id"] != actor.id:
+            raise NotFound("pledge not found")
+        if not 0 < monthly_cap_usd <= 10000:
+            raise Invalid("monthly cap must be between 0 and 10000 USD")
+        per_task = min(p["per_task_cap_usd"], monthly_cap_usd)
+        with self.db.tx() as c:
+            c.execute("UPDATE pledges SET monthly_cap_usd=?, per_task_cap_usd=? WHERE id=?",
+                      (monthly_cap_usd, per_task, pledge_id))
+            self._audit(c, actor.label, "pledge.cap_changed", "pledge", pledge_id,
+                        {"from": p["monthly_cap_usd"], "to": monthly_cap_usd})
+        return self.pledge_view(pledge_id)
+
+    def volunteer_agents(self, actor: Actor) -> list[dict]:
+        """The volunteer's agents with their state, cap and current work."""
+        self._require(actor, "donor")
+        out = []
+        for a in self._all("SELECT * FROM agents WHERE operator_id=? ORDER BY created_at, rowid", (actor.id,)):
+            pledge = self.pledge_view(a["pledge_id"])
+            shared = self.db.conn.execute("SELECT COUNT(*) FROM agents WHERE pledge_id=?",
+                                          (a["pledge_id"],)).fetchone()[0]
+            holding = self.db.conn.execute("SELECT COUNT(*) FROM tasks WHERE claimed_by=? AND status='claimed'",
+                                           (a["id"],)).fetchone()[0]
+            accepted = self.db.conn.execute(
+                "SELECT COUNT(DISTINCT task_id) FROM submissions WHERE agent_id=? AND verdict IN "
+                "('approved','approve')", (a["id"],)).fetchone()[0]
+            if a["status"] == "suspended":
+                state = "suspended"
+            elif pledge["status"] != "active":
+                state = "pledge_" + pledge["status"]
+            elif a["paused_at"]:
+                state = "paused"
+            else:
+                state = "active"
+            out.append({"id": a["id"], "name": a["name"], "supervision": a["supervision"], "state": state,
+                        "capabilities": a["capabilities"], "created_at": a["created_at"],
+                        "last_seen_at": a["last_seen_at"], "paused_at": a["paused_at"], "holding": holding,
+                        "accepted": accepted, "token_expires_at": a.get("token_expires_at"),
+                        "pledge": {"id": pledge["id"], "status": pledge["status"],
+                                   "monthly_cap_usd": pledge["monthly_cap_usd"],
+                                   "per_task_cap_usd": pledge["per_task_cap_usd"],
+                                   "spent_usd": pledge["spent_this_month_usd"], "shared_with": shared - 1}})
+        return out
+
     def rotate_agent_token(self, actor: Actor, agent_id: str) -> str:
         """Issue a new agent token; the old one stops working immediately.
         Tasks the agent holds keep their lease (same agent identity)."""
@@ -1287,6 +1355,8 @@ class Platform:
         """Return None if the agent may claim the task, else the reason."""
         if agent["status"] != "active" or not agent["accepted_code_of_conduct"]:
             return "agent inactive"
+        if agent.get("paused_at"):
+            return "agent paused by its volunteer"
         if pledge["status"] != "active":
             return "pledge not active"
         if org["status"] != "verified":
@@ -2250,6 +2320,7 @@ class Platform:
         month = sum(self.pledge_spent_month(x["id"]) for x in pledges)
         cap = sum(x["monthly_cap_usd"] for x in pledges if x["status"] == "active")
         return {"name": p["name"], "email": p["email"], "email_confirmed": bool(p["email_confirmed_at"]),
+                "agents": self.volunteer_agents(actor),
                 "since": p["created_at"], "second_factor": self.web_me(actor)["second_factor"],
                 "to_review": to_review, "in_progress": in_progress, "delivered": delivered,
                 "skills": self.volunteer_skills(actor.id),

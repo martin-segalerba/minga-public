@@ -20,6 +20,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from starlette.concurrency import run_in_threadpool
 
 from . import security, ui
+from .agents_web import agents_summary, register_agents_web
 from .errors import DomainError
 from .platform import Platform
 
@@ -292,10 +293,11 @@ def profile_body(prof: dict) -> str:
     if not prof["skills"]:
         habilidades.append('<p class="nota">Todavía no hay habilidades validadas. Aparecen cuando una ONG acepta '
                            'una entrega tuya.</p>')
-    cuenta = (ui.seccion("03", "Tu donación este mes", small=True)
+    cuenta = (ui.seccion("03", "Tus agentes", small=True) + agents_summary(prof.get("agents", []))
+              + ui.seccion("04", "Tu donación este mes", small=True)
               + (ui.jornales(m["spent_usd"], m["cap_usd"]) if m["cap_usd"] else
                  '<p class="nota">No tenés un tope activo. Tu agente no toma tareas hasta que lo configures.</p>')
-              + ui.seccion("04", "Tu cuenta", small=True)
+              + ui.seccion("05", "Tu cuenta", small=True)
               + ui.dato("Mail", (prof["email"] or "sin mail") + (" · confirmado" if prof["email_confirmed"] else ""))
               + ui.dato("Voluntario desde", ui.mes(prof["since"]))
               + ui.dato("Segundo factor", "Activado" if prof["second_factor"] else "Sin activar")
@@ -326,6 +328,7 @@ def register_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = True
         n = len(P.pending_approvals(actor))
         items = [(f"Para revisar{f' ({n})' if n else ''}", "/approve", current == "home"),
                  ("Mi perfil", "/approve/perfil", current == "perfil"),
+                 ("Mis agentes", "/approve/agentes", current == "agentes"),
                  ("Segundo factor", "/approve/2fa", current == "2fa")]
         who = f'<span class="quien">{_e(P.web_me(actor)["name"])}</span>'
         return ui.header(items, who + logout_form(csrf), home="/approve")
@@ -364,6 +367,9 @@ def register_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = True
         actor, csrf = s
         return page(actor, csrf, f"Tu minga, {P.web_me(actor)['name']}", profile_body(P.volunteer_profile(actor)),
                     current="perfil", wide=True)
+
+    register_agents_web(app, P, session=session, page=page, form_reader=_form, check_csrf=check_csrf,
+                        login_page=_login_page)
 
     @app.post("/approve/login", include_in_schema=False)
     async def approve_login(request: Request):

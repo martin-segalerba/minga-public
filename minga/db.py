@@ -465,6 +465,15 @@ def _work_records(conn: sqlite3.Connection) -> None:
     conn.execute("CREATE INDEX IF NOT EXISTS idx_validated_skills_volunteer ON validated_skills(volunteer_id)")
 
 
+def _agent_pause(conn: sqlite3.Connection) -> None:
+    # The volunteer pauses their own agent (issue #79): it takes no new tasks
+    # and keeps the ones it holds. Separate from an admin's suspension, which
+    # the volunteer cannot lift.
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(agents)")}
+    if "paused_at" not in cols:
+        conn.execute("ALTER TABLE agents ADD COLUMN paused_at TEXT")
+
+
 MIGRATIONS: list[tuple[int, str, Callable[[sqlite3.Connection], None]]] = [
     (1, "baseline schema", _baseline),
     (2, "submissions.approval_channel (web approval, #25)",
@@ -480,6 +489,7 @@ MIGRATIONS: list[tuple[int, str, Callable[[sqlite3.Connection], None]]] = [
     (11, "corporate sponsors (#12)", _sponsors),
     (12, "web signup with email confirmation (#70)", _web_signup),
     (13, "work records and validated skills (#77)", _work_records),
+    (14, "volunteer pauses their agent (#79)", _agent_pause),
 ]
 
 LATEST_VERSION = MIGRATIONS[-1][0]

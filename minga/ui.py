@@ -169,6 +169,8 @@ CSS = (
     ".habilidad>summary .t{font-family:'Bricolage Grotesque',sans-serif;font-weight:700;font-size:19px}"
     ".habilidad>.pila{margin-top:10px}.agente p,.persona p{margin:0}"
     ".habilidades{margin:0;padding-left:20px}"
+    f".agente-ficha{{border:2px solid {TIERRA};background:#fff;padding:16px 18px}}"
+    ".agente-ficha h3{margin-right:auto}"
     f".validar{{border:2px solid {TIERRA};background:#fff;padding:14px 16px;display:flex;flex-direction:column;gap:10px}}"
     # Legal pages (/terminos, /privacidad, /codigo-de-conducta).
     ".legal{display:flex;flex-direction:column;gap:12px;max-width:70ch}.legal h2{margin-top:18px}"

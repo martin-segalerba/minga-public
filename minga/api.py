@@ -82,6 +82,14 @@ class StatusIn(BaseModel):
     reason: str = ""
 
 
+class PauseIn(BaseModel):
+    paused: bool
+
+
+class CapIn(BaseModel):
+    monthly_cap_usd: float
+
+
 class AgentIn(BaseModel):
     pledge_id: str
     name: str
@@ -418,6 +426,18 @@ def create_app(platform: Platform, rate_per_minute: int = 240, cookie_secure: bo
     @app.post("/agents/{agent_id}/status")
     def agent_status(agent_id: str, body: StatusIn, a: Actor = Depends(actor)):
         return P.set_agent_status(a, agent_id, body.status, body.reason)
+
+    @app.post("/agents/{agent_id}/pause")
+    def pause_agent(agent_id: str, body: PauseIn, a: Actor = Depends(actor)):
+        return P.pause_agent(a, agent_id, body.paused)
+
+    @app.post("/pledges/{pledge_id}/cap")
+    def pledge_cap(pledge_id: str, body: CapIn, a: Actor = Depends(actor)):
+        return P.set_pledge_cap(a, pledge_id, body.monthly_cap_usd)
+
+    @app.get("/volunteer/agents")
+    def volunteer_agents(a: Actor = Depends(actor)):
+        return P.volunteer_agents(a)
 
     @app.post("/agents/{agent_id}/rotate-token")
     def rotate_token(agent_id: str, a: Actor = Depends(actor)):

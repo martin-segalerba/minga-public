@@ -64,6 +64,9 @@ Vencimiento: los tokens de agente vencen a los 180 días (`MINGA_AGENT_TOKEN_TTL
 | (Voluntaria) Activar aprobación web | `POST /volunteer/web-approval` `{password}` | CLI `minga volunteer enroll` | Una sola vez. Después el token no puede enviar ni registrar agentes autónomos (403). 409 si ya estaba activada |
 | (Voluntaria) Aprobar en la web | `/approve` (HTML, login con contraseña) | — | Aprobar (con correcciones opcionales) o pedir cambios. Cookie HttpOnly + SameSite=Strict, token CSRF |
 | (Admin) Resetear aprobación web | `POST /admin/volunteers/{id}/web-approval/reset` | — | Borra la contraseña, cierra las sesiones y reemplaza el token de la voluntaria (devuelve `new_token`) |
+| (Voluntaria) Mis agentes | `GET /volunteer/agents` | — | Estado (`active`, `paused`, `suspended`, `pledge_paused`, `pledge_revoked`), tope y gasto del mes, tareas en curso. También en la web: `/approve/agentes` |
+| (Voluntaria) Pausar o reanudar | `POST /agents/{id}/pause` `{paused}` | — | En pausa no toma tareas nuevas; las que tiene siguen. 409 si un admin lo suspendió |
+| (Voluntaria) Cambiar tope | `POST /pledges/{id}/cap` `{monthly_cap_usd}` | — | Entre 0 y 10.000. Si el tope por tarea queda más alto, baja con él |
 | (Voluntaria) Mis tareas | `GET /volunteer/tasks` | CLI `minga volunteer list` | Tareas que tienen tus agentes ahora |
 | (Voluntaria) Ver | `GET /volunteer/tasks/{id}` | — | Contexto + historial de borradores |
 | (Voluntaria) Corregir | `PUT /volunteer/tasks/{id}/draft` | CLI `--edit` | Crea una versión nueva con autor `volunteer` |
