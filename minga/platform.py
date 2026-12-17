@@ -25,6 +25,14 @@ LEASE_SECONDS = 15 * 60
 SUPERVISED_LEASE_SECONDS = 2 * 60 * 60  # a human is in the loop: give them time
 PASTE_LEASE_SECONDS = 24 * 60 * 60  # copy and paste: the volunteer carries every round by hand
 PASTE_SKILLS = ("writing", "research", "translation", "review")
+# Causes a project can belong to and a volunteer can follow (issue #83).
+CAUSES = {
+    "education": "Educación", "health": "Salud", "environment": "Ambiente", "poverty": "Pobreza y hambre",
+    "housing": "Vivienda", "children": "Infancias y juventudes", "gender": "Género",
+    "human_rights": "Derechos humanos", "disability": "Discapacidad", "migrants": "Migrantes y refugiados",
+    "elderly": "Personas mayores", "animals": "Animales", "culture": "Cultura",
+    "community": "Comunidad y barrio", "emergencies": "Emergencias",
+}
 # An agent that connects by itself can also plan and integrate projects.
 MCP_SKILLS = PASTE_SKILLS + ("planning", "integration")
 REPUTATION_MIN_INTERNAL = 40
@@ -1143,6 +1151,9 @@ class Platform:
             raise Invalid("sensitivity must be public, internal or personal_data")
         if budget_cap_usd <= 0:
             raise Invalid("budget_cap_usd must be > 0")
+        cause = (cause or "").strip() or None
+        if cause and cause not in CAUSES:
+            raise Invalid("cause must be one of: " + ", ".join(CAUSES))
         target = check_target(publish_target or {"kind": "filesystem"})
         formats.check_format(deliverable_format)
         if target["kind"] != "filesystem" and sensitivity != "public":
@@ -1504,7 +1515,8 @@ class Platform:
             return f"task {task['status']}"
         if not set(task["required_skills"]) <= set(agent["capabilities"]):
             return "missing skills"
-        if pledge["causes"] and project["cause"] not in pledge["causes"]:
+        # A project without a cause is open to every volunteer.
+        if pledge["causes"] and project["cause"] and project["cause"] not in pledge["causes"]:
             return "cause not in pledge"
         if pledge["org_allowlist"] and project["org_id"] not in pledge["org_allowlist"]:
             return "organization not in pledge allowlist"
@@ -2417,6 +2429,43 @@ class Platform:
         out.sort(key=lambda x: (-x["orgs"], -len(x["evidence"]), x["skill"]))
         return out
 
+    def followed_causes(self, actor: Actor) -> list[str]:
+        """The causes the volunteer's agents take tasks from; [] means all.
+        With several pledges (set by API) the union, since each agent follows
+        its own."""
+        self._require(actor, "donor")
+        out: set[str] = set()
+        for p in self._all("SELECT causes FROM pledges WHERE donor_id=? AND status<>'revoked'", (actor.id,)):
+            if not p["causes"]:
+                return []
+            out.update(p["causes"])
+        return sorted(out, key=lambda k: list(CAUSES).index(k) if k in CAUSES else len(CAUSES))
+
+    def set_followed_causes(self, actor: Actor, causes: list[str]) -> list[str]:
+        """Pick the causes for every pledge the volunteer has. [] means all
+        causes. Tasks the agents already hold keep going."""
+        self._require(actor, "donor")
+        unknown = sorted({c for c in causes or [] if c not in CAUSES})
+        if unknown:
+            raise Invalid("unknown cause: " + ", ".join(unknown))
+        picked = sorted(set(causes or []), key=list(CAUSES).index)
+        with self.db.tx() as c:
+            rows = c.execute("SELECT id FROM pledges WHERE donor_id=? AND status<>'revoked'", (actor.id,)).fetchall()
+            if not rows:
+                raise Conflict("connect an agent first: causes belong to its monthly pledge")
+            for r in rows:
+                c.execute("UPDATE pledges SET causes=? WHERE id=?", (json.dumps(picked), r["id"]))
+            self._audit(c, actor.label, "pledge.causes_set", "principal", actor.id, {"causes": picked})
+        return picked
+
+    def open_tasks_by_cause(self) -> dict:
+        """How many open tasks each cause has now, for the page where the
+        volunteer picks causes. Key None: projects without a cause."""
+        rows = self._all("SELECT p.cause, COUNT(*) AS n FROM tasks t JOIN projects p ON p.id=t.project_id "
+                         "JOIN organizations o ON o.id=p.org_id WHERE t.status='open' AND o.status='verified' "
+                         "AND p.status IN ('planning','in_progress') GROUP BY p.cause")
+        return {r["cause"]: r["n"] for r in rows}
+
     def volunteer_profile(self, actor: Actor, delivered_limit: int = 10) -> dict:
         """Everything the volunteer's own profile page shows: what waits on
         them first, then the work under way and the work the NGOs accepted,
@@ -2464,6 +2513,8 @@ class Platform:
                 "since": p["created_at"], "second_factor": self.web_me(actor)["second_factor"],
                 "to_review": to_review, "in_progress": in_progress, "delivered": delivered,
                 "skills": self.volunteer_skills(actor.id),
+                "causes": self.followed_causes(actor),
+                "has_pledge": any(x["status"] != "revoked" for x in pledges),
                 "totals": {"tasks_accepted": totals["tasks"], "organizations": totals["orgs"],
                            "countries": totals["countries"], "donated_usd": round(float(spent_total), 2)},
                 "month": {"spent_usd": round(month, 2), "cap_usd": round(cap, 2)}}

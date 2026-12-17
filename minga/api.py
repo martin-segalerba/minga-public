@@ -20,7 +20,7 @@ from .errors import DomainError
 from .notify import mail_from_env
 from .ratelimit import Limiter, MemoryLimiter, limiter_from_env, limiter_key
 from .storage import storage_from_env
-from .platform import Actor, Platform
+from .platform import CAUSES, Actor, Platform
 
 PROTOCOL_VERSION = "0.1"
 
@@ -89,6 +89,10 @@ class PauseIn(BaseModel):
 
 class CapIn(BaseModel):
     monthly_cap_usd: float
+
+
+class CausesIn(BaseModel):
+    causes: list[str] = Field(default_factory=list, max_length=30)
 
 
 class AgentIn(BaseModel):
@@ -439,6 +443,20 @@ def create_app(platform: Platform, rate_per_minute: int = 240, cookie_secure: bo
     @app.get("/volunteer/agents")
     def volunteer_agents(a: Actor = Depends(actor)):
         return P.volunteer_agents(a)
+
+    @app.get("/causes")
+    def causes():
+        """The causes a project can belong to and a volunteer can follow."""
+        return [{"id": k, "label": v} for k, v in CAUSES.items()]
+
+    @app.get("/volunteer/causes")
+    def followed_causes(a: Actor = Depends(actor)):
+        return {"causes": P.followed_causes(a)}
+
+    @app.put("/volunteer/causes")
+    def set_followed_causes(body: CausesIn, a: Actor = Depends(actor)):
+        """[] means every cause. Applies to all the volunteer's pledges."""
+        return {"causes": P.set_followed_causes(a, body.causes)}
 
     @app.post("/agents/{agent_id}/rotate-token")
     def rotate_token(agent_id: str, a: Actor = Depends(actor)):

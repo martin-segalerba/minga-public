@@ -21,7 +21,7 @@ from starlette.concurrency import run_in_threadpool
 
 from . import filescan, security, templates, ui
 from .errors import DomainError
-from .platform import Platform
+from .platform import CAUSES, Platform
 from .web import _e, _form, _page, client_ip, login_error_es, register_second_factor, work_record_html
 
 COOKIE = "minga_ngo"
@@ -236,8 +236,8 @@ def register_ngo_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = 
                       f'<textarea name="brief" required>{_e(v.get("brief"))}</textarea>') +
                 ("" if tpl else field("Tipo de trabajo",
                                       _select("deliverable_type", TYPES, v.get("deliverable_type", "document")))) +
-                field("Causa (opcional)", f'<input name="cause" value="{_e(v.get("cause"))}">',
-                      "Por ejemplo education. Ayuda a que lo encuentren voluntarios de esa causa.") +
+                field("Causa", _select("cause", {"": "Sin causa", **CAUSES}, v.get("cause") or ""),
+                      "Lo ven los voluntarios que siguen esa causa o que no eligieron ninguna. Sin causa, lo ve cualquiera.") +
                 ui.seccion("02", "Cómo lo reciben") +
                 field("Formato", _select("deliverable_format", FORMAT_LABEL, v.get("deliverable_format", "markdown"))) +
                 field("Destino", _select("target", TARGETS, v.get("target", "filesystem"))) +
