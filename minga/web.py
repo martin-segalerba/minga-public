@@ -299,7 +299,8 @@ def profile_body(prof: dict) -> str:
         ev = "".join(
             f'<div class="persona pila"><p><b>{_e(titulo_tarea(e["task_title"]))}</b> · {_e(e["organization"])} · '
             f'{_e(ui.fecha(e["validated_at"]))}</p><p><b>Criterio:</b> {_e(e["criteria"])}</p>'
-            f'<p><b>Con vos:</b> {_e(minga_counts({**e, "approved_version": None}))}</p></div>'
+            f'<p><b>Con vos:</b> {_e(minga_counts({**e, "approved_version": None}))}</p>'
+            + (f'<p><b>Cambio:</b> {_e(cambio(e["change"]))}</p>' if e.get("change") else "") + '</div>'
             for e in sk["evidence"][:3])
         orgs = f"Validada por {sk['orgs']} {'ONG' if sk['orgs'] == 1 else 'ONGs'}"
         habilidades.append(f'<details class="habilidad"><summary><span class="t">{_e(habilidad(sk["skill"]))}'
@@ -307,6 +308,11 @@ def profile_body(prof: dict) -> str:
     if not prof["skills"]:
         habilidades.append('<p class="nota">Todavía no hay habilidades validadas. Aparecen cuando una ONG acepta '
                            'una entrega tuya.</p>')
+    if prof.get("documents"):
+        habilidades.append('<h3>En documentos de las ONGs</h3><ul>' + "".join(
+            f'<li>{x["paragraphs"]} {plural(x["paragraphs"], "párrafo tuyo", "párrafos tuyos")} en «{_e(x["document"])}», de '
+            f'{_e(x["organization"])}. {"Ya está publicado." if x["published"] else "El proyecto sigue en curso."}</li>'
+            for x in prof["documents"]) + '</ul>')
     if prof["totals"]["tasks_accepted"]:
         habilidades.append('<p><a class="btn btn-sec btn-chico" href="/approve/constancia">Sacar una constancia en '
                            'PDF</a></p>')
@@ -322,6 +328,12 @@ def profile_body(prof: dict) -> str:
                  f'<section class="pila">{"".join(habilidades)}</section></div>'
                  f'<aside class="pila" aria-label="Tu cuenta">{cuenta}</aside></div>')
     return "".join(parts)
+
+
+def cambio(ch: dict) -> str:
+    n = ch["paragraphs"]
+    return (f"versión {ch['version']} de «{ch['document']}», sección «{ch['section']}» "
+            f"({n} {'párrafo' if n == 1 else 'párrafos'})")
 
 
 SUGGESTION_ERRORS = {

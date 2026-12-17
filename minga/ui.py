@@ -240,6 +240,11 @@ CSS = (
     f".sugerencia{{white-space:pre-wrap;margin:0;padding:6px 10px;background:{MONTE_CLARO};border:1px solid {LINEA};"
     "font:14px/1.5 ui-monospace,Menlo,Consolas,monospace}"
     ".doc-sec p,.doc-sec ul{margin:.2em 0}.doc-sec h4{margin:.4em 0 0;font-size:16px}"
+    # Who wrote each paragraph (#111): shown on hover, or on focus for keyboard and touch.
+    ".parrafo{position:relative;margin:0 -10px;padding:2px 10px;border-left:3px solid transparent}"
+    f".parrafo:hover,.parrafo:focus-within{{border-left-color:{MAIZ};background:{MAIZ_CLARO};outline:none}}"
+    ".parrafo .quien{display:none;font-size:14px;color:#4A443B;margin:.3em 0 .2em}"
+    ".parrafo:hover .quien,.parrafo:focus-within .quien{display:block}"
     f".tabla{{overflow-x:auto}}.tabla table{{border-collapse:collapse;background:#fff}}"
     f".tabla th,.tabla td{{border:1px solid {LINEA};padding:6px 10px;text-align:left}}"
     "@media (max-width:600px){main.wrap{padding:20px 16px 48px}.tetoca .t{font-size:19px}}"

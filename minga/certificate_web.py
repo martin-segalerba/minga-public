@@ -52,8 +52,18 @@ def _task_line(t: dict) -> str:
 
 
 def _skill_line(sk: dict) -> str:
-    return (f"{habilidad(sk['skill'])}: validada por {_plural(sk['orgs'], 'ONG', 'ONGs')} en "
+    line = (f"{habilidad(sk['skill'])}: validada por {_plural(sk['orgs'], 'ONG', 'ONGs')} en "
             f"{_plural(sk['tasks'], 'tarea', 'tareas')}")
+    ch = sk.get("change")  # certificates issued before #111 have none
+    if ch:
+        line += f". Por ejemplo, la sección «{ch['section']}» de «{ch['document']}», versión {ch['version']}"
+    return line
+
+
+def _doc_line(name: str, d: dict) -> str:
+    where = f"«{d['document']}»" if d["document"] else "un documento reservado"
+    return (f"{_plural(d['paragraphs'], 'párrafo', 'párrafos')} de {name} "
+            f"{'está' if d['paragraphs'] == 1 else 'están'} en {where}, de {d['organization']}.")
 
 
 def _numbers(tot: dict) -> str:
@@ -74,6 +84,9 @@ def certificate_pdf(cert: dict, verify_url: str) -> bytes:
     if d["skills"]:
         blocks.append(("h2", "Habilidades que validaron las ONGs"))
         blocks += [("p", _skill_line(sk)) for sk in d["skills"]]
+    if d.get("documents"):
+        blocks.append(("h2", "Lo que quedó publicado"))
+        blocks += [("p", _doc_line(d["name"], x)) for x in d["documents"]]
     blocks.append(("h2", "Tareas aceptadas"))
     blocks += [("p", _task_line(t)) for t in d["tasks"]]
     if any(t["reserved"] for t in d["tasks"]):
@@ -98,12 +111,14 @@ def certificate_html(cert: dict) -> str:
                  f'{_e(ui.fecha(cert["revoked_at"], larga=True))}. Ya no vale.</p>')
     skills = "".join(f"<li>{_e(_skill_line(sk))}</li>" for sk in d["skills"])
     tasks = "".join(f"<li>{_e(_task_line(t))}</li>" for t in d["tasks"])
+    published = "".join(f"<li>{_e(_doc_line(d['name'], x))}</li>" for x in d.get("documents") or [])
     return (state + f'<div class="fila"><h2>{_e(d["name"])}</h2>{stamp}</div>'
             f'<p>{_e(INTRO.format(name=d["name"]))}</p>'
             + ui.dato("Código", cert["code"]) + ui.dato("En Minga desde", ui.mes(d["since"]))
             + ui.dato("En números", _numbers(d["totals"]))
             + (ui.seccion("01", "Habilidades que validaron las ONGs") + f"<ul>{skills}</ul>" if skills else "")
-            + ui.seccion("02", "Tareas aceptadas") + f"<ul>{tasks}</ul>"
+            + (ui.seccion("02", "Lo que quedó publicado") + f"<ul>{published}</ul>" if published else "")
+            + ui.seccion("03", "Tareas aceptadas") + f"<ul>{tasks}</ul>"
             + '<p class="nota">Lo que dice la constancia es lo que había cuando se emitió. Los proyectos reservados '
               'solo nombran a la ONG.</p>')
 

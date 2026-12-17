@@ -2427,7 +2427,8 @@ class Platform(DocumentsMixin, ProposalsMixin, CommentsMixin):
                                      "sensitivity": r["sensitivity"], "validated_at": r["created_at"],
                                      "criteria": r["criteria"], "rounds": m["rounds"],
                                      "changes_requested": m["changes_requested"],
-                                     "volunteer_edits": m["volunteer_edits"]})
+                                     "volunteer_edits": m["volunteer_edits"],
+                                     "change": self._task_change(r["task_id"])})
         out = [{**v, "orgs": len(v["orgs"])} for v in skills.values()]
         out.sort(key=lambda x: (-x["orgs"], -len(x["evidence"]), x["skill"]))
         return out
@@ -2448,10 +2449,16 @@ class Platform(DocumentsMixin, ProposalsMixin, CommentsMixin):
                           "project": None if reserved else r["project_title"],
                           "organization": r["organization"], "accepted_at": r["accepted_at"],
                           "reserved": reserved})
-        skills = [{"skill": sk["skill"], "orgs": sk["orgs"], "tasks": len(sk["evidence"])}
-                  for sk in self.volunteer_skills(actor.id)]
+        skills = []
+        for sk in self.volunteer_skills(actor.id):
+            change = next((e["change"] for e in sk["evidence"] if e["change"] and e["sensitivity"] == "public"), None)
+            skills.append({"skill": sk["skill"], "orgs": sk["orgs"], "tasks": len(sk["evidence"]),
+                           "change": change and {k: change[k] for k in ("document", "section", "version")}})
+        documents = [{"document": None if x["reserved"] else x["document"], "organization": x["organization"],
+                      "paragraphs": x["paragraphs"]}
+                     for x in self.volunteer_paragraphs(actor.id, published_only=True)]
         return {"name": p["name"], "since": p["created_at"], "issued_at": self.now(), "tasks": tasks,
-                "skills": skills,
+                "skills": skills, "documents": documents,
                 "totals": {"tasks": len(tasks), "organizations": len({r["organization"] for r in rows}),
                            "countries": len({r["country"] for r in rows if r["country"]}),
                            "reviews": self._reviews_done(actor.id)}}
@@ -2581,6 +2588,7 @@ class Platform(DocumentsMixin, ProposalsMixin, CommentsMixin):
                 "since": p["created_at"], "second_factor": self.web_me(actor)["second_factor"],
                 "to_review": to_review, "in_progress": in_progress, "delivered": delivered,
                 "skills": self.volunteer_skills(actor.id),
+                "documents": self.volunteer_paragraphs(actor.id),
                 "causes": self.followed_causes(actor),
                 "has_pledge": any(x["status"] != "revoked" for x in pledges),
                 "totals": {"tasks_accepted": totals["tasks"], "organizations": totals["orgs"],

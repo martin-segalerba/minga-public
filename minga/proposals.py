@@ -157,6 +157,20 @@ class ProposalsMixin:
                     {"proposal_id": prop["id"], "number": rev["number"]})
         return True
 
+    def _task_change(self, task_id: str) -> dict | None:
+        """The concrete change a task left in a document (bet 5, #111): the
+        version, the section and how many paragraphs, so a validated skill
+        points at real work."""
+        r = self.db.conn.execute(
+            "SELECT p.revision_number, p.section_key, p.body, d.title, s.title AS section FROM doc_proposals p "
+            "JOIN documents d ON d.id=p.document_id LEFT JOIN doc_sections s ON s.document_id=p.document_id "
+            "AND s.key=p.section_key WHERE p.task_id=? AND p.status='accepted' ORDER BY p.decided_at DESC LIMIT 1",
+            (task_id,)).fetchone()
+        if not r:
+            return None
+        return {"document": r["title"], "section": r["section"] or r["section_key"], "version": r["revision_number"],
+                "paragraphs": len(docs.blocks(r["body"]))}
+
     def _close_proposal(self, c, submission_id: str, status: str):
         c.execute("UPDATE doc_proposals SET status=?, decided_at=? WHERE submission_id=? AND status IN ('open','reviewed')",
                   (status, self.now(), submission_id))

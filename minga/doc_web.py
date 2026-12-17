@@ -11,6 +11,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import Response
 from starlette.concurrency import run_in_threadpool
 
+from . import documents as docs
 from . import security, ui
 from .errors import DomainError, NotFound
 from .web import _e, _form
@@ -55,19 +56,35 @@ def when(iso: str) -> str:
     return f"{ui.fecha(iso)} {iso[11:16]}" if iso else ""
 
 
-def parrafos(body: str) -> str:
-    """A section's Markdown as plain HTML: paragraphs, lists and subtitles. Everything is escaped."""
+def quien(b: dict) -> str:
+    """Who wrote a paragraph, in one line (bet 5, #111)."""
+    by = b["by"]
+    parts = [f"Lo escribió {'el ' if by.startswith('agente de ') else ''}{by}."]
+    if b.get("verified_by"):
+        parts.append(f"Lo verificó {b['verified_by']}.")
+    if b.get("accepted_by"):
+        parts.append(f"Lo aceptó {b['accepted_by']}.")
+    parts.append(f"Versión {b['version']}, {when(b['at'])}.")
+    return " ".join(parts)
+
+
+def parrafos(body: str, blame: list[dict] | None = None, version_url: str = "") -> str:
+    """A section's Markdown as plain HTML: paragraphs, lists and subtitles. Everything is escaped.
+    With `blame`, each block says who wrote it when you hover over it or focus it."""
     out = []
-    for block in (body or "").replace("\r\n", "\n").split("\n\n"):
-        rows = [r for r in block.split("\n") if r.strip()]
-        if not rows:
-            continue
+    for block in docs.blocks(body):
+        rows = block.split("\n")
         if all(r.lstrip().startswith(("- ", "* ")) for r in rows):
-            out.append("<ul>" + "".join(f"<li>{_e(r.lstrip()[2:])}</li>" for r in rows) + "</ul>")
+            html = "<ul>" + "".join(f"<li>{_e(r.lstrip()[2:])}</li>" for r in rows) + "</ul>"
         elif rows[0].startswith("#") and len(rows) == 1:
-            out.append(f"<h4>{_e(rows[0].lstrip('#').strip())}</h4>")
+            html = f"<h4>{_e(rows[0].lstrip('#').strip())}</h4>"
         else:
-            out.append("<p>" + "<br>".join(_e(r) for r in rows) + "</p>")
+            html = "<p>" + "<br>".join(_e(r) for r in rows) + "</p>"
+        b = blame[len(out)] if blame and len(out) < len(blame) and blame[len(out)]["text"] == block else None
+        if b:
+            link = f' <a href="{version_url}{b["version"]}">Ver esa versión</a>' if version_url else ""
+            html = (f'<div class="parrafo" tabindex="0">{html}<p class="quien">{_e(quien(b))}{link}</p></div>')
+        out.append(html)
     return "".join(out) or '<p class="nota">Todavía vacía.</p>'
 
 
@@ -275,12 +292,15 @@ def register_doc_pages(app: FastAPI, P, *, base: str, session, page, hidden, log
                     open_props.setdefault(x["section_key"], []).append(x)
         editable = v["is_head"] and p["status"] not in ("published", "cancelled")
         rev = v["revision"]
+        blame = P.document_blame(actor, doc_id, rev["number"]) if v["kind"] == "markdown" else {}
         parts = [notice_html(notice),
                  f'<div class="fila"><a href="{base}/projects/{_e(project_id)}">← {_e(p["title"])}</a>'
                  f'<a href="{url(project_id, doc_id, "/history")}">Historial ({v["head_number"]} '
                  f'{"versión" if v["head_number"] == 1 else "versiones"})</a></div>',
                  f'<p class="nota">Versión {rev["number"]}, {_e(when(rev["created_at"]))}, por '
-                 f'{_e(rev["author_label"])}: {_e(rev["message"])}</p>']
+                 f'{_e(rev["author_label"])}: {_e(rev["message"])}'
+                 + (' Pasá el mouse por un párrafo, o tocalo, para ver quién lo escribió.' if blame else '')
+                 + '</p>']
         if not v["is_head"]:
             parts.append(
                 f'<div class="warn pila"><p>Estás viendo la versión {rev["number"]}. La actual es la '
@@ -296,7 +316,8 @@ def register_doc_pages(app: FastAPI, P, *, base: str, session, page, hidden, log
                          'empezá una edición nueva desde la página del proyecto.</p>')
         for s in v["sections"]:
             kind, label = SECTION_SELLO.get(s.get("status", "draft"), SECTION_SELLO["draft"])
-            body = tabla(s["body"]) if v["kind"] == "csv" else parrafos(s["body"])
+            body = (tabla(s["body"]) if v["kind"] == "csv"
+                    else parrafos(s["body"], blame.get(s["key"]), url(project_id, doc_id, "?v=")))
             block = (f'<section class="pila doc-sec" id="s-{_e(s["key"])}"><div class="fila"><h2>{_e(s["title"])}'
                      f'</h2>{ui.sello(kind, label) if v["kind"] == "markdown" else ""}</div>{body}')
             if editable and v["kind"] == "markdown":

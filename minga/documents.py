@@ -51,6 +51,38 @@ def lines(text: str) -> list[str]:
     return (text or "").splitlines()
 
 
+def blocks(body: str) -> list[str]:
+    """A section split the way the page shows it: paragraphs, lists and
+    subtitles, separated by a blank line. Used to say who wrote each one."""
+    out = []
+    for block in (body or "").replace("\r\n", "\n").split("\n\n"):
+        rows = [r for r in block.split("\n") if r.strip()]
+        if rows:
+            out.append("\n".join(r.rstrip() for r in rows))
+    return out
+
+
+def blame(revisions: list[dict]) -> dict[str, list[tuple[str, int]]]:
+    """For each section, its paragraphs and the version that wrote each one,
+    walking the revisions in order. A paragraph that stays the same keeps
+    its version; one that changes takes the version that changed it."""
+    state: dict[str, list[tuple[str, int]]] = {}
+    for rev in revisions:
+        nxt: dict[str, list[tuple[str, int]]] = {}
+        for sec in rev["snapshot"]:
+            old, new = state.get(sec["key"], []), blocks(sec["body"])
+            out: list[tuple[str, int]] = []
+            sm = difflib.SequenceMatcher(a=[t for t, _ in old], b=new, autojunk=False)
+            for op, i1, i2, j1, j2 in sm.get_opcodes():
+                if op == "equal":
+                    out += old[i1:i2]
+                else:
+                    out += [(t, rev["number"]) for t in new[j1:j2]]
+            nxt[sec["key"]] = out
+        state = nxt
+    return state
+
+
 def line_diff(old: str, new: str) -> list[tuple[str, str]]:
     """The change between two texts, line by line: ' ' kept, '+' added, '-' removed."""
     a, b = lines(old), lines(new)
@@ -287,6 +319,60 @@ class DocumentsMixin:
             out.append(item)
             prev = r["snapshot"]
         return list(reversed(out))
+
+    def _revisions_upto(self, doc_id: str, number: int | None = None) -> list[dict]:
+        sql, args = "SELECT * FROM doc_revisions WHERE document_id=?", [doc_id]
+        if number is not None:
+            sql += " AND number<=?"
+            args.append(number)
+        return [self._rev_out(r) for r in self.db.conn.execute(sql + " ORDER BY number", args).fetchall()]
+
+    def _blame(self, doc_id: str, number: int | None = None) -> dict[str, list[dict]]:
+        """Who wrote each paragraph of each section (bet 5, #111): the agent
+        or person, the volunteer who checked it, the NGO person who accepted
+        it, and the version."""
+        revs = self._revisions_upto(doc_id, number)
+        info = {}
+        for r in revs:
+            accepted_by = None
+            if r["proposal_id"]:
+                p = self.db.conn.execute("SELECT decided_by FROM doc_proposals WHERE id=?",
+                                         (r["proposal_id"],)).fetchone()
+                accepted_by = p and self._principal_name(p["decided_by"])
+            operator = None
+            if r["agent_id"]:
+                a = self.db.conn.execute("SELECT operator_id FROM agents WHERE id=?", (r["agent_id"],)).fetchone()
+                operator = a and a["operator_id"]
+            info[r["number"]] = {"version": r["number"], "at": r["created_at"], "by": r["author_label"],
+                                 "agent_id": r["agent_id"], "volunteer_id": operator,
+                                 "verified_by": self._principal_name(r["verified_by"]) or None,
+                                 "accepted_by": accepted_by or None}
+        return {key: [{"text": t, **info[n]} for t, n in rows] for key, rows in blame(revs).items()}
+
+    def document_blame(self, actor, doc_id: str, number: int | None = None) -> dict[str, list[dict]]:
+        d, _ = self._doc_for_member(actor, doc_id)
+        return {} if d["kind"] != "markdown" else self._blame(doc_id, number)
+
+    def volunteer_paragraphs(self, volunteer_id: str, published_only: bool = False) -> list[dict]:
+        """The documents where paragraphs the volunteer's agents wrote are
+        still there today, with how many. Published projects first."""
+        docs_ = self._all(
+            "SELECT DISTINCT d.id, d.title, p.title AS project_title, p.status AS project_status, p.sensitivity, "
+            "o.name AS organization FROM doc_revisions r JOIN agents a ON a.id=r.agent_id "
+            "JOIN documents d ON d.id=r.document_id JOIN projects p ON p.id=d.project_id "
+            "JOIN organizations o ON o.id=p.org_id WHERE a.operator_id=? AND d.kind='markdown'", (volunteer_id,))
+        out = []
+        for d in docs_:
+            if published_only and d["project_status"] != "published":
+                continue
+            n = sum(1 for rows in self._blame(d["id"]).values() for x in rows if x["volunteer_id"] == volunteer_id)
+            if n:
+                out.append({"document": d["title"], "project": d["project_title"],
+                            "organization": d["organization"], "paragraphs": n,
+                            "published": d["project_status"] == "published",
+                            "reserved": d["sensitivity"] != "public"})
+        out.sort(key=lambda x: (not x["published"], -x["paragraphs"], x["document"]))
+        return out
 
     def document_compare(self, actor, doc_id: str, a: int, b: int) -> dict:
         d, _ = self._doc_for_member(actor, doc_id)
