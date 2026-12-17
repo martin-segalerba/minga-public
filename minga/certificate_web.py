@@ -56,9 +56,12 @@ def _skill_line(sk: dict) -> str:
 
 
 def _numbers(tot: dict) -> str:
-    return " · ".join([_plural(tot["tasks"], "tarea aceptada", "tareas aceptadas"),
-                       _plural(tot["organizations"], "ONG", "ONGs"),
-                       _plural(tot["countries"], "país", "países")])
+    parts = [_plural(tot["tasks"], "tarea aceptada", "tareas aceptadas"),
+             _plural(tot["organizations"], "ONG", "ONGs"),
+             _plural(tot["countries"], "país", "países")]
+    if tot.get("reviews"):  # certificates issued before #99 have no count
+        parts.append(_plural(tot["reviews"], "revisión hecha", "revisiones hechas"))
+    return " · ".join(parts)
 
 
 def certificate_pdf(cert: dict, verify_url: str) -> bytes:

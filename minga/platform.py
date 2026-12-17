@@ -952,8 +952,9 @@ class Platform:
             holding = self.db.conn.execute("SELECT COUNT(*) FROM tasks WHERE claimed_by=? AND status='claimed'",
                                            (a["id"],)).fetchone()[0]
             accepted = self.db.conn.execute(
-                "SELECT COUNT(DISTINCT task_id) FROM submissions WHERE agent_id=? AND verdict IN "
-                "('approved','approve')", (a["id"],)).fetchone()[0]
+                "SELECT COUNT(DISTINCT s.task_id) FROM submissions s JOIN tasks t ON t.id=s.task_id "
+                "WHERE s.agent_id=? AND s.verdict IN ('approved','approve') AND t.kind<>'review'",
+                (a["id"],)).fetchone()[0]
             if a["status"] == "suspended":
                 state = "suspended"
             elif pledge["status"] != "active":
@@ -965,7 +966,8 @@ class Platform:
             out.append({"id": a["id"], "name": a["name"], "supervision": a["supervision"], "state": state,
                         "capabilities": a["capabilities"], "created_at": a["created_at"],
                         "last_seen_at": a["last_seen_at"], "paused_at": a["paused_at"], "holding": holding,
-                        "accepted": accepted, "token_expires_at": a.get("token_expires_at"),
+                        "accepted": accepted, "reviews": self._reviews_done(actor.id, a["id"]),
+                        "token_expires_at": a.get("token_expires_at"),
                         "connection": a.get("connection") or "token",
                         "mcp_connected_at": a.get("mcp_connected_at"),
                         "pledge": {"id": pledge["id"], "status": pledge["status"], "shared_with": shared - 1}})
@@ -2363,7 +2365,7 @@ class Platform:
             "MAX(s.created_at) AS accepted_at FROM submissions s JOIN tasks t ON t.id=s.task_id "
             "JOIN agents a ON a.id=s.agent_id JOIN projects p ON p.id=t.project_id "
             "JOIN organizations o ON o.id=p.org_id WHERE a.operator_id=? AND s.verdict IN ('approved','approve') "
-            "GROUP BY t.id ORDER BY accepted_at DESC LIMIT ?", (actor.id, CERTIFICATE_MAX_TASKS))
+            "AND t.kind<>'review' GROUP BY t.id ORDER BY accepted_at DESC LIMIT ?", (actor.id, CERTIFICATE_MAX_TASKS))
         tasks = []
         for r in rows:
             reserved = r["sensitivity"] != "public"
@@ -2376,7 +2378,8 @@ class Platform:
         return {"name": p["name"], "since": p["created_at"], "issued_at": self.now(), "tasks": tasks,
                 "skills": skills,
                 "totals": {"tasks": len(tasks), "organizations": len({r["organization"] for r in rows}),
-                           "countries": len({r["country"] for r in rows if r["country"]})}}
+                           "countries": len({r["country"] for r in rows if r["country"]}),
+                           "reviews": self._reviews_done(actor.id)}}
 
     def issue_certificate(self, actor: Actor) -> dict:
         """Freeze what the volunteer's agents did and the NGOs accepted, with a
@@ -2490,7 +2493,7 @@ class Platform:
                                 "draft_version": None})
         accepted = ("FROM submissions s JOIN tasks t ON t.id=s.task_id JOIN agents a ON a.id=s.agent_id "
                     "JOIN projects p ON p.id=t.project_id JOIN organizations o ON o.id=p.org_id "
-                    "WHERE a.operator_id=? AND s.verdict IN ('approved','approve')")
+                    "WHERE a.operator_id=? AND s.verdict IN ('approved','approve') AND t.kind<>'review'")
         delivered = self._all(
             "SELECT t.id AS task_id, t.title, t.kind, p.title AS project_title, o.name AS organization, "
             f"MAX(s.created_at) AS delivered_at {accepted} GROUP BY t.id ORDER BY delivered_at DESC LIMIT ?",
@@ -2506,7 +2509,18 @@ class Platform:
                 "causes": self.followed_causes(actor),
                 "has_pledge": any(x["status"] != "revoked" for x in pledges),
                 "totals": {"tasks_accepted": totals["tasks"], "organizations": totals["orgs"],
-                           "countries": totals["countries"]}}
+                           "countries": totals["countries"], "reviews": self._reviews_done(actor.id)}}
+
+    def _reviews_done(self, volunteer_id: str, agent_id: str | None = None) -> int:
+        """Cross reviews the volunteer's agents finished. They are real work,
+        but no NGO receives them, so they are counted apart (issue #99)."""
+        sql = ("SELECT COUNT(DISTINCT t.id) FROM submissions s JOIN tasks t ON t.id=s.task_id JOIN agents a "
+               "ON a.id=s.agent_id WHERE a.operator_id=? AND t.kind='review' AND t.status='accepted'")
+        args = [volunteer_id]
+        if agent_id:
+            sql += " AND a.id=?"
+            args.append(agent_id)
+        return self.db.conn.execute(sql, args).fetchone()[0]
 
     def approval_view(self, actor: Actor, request_id: str) -> dict:
         r = self._my_request(actor, request_id)

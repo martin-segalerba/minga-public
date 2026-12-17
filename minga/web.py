@@ -263,6 +263,8 @@ def profile_body(prof: dict) -> str:
     parts.append('<div class="cifras">'
                  + ui.cifra(str(t["tasks_accepted"]), "tareas entregadas", "aceptadas por las ONGs")
                  + ui.cifra(str(t["organizations"]), "ONGs ayudadas", countries)
+                 + (ui.cifra(str(t["reviews"]), "revisiones hechas", "del trabajo de otros voluntarios")
+                    if t.get("reviews") else "")
                  + "</div>")
     review = [_fila(r["title"], f"{r['project_title']} · {r['agent_name']} · borrador v{r['draft_version']}",
                     ui.sello("revisar", "Te toca"), f"/approve/{r['id']}", "Revisar") for r in prof["to_review"]]

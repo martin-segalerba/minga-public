@@ -61,3 +61,33 @@ def test_profile_needs_the_web_login(world):
     assert "Contraseña" in http.get("/approve/perfil").text
     http.cookies.set("minga_web", vtoken)  # an API token is not a web session
     assert "Contraseña" in http.get("/approve/perfil").text
+
+
+def test_reviews_are_counted_apart_from_delivered_work(world):
+    """A cross review is not work an NGO receives (#99)."""
+    from minga.platform import Actor
+    from minga.web import profile_body
+    _, member = world.org()
+    world.manual_project(member)
+    author, _ = world.agent(["writing"])
+    task = world.p.available_tasks(author)[0]
+    world.p.claim(author, task["id"])
+    world.p.submit(author, task["id"], "Texto")
+    _, rtoken = world.p.register_volunteer("Revisora", "rev@example.org")
+    rev = world.p.authenticate(rtoken)
+    pledge = world.p.create_pledge(rev, provider="anthropic", causes=[])
+    _, atoken = world.p.register_agent(rev, pledge_id=pledge["id"], name="revisora", capabilities=["review"],
+                                       accept_code_of_conduct=True, supervision="autonomous")
+    reviewer = world.p.authenticate(atoken)
+    review = next(t for t in world.p.available_tasks(reviewer) if t["kind"] == "review")
+    world.p.claim(reviewer, review["id"])
+    world.p.submit(reviewer, review["id"], json.dumps({"verdict": "approve", "comments": "ok"}))
+
+    web = Actor(kind="volunteer", id=rev.id, channel="web")
+    world.p.enroll_web_approval(rev, "una-clave-larga-de-prueba")
+    prof = world.p.volunteer_profile(web)
+    assert prof["totals"] == {"tasks_accepted": 0, "organizations": 0, "countries": 0, "reviews": 1}
+    assert prof["delivered"] == []
+    assert prof["agents"][0]["accepted"] == 0 and prof["agents"][0]["reviews"] == 1
+    text = profile_body(prof)
+    assert "revisiones hechas" in text

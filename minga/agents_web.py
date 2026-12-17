@@ -40,9 +40,14 @@ def agents_summary(agents: list[dict]) -> str:
     for a in agents:
         kind, label = STATE.get(a["state"], ("borrador", a["state"]))
         rows.append(f'<li><div class="cuerpo"><b>{_e(a["name"])}</b><span class="nota">'
-                    f'{_e(_tasks(a["holding"]))} · {a["accepted"]} entregas aceptadas</span></div>'
+                    f'{_e(_tasks(a["holding"]))} · {a["accepted"]} entregas aceptadas{_reviews(a)}</span></div>'
                     f'{ui.sello(kind, label)}</li>')
     return f'<ul class="filas">{"".join(rows)}</ul><p><a href="/approve/agentes">Ver y pausar tus agentes</a></p>'
+
+
+def _reviews(a: dict) -> str:
+    n = a.get("reviews") or 0
+    return "" if not n else f" · {n} revisión" if n == 1 else f" · {n} revisiones"
 
 
 def _agent_card(a: dict, csrf: str) -> str:
@@ -80,6 +85,7 @@ def _agent_card(a: dict, csrf: str) -> str:
             + ui.dato("Supervisión", SUPERVISION.get(a["supervision"], a["supervision"]))
             + ui.dato("Ahora", _tasks(a["holding"]))
             + ui.dato("Entregas aceptadas", str(a["accepted"]))
+            + (ui.dato("Revisiones hechas", str(a["reviews"])) if a.get("reviews") else "")
             + ui.dato("Habilidades", ", ".join(a["capabilities"]) or "ninguna")
             + ui.dato("Conexión", seen)
             + (f'<p class="nota">{_e(shared.strip())}</p>' if shared else "")
