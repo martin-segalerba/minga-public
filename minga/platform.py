@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Callable
 
-from . import notify, security
+from . import notify, paste, security
 from .db import Database
 from .errors import Conflict, Forbidden, Invalid, NotFound, RateLimited
 from . import classify, filescan, formats, templates
@@ -23,6 +23,8 @@ from .publishers import AI_DISCLOSURE, Bundle, _slug, check_target, drive_from_e
 MAX_ATTEMPTS = 3
 LEASE_SECONDS = 15 * 60
 SUPERVISED_LEASE_SECONDS = 2 * 60 * 60  # a human is in the loop: give them time
+PASTE_LEASE_SECONDS = 24 * 60 * 60  # copy and paste: the volunteer carries every round by hand
+PASTE_SKILLS = ("writing", "research", "translation", "review")
 REPUTATION_MIN_INTERNAL = 40
 REPUTATION_MIN_PERSONAL_DATA = 60
 ROLE_SKILL = {"plan": "planning", "review": "review", "integrate": "integration"}
@@ -969,11 +971,107 @@ class Platform:
                         "capabilities": a["capabilities"], "created_at": a["created_at"],
                         "last_seen_at": a["last_seen_at"], "paused_at": a["paused_at"], "holding": holding,
                         "accepted": accepted, "token_expires_at": a.get("token_expires_at"),
+                        "connection": a.get("connection") or "token",
                         "pledge": {"id": pledge["id"], "status": pledge["status"],
                                    "monthly_cap_usd": pledge["monthly_cap_usd"],
                                    "per_task_cap_usd": pledge["per_task_cap_usd"],
                                    "spent_usd": pledge["spent_this_month_usd"], "shared_with": shared - 1}})
         return out
+
+    # ------------------------------------------------- copy and paste agents
+    def register_paste_agent(self, actor: Actor, *, name: str, capabilities: list[str],
+                             monthly_cap_usd: float | None = None, accept_code_of_conduct: bool = False) -> dict:
+        """An agent that never connects: the volunteer carries the request and
+        the answer by hand. Always supervised. No token is handed out (the
+        stored hash is of a token nobody keeps). Uses the volunteer's active
+        pledge, or opens one with `monthly_cap_usd`."""
+        self._require_web(actor, "donor")
+        name = (name or "").strip()[:60]
+        if len(name) < 2:
+            raise Invalid("name the agent (for example Instinct or Hark)")
+        caps = sorted({c for c in capabilities if c in PASTE_SKILLS})
+        if not caps:
+            raise Invalid("pick at least one skill")
+        pledge = self._one("SELECT * FROM pledges WHERE donor_id=? AND status='active' ORDER BY created_at LIMIT 1",
+                           (actor.id,))
+        if not pledge:
+            cap = monthly_cap_usd or 10.0
+            pledge = self.create_pledge(actor, provider="other", monthly_cap_usd=cap,
+                                        per_task_cap_usd=min(2.0, cap), causes=[])
+        agent, _token = self.register_agent(actor, pledge_id=pledge["id"], name=name, capabilities=caps,
+                                            accept_code_of_conduct=accept_code_of_conduct, supervision="supervised")
+        with self.db.tx() as c:
+            c.execute("UPDATE agents SET connection='paste' WHERE id=?", (agent["id"],))
+        return self._get("agents", agent["id"])
+
+    def _paste_actor(self, actor: Actor, agent_id: str) -> Actor:
+        """Act as the volunteer's copy and paste agent, from their web session."""
+        self._require_web(actor, "donor")
+        a = self._my_agent(actor, agent_id)
+        if a["connection"] != "paste":
+            raise Conflict("this agent connects by itself; it works from its own client")
+        if a["status"] != "active":
+            raise Forbidden("agent suspended")
+        return Actor(kind="agent", id=a["id"], operator_id=actor.id, channel="web")
+
+    def paste_board(self, actor: Actor, agent_id: str) -> dict:
+        """What the paste agent holds now and the tasks it could take."""
+        ag = self._paste_actor(actor, agent_id)
+        held = self._all("SELECT t.id, t.title, t.kind, t.lease_expires_at, p.title AS project_title, "
+                         "o.name AS organization FROM tasks t JOIN projects p ON p.id=t.project_id JOIN "
+                         "organizations o ON o.id=p.org_id WHERE t.claimed_by=? AND t.status='claimed' "
+                         "ORDER BY t.updated_at", (ag.id,))
+        for h in held:
+            h["approval"] = self._one("SELECT id, status FROM approval_requests WHERE task_id=? AND agent_id=? "
+                                      "AND status<>'superseded' ORDER BY rowid DESC LIMIT 1", (h["id"], ag.id))
+        open_ = self.available_tasks(ag)
+        for t in open_:
+            t["organization"] = self._one("SELECT o.name FROM projects p JOIN organizations o ON o.id=p.org_id "
+                                          "WHERE p.id=?", (t["project_id"],))["name"]
+        return {"agent": self._get("agents", ag.id), "held": held, "available": open_}
+
+    def paste_claim(self, actor: Actor, agent_id: str, task_id: str) -> dict:
+        return self.claim(self._paste_actor(actor, agent_id), task_id)
+
+    def paste_request(self, actor: Actor, agent_id: str, task_id: str) -> dict:
+        """The text to paste into the agent, with what the volunteer asked to
+        change if the last round came back with changes."""
+        ag = self._paste_actor(actor, agent_id)
+        t = self._owned_task(ag, task_id)
+        ctx = self._context_for(t)
+        last = self._one("SELECT * FROM approval_requests WHERE task_id=? AND agent_id=? AND status<>'superseded' "
+                         "ORDER BY rowid DESC LIMIT 1", (task_id, ag.id))
+        feedback = [last["feedback"]] if last and last["status"] == "changes_requested" and last["feedback"] else []
+        org = self._one("SELECT o.name FROM projects p JOIN organizations o ON o.id=p.org_id WHERE p.id=?",
+                        (t["project_id"],))["name"]
+        return {"task": {"id": t["id"], "title": t["title"], "kind": t["kind"],
+                         "lease_expires_at": t["lease_expires_at"], "project_title": ctx["untrusted"]["project"]["title"],
+                         "organization": org},
+                "text": paste.build_request(ctx, org, feedback), "round": self._minga_record(task_id, ag.id)["rounds"] + 1,
+                "pending": last if last and last["status"] == "pending" else None,
+                "changes_requested": bool(feedback), "warnings": ctx["warnings"]}
+
+    def paste_answer(self, actor: Actor, agent_id: str, task_id: str, text: str) -> dict:
+        """Store what the agent answered: the draft as the agent's, the work
+        record if it came, and open the volunteer's review of it."""
+        ag = self._paste_actor(actor, agent_id)
+        t = self._owned_task(ag, task_id)
+        draft, record = paste.split_response(text)
+        if len(draft) < 5:
+            raise Invalid("paste the agent's whole answer: the work comes first, then the work record")
+        agent = self._get("agents", ag.id)
+        with self.db.tx() as c:
+            self._insert_draft(c, t, "agent", ag.id, draft, "pegado por su voluntario", channel="paste")
+        saved_record, record_error = None, None
+        if record:
+            try:
+                with self.db.tx() as c:
+                    saved_record = self._store_work_record(c, t, agent, "paste", actor.label, **record)
+            except Invalid as exc:
+                record_error = exc.message
+        approval = self.request_approval(ag, task_id)
+        problem = record_error or (None if record else "missing")
+        return {"approval": approval, "record": saved_record, "record_problem": problem}
 
     def rotate_agent_token(self, actor: Actor, agent_id: str) -> str:
         """Issue a new agent token; the old one stops working immediately.
@@ -1442,8 +1540,11 @@ class Platform:
         return self._get("tasks", task_id)
 
     def _lease_for(self, agent_id: str) -> str:
-        a = self.db.conn.execute("SELECT supervision FROM agents WHERE id=?", (agent_id,)).fetchone()
-        seconds = SUPERVISED_LEASE_SECONDS if a and a["supervision"] == "supervised" else self.lease_seconds
+        a = self.db.conn.execute("SELECT supervision, connection FROM agents WHERE id=?", (agent_id,)).fetchone()
+        if a and a["connection"] == "paste":
+            seconds = PASTE_LEASE_SECONDS
+        else:
+            seconds = SUPERVISED_LEASE_SECONDS if a and a["supervision"] == "supervised" else self.lease_seconds
         return _iso(self.clock() + timedelta(seconds=seconds))
 
     def _owned_task(self, actor: Actor, task_id: str) -> dict:
@@ -2340,6 +2441,8 @@ class Platform:
                                        "status": t["status"]},
                 "project": {"title": p["title"], "organization": org["name"], "format": p["deliverable_format"]},
                 "agent": self._get("agents", r["agent_id"])["name"],
+                "paste_path": (f"/approve/agentes/{r['agent_id']}/tareas/{r['task_id']}"
+                               if self._get("agents", r["agent_id"])["connection"] == "paste" else None),
                 "draft": d, "newer_version": latest["version"] if latest and d and latest["version"] > d["version"]
                 else None, "work": self.work_record(r["task_id"], r["agent_id"])}
 

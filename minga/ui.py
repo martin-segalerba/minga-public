@@ -171,6 +171,8 @@ CSS = (
     ".habilidades{margin:0;padding-left:20px}"
     f".agente-ficha{{border:2px solid {TIERRA};background:#fff;padding:16px 18px}}"
     ".agente-ficha h3{margin-right:auto}"
+    "textarea.pedido{width:100%;font:14px/1.5 ui-monospace,Menlo,monospace;min-height:18rem}"
+    ".pasos{display:flex;flex-direction:column;gap:8px;padding-left:1.4em}"
     f".validar{{border:2px solid {TIERRA};background:#fff;padding:14px 16px;display:flex;flex-direction:column;gap:10px}}"
     # Legal pages (/terminos, /privacidad, /codigo-de-conducta).
     ".legal{display:flex;flex-direction:column;gap:12px;max-width:70ch}.legal h2{margin-top:18px}"

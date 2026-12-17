@@ -21,6 +21,7 @@ from starlette.concurrency import run_in_threadpool
 
 from . import security, ui
 from .agents_web import agents_summary, register_agents_web
+from .paste_web import register_paste_web
 from .errors import DomainError
 from .platform import Platform
 
@@ -370,6 +371,8 @@ def register_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = True
 
     register_agents_web(app, P, session=session, page=page, form_reader=_form, check_csrf=check_csrf,
                         login_page=_login_page)
+    register_paste_web(app, P, session=session, page=page, form_reader=_form, check_csrf=check_csrf,
+                       login_page=_login_page)
 
     @app.post("/approve/login", include_in_schema=False)
     async def approve_login(request: Request):
@@ -416,8 +419,10 @@ def register_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = True
             state = {"approved": "Aprobado y enviado.", "changes_requested": "Le pediste cambios a tu agente.",
                      "superseded": "Hay un pedido más nuevo para esta tarea."}.get(r["status"], r["status"])
             kind = {"approved": "ok", "changes_requested": "trabajando"}.get(r["status"], "borrador")
+            again = (f'<p><a href="{_e(v["paste_path"])}">Copiar el nuevo pedido para tu agente</a></p>'
+                     if r["status"] == "changes_requested" and v.get("paste_path") else "")
             return page(actor, csrf, "Borrador", msg + intro + f'<div class="persona pila">{ui.sello(kind, state)}'
-                        '<p><a href="/approve">Volver a la lista</a></p></div>' + instructions, status,
+                        f'{again}<p><a href="/approve">Volver a la lista</a></p></div>' + instructions, status,
                         current="home")
         newer = (f'<p class="warn">Tu agente guardó una versión más nueva (v{_e(v["newer_version"])}). '
                  f'Pedile que vuelva a pedir aprobación.</p>') if v["newer_version"] else ""
@@ -466,7 +471,12 @@ def register_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = True
         s = session(request)
         if not s:
             return _login_page()
-        return detail(*s, request_id)
+        notice = {"falta": "La respuesta no traía el registro de trabajo. Pedile a tu agente que lo agregue al "
+                           "final y volvé a pegarla, o aprobala igual: la ONG lo va a ver sin registro.",
+                  "incompleto": "El registro de trabajo vino incompleto: tiene que decir qué hizo y con qué "
+                                "criterio, en una oración cada uno. Podés pedir cambios para que lo complete."
+                  }.get(request.query_params.get("registro", ""), "")
+        return detail(*s, request_id, notice)
 
     @app.get("/approve/{request_id}/file/{fmt}", include_in_schema=False)
     def approve_file(request_id: str, fmt: str, request: Request):
@@ -503,6 +513,10 @@ def register_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = True
                                     form.get("content") if decision == "approve" else None)
         except DomainError as exc:
             return detail(actor, csrf, request_id, exc.message, exc.status)
+        if decision == "request_changes":
+            paste_path = P.approval_view(actor, request_id).get("paste_path")
+            if paste_path:  # copy and paste: the volunteer carries the corrections to the agent
+                return RedirectResponse(paste_path, status_code=303)
         notice = ("Listo: lo aprobaste y se envió a revisión cruzada." if decision == "approve"
                   else "Listo: tu agente va a recibir tus correcciones.")
         return detail(actor, csrf, request_id, notice)

@@ -35,7 +35,7 @@ def agents_summary(agents: list[dict]) -> str:
     """The short version for the profile's side column."""
     if not agents:
         return ('<p class="nota">Todavía no conectaste ningún agente.</p>'
-                '<p><a href="/approve/agentes">Ver cómo conectar uno</a></p>')
+                '<p><a href="/approve/conectar">Conectar un agente</a></p>')
     rows = []
     for a in agents:
         kind, label = STATE.get(a["state"], ("borrador", a["state"]))
@@ -73,7 +73,13 @@ def _agent_card(a: dict, csrf: str) -> str:
            f'<input name="monthly_cap_usd" inputmode="decimal" value="{_e(ui.money(p["monthly_cap_usd"]))}" '
            'required style="max-width:9rem"></label><button class="sec btn-chico">Guardar tope</button></form>'
            if a["state"] != "suspended" and p["status"] != "revoked" else "")
-    seen = f"Última conexión: {ui.fecha(a['last_seen_at'])}" if a["last_seen_at"] else "Todavía no se conectó"
+    if a.get("connection") == "paste":
+        seen = "Copiar y pegar"
+        work = (f'<p><a class="btn btn-sec btn-chico" href="/approve/agentes/{_e(a["id"])}">Ver sus tareas y '
+                'buscar una</a></p>' if a["state"] != "suspended" else "")
+    else:
+        seen = f"Última conexión: {ui.fecha(a['last_seen_at'])}" if a["last_seen_at"] else "Todavía no se conectó"
+        work = ""
     return (f'<article class="agente-ficha pila"><div class="fila"><h3>{_e(a["name"])}</h3>{ui.sello(kind, label)}'
             f'{toggle}</div><p class="nota">{_e(hint)}</p>'
             + ui.dato("Supervisión", SUPERVISION.get(a["supervision"], a["supervision"]))
@@ -83,7 +89,7 @@ def _agent_card(a: dict, csrf: str) -> str:
             + ui.dato("Conexión", seen)
             + ui.jornales(p["spent_usd"], p["monthly_cap_usd"])
             + (f'<p class="nota">{_e(shared.strip())}</p>' if shared else "")
-            + cap + "</article>")
+            + work + cap + "</article>")
 
 
 def agents_body(agents: list[dict], csrf: str, notice: str = "", error: str = "") -> str:
@@ -95,11 +101,12 @@ def agents_body(agents: list[dict], csrf: str, notice: str = "", error: str = ""
     out.append('<p>Cada agente usa tu propia cuenta y tu plan. Minga nunca recibe claves de proveedores. El tope es '
                'lo máximo que donás por mes: cuando se llega, tu agente deja de tomar tareas hasta el mes que '
                'viene.</p>')
+    out.append('<p><a class="btn" href="/approve/conectar">Conectar un agente <span aria-hidden="true">→</span>'
+               '</a></p>')
     if agents:
         out.append('<div class="pila">' + "".join(_agent_card(a, csrf) for a in agents) + "</div>")
     else:
-        out.append('<div class="persona"><p>Todavía no conectaste ningún agente. Por ahora se registra por la '
-                   'API de Minga (<code>POST /agents</code>) con el token de tu cuenta.</p></div>')
+        out.append('<div class="persona"><p>Todavía no conectaste ningún agente.</p></div>')
     return "".join(out)
 
 

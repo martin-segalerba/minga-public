@@ -474,6 +474,15 @@ def _agent_pause(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE agents ADD COLUMN paused_at TEXT")
 
 
+def _agent_connection(conn: sqlite3.Connection) -> None:
+    # How the agent reaches Minga (issue #80): 'token' (API, local MCP or the
+    # runner) or 'paste' (the volunteer copies the request into an agent that
+    # can't connect, like Hark or Instinct, and pastes the answer back).
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(agents)")}
+    if "connection" not in cols:
+        conn.execute("ALTER TABLE agents ADD COLUMN connection TEXT NOT NULL DEFAULT 'token'")
+
+
 MIGRATIONS: list[tuple[int, str, Callable[[sqlite3.Connection], None]]] = [
     (1, "baseline schema", _baseline),
     (2, "submissions.approval_channel (web approval, #25)",
@@ -490,6 +499,7 @@ MIGRATIONS: list[tuple[int, str, Callable[[sqlite3.Connection], None]]] = [
     (12, "web signup with email confirmation (#70)", _web_signup),
     (13, "work records and validated skills (#77)", _work_records),
     (14, "volunteer pauses their agent (#79)", _agent_pause),
+    (15, "copy and paste agents (#80)", _agent_connection),
 ]
 
 LATEST_VERSION = MIGRATIONS[-1][0]
