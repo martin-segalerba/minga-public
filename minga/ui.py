@@ -94,6 +94,9 @@ CSS = (
     "vertical-align:-4px;margin-right:6px}"
     "input[type=file]{border-style:dashed}"
     "textarea{width:100%;min-height:14rem;resize:vertical;white-space:pre-wrap}"
+    "textarea.token{min-height:0;font:14px/1.4 ui-monospace,Menlo,monospace;word-break:break-all}"
+    "pre.comando{font:13px/1.5 ui-monospace,Menlo,monospace;padding:10px 12px;border:2px solid #1B1F1C;"
+    "overflow-x:auto;white-space:pre-wrap;word-break:break-all}"
     ".campo{display:flex;flex-direction:column;gap:6px}"
     ".campo>label{font-size:13px;font-weight:700;letter-spacing:.04em;text-transform:uppercase}"
     # Text the agents wrote: dashed blue; text a person approved: solid ink.

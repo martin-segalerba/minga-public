@@ -15,6 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from . import filescan, impact_export
 from .db import Database
+from .mcp_http import register_mcp_http
 from .errors import DomainError
 from .notify import mail_from_env
 from .ratelimit import Limiter, MemoryLimiter, limiter_from_env, limiter_key
@@ -738,6 +739,8 @@ def create_app(platform: Platform, rate_per_minute: int = 240, cookie_secure: bo
     register_assets(app)
     from .web import register_web
     register_web(app, P, cookie_secure=cookie_secure, trust_proxy=trust_proxy)
+    register_mcp_http(app, P, limiter=limiter, limiter_key=limiter_key,
+                      allowed_origins=(P.mail.base_url.rstrip("/"),))
     from .ngo_web import register_ngo_web
     register_ngo_web(app, P, cookie_secure=cookie_secure, trust_proxy=trust_proxy)
     from .landing import register_landing

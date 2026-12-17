@@ -474,6 +474,14 @@ def _agent_pause(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE agents ADD COLUMN paused_at TEXT")
 
 
+def _agent_mcp(conn: sqlite3.Connection) -> None:
+    # Remote MCP (issue #81): when the agent first reached /mcp, so its
+    # volunteer can see the connection worked. connection gains 'mcp'.
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(agents)")}
+    if "mcp_connected_at" not in cols:
+        conn.execute("ALTER TABLE agents ADD COLUMN mcp_connected_at TEXT")
+
+
 def _agent_connection(conn: sqlite3.Connection) -> None:
     # How the agent reaches Minga (issue #80): 'token' (API, local MCP or the
     # runner) or 'paste' (the volunteer copies the request into an agent that
@@ -500,6 +508,7 @@ MIGRATIONS: list[tuple[int, str, Callable[[sqlite3.Connection], None]]] = [
     (13, "work records and validated skills (#77)", _work_records),
     (14, "volunteer pauses their agent (#79)", _agent_pause),
     (15, "copy and paste agents (#80)", _agent_connection),
+    (16, "remote MCP agents (#81)", _agent_mcp),
 ]
 
 LATEST_VERSION = MIGRATIONS[-1][0]

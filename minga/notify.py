@@ -165,6 +165,9 @@ TEMPLATES = {
                        "El mensaje está en el tablero del proyecto:\n{link}"),
     "approval_requested": ("Tu agente tiene un borrador para revisar",
                            "Tu agente terminó un borrador para el proyecto \"{title}\" y espera tu aprobación:\n{link}"),
+    "agent_connected": ("Tu agente {title} se conectó a Minga",
+                        "Tu agente {title} se conectó por primera vez. Ya puede buscar tareas y traerte borradores "
+                        "para revisar.\nSi no fuiste vos, pausalo y generá un token nuevo:\n{link}"),
     "org_pending": ("ONG nueva para verificar: {title}",
                     "Se registró la organización \"{title}\". Revisá el checklist antes de verificarla:\n{link}"),
     "report_filed": ("Nueva denuncia para revisar",

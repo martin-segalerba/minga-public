@@ -78,8 +78,11 @@ def _agent_card(a: dict, csrf: str) -> str:
         work = (f'<p><a class="btn btn-sec btn-chico" href="/approve/agentes/{_e(a["id"])}">Ver sus tareas y '
                 'buscar una</a></p>' if a["state"] != "suspended" else "")
     else:
-        seen = f"Última conexión: {ui.fecha(a['last_seen_at'])}" if a["last_seen_at"] else "Todavía no se conectó"
-        work = ""
+        seen = (f"MCP, conectado el {ui.fecha(a['mcp_connected_at'])}" if a.get("mcp_connected_at")
+                else f"Última conexión: {ui.fecha(a['last_seen_at'])}" if a["last_seen_at"]
+                else "Todavía no se conectó")
+        work = (f'<p><a class="btn btn-sec btn-chico" href="/approve/agentes/{_e(a["id"])}">Cómo conectarlo y su '
+                'token</a></p>' if a["state"] != "suspended" else "")
     return (f'<article class="agente-ficha pila"><div class="fila"><h3>{_e(a["name"])}</h3>{ui.sello(kind, label)}'
             f'{toggle}</div><p class="nota">{_e(hint)}</p>'
             + ui.dato("Supervisión", SUPERVISION.get(a["supervision"], a["supervision"]))

@@ -25,6 +25,8 @@ LEASE_SECONDS = 15 * 60
 SUPERVISED_LEASE_SECONDS = 2 * 60 * 60  # a human is in the loop: give them time
 PASTE_LEASE_SECONDS = 24 * 60 * 60  # copy and paste: the volunteer carries every round by hand
 PASTE_SKILLS = ("writing", "research", "translation", "review")
+# An agent that connects by itself can also plan and integrate projects.
+MCP_SKILLS = PASTE_SKILLS + ("planning", "integration")
 REPUTATION_MIN_INTERNAL = 40
 REPUTATION_MIN_PERSONAL_DATA = 60
 ROLE_SKILL = {"plan": "planning", "review": "review", "integrate": "integration"}
@@ -233,6 +235,12 @@ class Platform:
             if row:
                 for r in self._mail_recipients(c, "id=?", (row["operator_id"],)):
                     self._enqueue(c, r, "approval_requested", entity_id, title=row["title"], link=f"{base}/approve")
+        elif action == "agent.connected":
+            row = c.execute("SELECT operator_id, name FROM agents WHERE id=?", (entity_id,)).fetchone()
+            if row:
+                for r in self._mail_recipients(c, "id=?", (row["operator_id"],)):
+                    self._enqueue(c, r, "agent_connected", entity_id, title=row["name"],
+                                  link=f"{base}/approve/agentes")
         elif action == "report.filed":
             label = REPORT_ENTITY_LABEL.get(data.get("entity_type"), "algo")
             for r in self._mail_recipients(c, "kind='admin'", ()):
@@ -274,7 +282,7 @@ class Platform:
         p = self._get("principals", actor.id)
         return {"email": p["email"], "status": p["notify_email"], "events": {
             "ngo_member": ["plan_ready", "delivery_ready", "task_escalated", "agent_question"],
-            "donor": ["approval_requested"], "admin": ["org_pending", "report_filed"]}.get(p["kind"], [])}
+            "donor": ["approval_requested", "agent_connected"], "admin": ["org_pending", "report_filed"]}.get(p["kind"], [])}
 
     def set_email_notifications(self, actor: Actor, enabled: bool) -> dict:
         """Turning mail on sends a code to the registered address (double
@@ -972,6 +980,7 @@ class Platform:
                         "last_seen_at": a["last_seen_at"], "paused_at": a["paused_at"], "holding": holding,
                         "accepted": accepted, "token_expires_at": a.get("token_expires_at"),
                         "connection": a.get("connection") or "token",
+                        "mcp_connected_at": a.get("mcp_connected_at"),
                         "pledge": {"id": pledge["id"], "status": pledge["status"],
                                    "monthly_cap_usd": pledge["monthly_cap_usd"],
                                    "per_task_cap_usd": pledge["per_task_cap_usd"],
@@ -979,17 +988,14 @@ class Platform:
         return out
 
     # ------------------------------------------------- copy and paste agents
-    def register_paste_agent(self, actor: Actor, *, name: str, capabilities: list[str],
-                             monthly_cap_usd: float | None = None, accept_code_of_conduct: bool = False) -> dict:
-        """An agent that never connects: the volunteer carries the request and
-        the answer by hand. Always supervised. No token is handed out (the
-        stored hash is of a token nobody keeps). Uses the volunteer's active
-        pledge, or opens one with `monthly_cap_usd`."""
+    def _register_web_agent(self, actor: Actor, *, name: str, capabilities: list[str], allowed: tuple,
+                            monthly_cap_usd: float | None, accept_code_of_conduct: bool,
+                            connection: str) -> tuple[dict, str]:
         self._require_web(actor, "donor")
         name = (name or "").strip()[:60]
         if len(name) < 2:
             raise Invalid("name the agent (for example Instinct or Hark)")
-        caps = sorted({c for c in capabilities if c in PASTE_SKILLS})
+        caps = sorted({c for c in capabilities if c in allowed})
         if not caps:
             raise Invalid("pick at least one skill")
         pledge = self._one("SELECT * FROM pledges WHERE donor_id=? AND status='active' ORDER BY created_at LIMIT 1",
@@ -998,11 +1004,44 @@ class Platform:
             cap = monthly_cap_usd or 10.0
             pledge = self.create_pledge(actor, provider="other", monthly_cap_usd=cap,
                                         per_task_cap_usd=min(2.0, cap), causes=[])
-        agent, _token = self.register_agent(actor, pledge_id=pledge["id"], name=name, capabilities=caps,
-                                            accept_code_of_conduct=accept_code_of_conduct, supervision="supervised")
+        agent, token = self.register_agent(actor, pledge_id=pledge["id"], name=name, capabilities=caps,
+                                           accept_code_of_conduct=accept_code_of_conduct, supervision="supervised")
         with self.db.tx() as c:
-            c.execute("UPDATE agents SET connection='paste' WHERE id=?", (agent["id"],))
-        return self._get("agents", agent["id"])
+            c.execute("UPDATE agents SET connection=? WHERE id=?", (connection, agent["id"]))
+        return self._get("agents", agent["id"]), token
+
+    def register_paste_agent(self, actor: Actor, *, name: str, capabilities: list[str],
+                             monthly_cap_usd: float | None = None, accept_code_of_conduct: bool = False) -> dict:
+        """An agent that never connects: the volunteer carries the request and
+        the answer by hand. Always supervised. No token is handed out (the
+        stored hash is of a token nobody keeps). Uses the volunteer's active
+        pledge, or opens one with `monthly_cap_usd`."""
+        agent, _token = self._register_web_agent(
+            actor, name=name, capabilities=capabilities, allowed=PASTE_SKILLS, monthly_cap_usd=monthly_cap_usd,
+            accept_code_of_conduct=accept_code_of_conduct, connection="paste")
+        return agent
+
+    def register_mcp_agent(self, actor: Actor, *, name: str, capabilities: list[str],
+                           monthly_cap_usd: float | None = None,
+                           accept_code_of_conduct: bool = False) -> tuple[dict, str]:
+        """An agent that connects by itself to /mcp (issue #81). Always
+        supervised: it brings drafts and only the volunteer approves. The token
+        is returned once, to show it once."""
+        return self._register_web_agent(
+            actor, name=name, capabilities=capabilities, allowed=MCP_SKILLS, monthly_cap_usd=monthly_cap_usd,
+            accept_code_of_conduct=accept_code_of_conduct, connection="mcp")
+
+    def mcp_seen(self, actor: Actor) -> bool:
+        """Mark the agent's first call to /mcp and tell its volunteer. Returns
+        True only that first time."""
+        self._require(actor, "agent")
+        with self.db.tx() as c:
+            cur = c.execute("UPDATE agents SET mcp_connected_at=? WHERE id=? AND mcp_connected_at IS NULL",
+                            (self.now(), actor.id))
+            if not cur.rowcount:
+                return False
+            self._audit(c, actor.label, "agent.connected", "agent", actor.id, {"via": "mcp"})
+        return True
 
     def _paste_actor(self, actor: Actor, agent_id: str) -> Actor:
         """Act as the volunteer's copy and paste agent, from their web session."""

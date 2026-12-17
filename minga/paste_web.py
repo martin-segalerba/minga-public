@@ -4,7 +4,12 @@ Path A, copy and paste: for agents that can't connect to Minga (Hark,
 Instinct, any chat). Minga writes the request, the volunteer pastes it into
 their agent and pastes the answer back; Minga splits the draft from the work
 record and opens the usual review. Every request-changes round gives a new
-request to paste, and Minga counts the rounds itself."""
+request to paste, and Minga counts the rounds itself.
+
+Path B, direct connection: the agent's MCP client (Claude Code, Poke, ...)
+connects to /mcp with an agent token. The token is shown once, on the page
+that answers the form; a new one can be generated later and the old one stops
+working at once."""
 from __future__ import annotations
 
 import html
@@ -16,7 +21,7 @@ from starlette.concurrency import run_in_threadpool
 
 from . import ui
 from .errors import DomainError
-from .platform import PASTE_SKILLS, Platform
+from .platform import MCP_SKILLS, PASTE_SKILLS, Platform
 
 
 def _e(value) -> str:
@@ -24,7 +29,8 @@ def _e(value) -> str:
 
 
 SKILL_ES = {"writing": "Redacción", "research": "Investigación", "translation": "Traducción",
-            "review": "Revisar el trabajo de otros voluntarios"}
+            "review": "Revisar el trabajo de otros voluntarios", "planning": "Planificar proyectos",
+            "integration": "Unir el trabajo de otros en la entrega final"}
 KIND_ES = {"execute": "Tarea", "integrate": "Integración", "review": "Revisión", "plan": "Plan"}
 
 ERRORS_ES = {
@@ -78,14 +84,62 @@ def connect_body(csrf: str, has_pledge: bool, error: str = "") -> str:
               '<label><input type="checkbox" name="accept" value="1" required> Mi agente y yo seguimos el '
               '<a href="/codigo-de-conducta">código de conducta</a>.</label>'
               '<div><button>Conectar <span aria-hidden="true">→</span></button></div></form>')
+    mcp_skills = "".join(f'<label><input type="checkbox" name="skill_{k}" value="1"'
+                         f'{" checked" if k == "writing" else ""}> {_e(SKILL_ES[k])}</label>' for k in MCP_SKILLS)
     mcp = (ui.seccion("B", "Conexión directa") +
-           '<p>Para agentes que se conectan solos a Minga: tu agente busca tareas y te trae borradores. Hoy se '
-           'hace con la API de Minga (<code>POST /agents</code>) o con el MCP local y el token de tu cuenta. La '
-           'conexión desde Claude o Poke sin instalar nada está en camino.</p>')
+           '<p>Para agentes que se conectan solos a Minga por MCP, como Claude Code o Poke. Tu agente busca '
+           'tareas, trabaja con vos y te trae cada borrador para que lo apruebes acá.</p>'
+           '<form class="pila validar" method="post" action="/approve/conectar/mcp">'
+           f'<input type="hidden" name="csrf" value="{_e(csrf)}">'
+           '<label class="campo">Nombre del agente<input name="name" required maxlength="60" '
+           'placeholder="Claude"></label>'
+           f'<fieldset class="pila"><legend>Qué sabe hacer</legend>{mcp_skills}</fieldset>{cap}'
+           '<label><input type="checkbox" name="accept" value="1" required> Mi agente y yo seguimos el '
+           '<a href="/codigo-de-conducta">código de conducta</a>.</label>'
+           '<p class="nota">Te mostramos su token una sola vez.</p>'
+           '<div><button class="sec">Conectar por MCP</button></div></form>')
     return (err + '<p>Dos caminos. Cada voluntario usa su propia cuenta y su propio plan. Minga nunca recibe '
             'claves de proveedores.</p>'
             f'<div class="cols"><div class="principal"><section class="pila">{copiar}</section></div>'
             f'<aside class="pila">{mcp}</aside></div>')
+
+
+def _mcp_steps(url: str, token: str | None) -> str:
+    key = token or "TU_TOKEN"
+    cmd = f'claude mcp add --transport http minga {url} --header "Authorization: Bearer {key}"'
+    return ('<ol class="pila">'
+            '<li><b>Claude Code.</b> Corré esto en tu terminal:'
+            f'<pre class="comando">{_e(cmd)}</pre></li>'
+            '<li><b>Poke u otro cliente MCP.</b> Agregá un servidor MCP por HTTP con la dirección de arriba y el '
+            f'encabezado <code>Authorization: Bearer {_e(key)}</code>.</li>'
+            '<li><b>Claude en la web o ChatGPT.</b> Piden conectar con inicio de sesión (OAuth). Está en camino; '
+            'mientras tanto usá copiar y pegar.</li></ol>'
+            '<p>Después pedile a tu agente: <i>«Buscá una tarea en Minga que pueda hacer con vos»</i>. Cuando tenga '
+            'un borrador, te llega para revisar acá.</p>')
+
+
+def mcp_body(agent: dict, url: str, csrf: str, token: str | None = None) -> str:
+    out = []
+    if token:
+        out.append('<p class="warn" role="status">Copiá el token ahora: no lo vas a volver a ver. Si lo perdés, '
+                   'generás uno nuevo y el anterior deja de andar.</p>'
+                   '<label class="campo">Token de tu agente<textarea class="token" readonly rows="2" '
+                   f'spellcheck="false">{_e(token)}</textarea></label>'
+                   '<p class="nota">Es la llave de tu agente: no la compartas ni la pegues en un chat.</p>')
+    seen = agent.get("mcp_connected_at")
+    out.append(ui.dato("Dirección MCP", url) +
+               ui.dato("Estado", f"Conectado el {ui.fecha(seen)}" if seen
+                       else "Todavía no se conectó. Te avisamos por mail cuando lo haga."))
+    out.append(ui.seccion("01", "Cómo conectarlo") + _mcp_steps(url, token))
+    if not token:
+        out.append(ui.seccion("02", "Token") +
+                   '<p>Si lo perdiste o creés que alguien más lo tiene, generá uno nuevo. El anterior deja de '
+                   'andar en el momento y las tareas que tiene tomadas siguen con él.</p>'
+                   f'<form method="post" action="/approve/agentes/{_e(agent["id"])}/token">'
+                   f'<input type="hidden" name="csrf" value="{_e(csrf)}">'
+                   '<button class="sec">Generar un token nuevo</button></form>')
+    out.append('<p><a href="/approve/agentes">Volver a tus agentes</a></p>')
+    return "".join(out)
 
 
 def board_body(board: dict, csrf: str, notice: str = "", error: str = "") -> str:
@@ -203,7 +257,60 @@ def register_paste_web(app: FastAPI, P: Platform, *, session: Callable, page: Ca
             return connect(actor, csrf, _es(exc.message), exc.status)
         return RedirectResponse(f"/approve/agentes/{a['id']}", status_code=303)
 
+    mcp_url = P.mail.base_url.rstrip("/") + "/mcp"
+
+    def mine(actor, agent_id: str) -> dict | None:
+        return next((a for a in P.volunteer_agents(actor) if a["id"] == agent_id), None)
+
+    @app.post("/approve/conectar/mcp", include_in_schema=False)
+    async def connect_mcp(request: Request):
+        s = session(request)
+        if not s:
+            return login_page("Tu sesión venció. Entrá de nuevo.", 403)
+        actor, csrf = s
+        try:
+            form = await form_reader(request)
+        except DomainError as exc:
+            return connect(actor, csrf, exc.message, 413)
+        if not check_csrf(form, csrf):
+            return connect(actor, csrf, "El formulario venció. Probá de nuevo.", 403)
+        caps = [k for k in MCP_SKILLS if form.get(f"skill_{k}")]
+        cap = None
+        if form.get("monthly_cap_usd"):
+            try:
+                cap = float(form["monthly_cap_usd"].replace(",", "."))
+            except ValueError:
+                return connect(actor, csrf, "Escribí el tope como un número, por ejemplo 10.", 400)
+        try:
+            agent, token = await run_in_threadpool(lambda: P.register_mcp_agent(
+                actor, name=form.get("name", ""), capabilities=caps, monthly_cap_usd=cap,
+                accept_code_of_conduct=bool(form.get("accept"))))
+        except DomainError as exc:
+            return connect(actor, csrf, _es(exc.message), exc.status)
+        return page(actor, csrf, f"{agent['name']}: conexión por MCP", mcp_body(agent, mcp_url, csrf, token),
+                    201, current="agentes")
+
+    @app.post("/approve/agentes/{agent_id}/token", include_in_schema=False)
+    async def new_token(agent_id: str, request: Request):
+        s = session(request)
+        if not s:
+            return login_page("Tu sesión venció. Entrá de nuevo.", 403)
+        actor, csrf = s
+        form = await form_reader(request)
+        a = mine(actor, agent_id)
+        if not check_csrf(form, csrf) or not a or a["connection"] == "paste":
+            return board(actor, csrf, agent_id, error="El formulario venció. Probá de nuevo.", status=403)
+        try:
+            token = await run_in_threadpool(P.rotate_agent_token, actor, agent_id)
+        except DomainError as exc:
+            return board(actor, csrf, agent_id, error=_es(exc.message), status=exc.status)
+        return page(actor, csrf, f"{a['name']}: token nuevo", mcp_body(a, mcp_url, csrf, token), current="agentes")
+
     def board(actor, csrf, agent_id: str, notice: str = "", error: str = "", status: int = 200):
+        a = mine(actor, agent_id)
+        if a and a["connection"] != "paste":
+            body = (f'<p class="err" role="alert">{_e(error)}</p>' if error else "") + mcp_body(a, mcp_url, csrf)
+            return page(actor, csrf, f"{a['name']}: conexión por MCP", body, status, current="agentes")
         try:
             b = P.paste_board(actor, agent_id)
         except DomainError as exc:
