@@ -417,6 +417,21 @@ def _sponsors(conn: sqlite3.Connection) -> None:
 
 # (version, name, step). Append only. Every step must be safe on a database
 # created before schema_migrations existed (the baseline is idempotent).
+def _web_signup(conn: sqlite3.Connection) -> None:
+    # Web signup (issue #70): an account made on the site stays pending until
+    # the 6-digit code sent to its email is confirmed. Accounts made through
+    # the API or by an admin have signup_state NULL and are unaffected.
+    _add_column("principals", "signup_state", "TEXT")(conn)        # NULL | pending
+    _add_column("principals", "email_confirmed_at", "TEXT")(conn)
+    _add_column("principals", "conduct_accepted_at", "TEXT")(conn)
+    conn.execute("""CREATE TABLE IF NOT EXISTS web_signup_attempts (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        ip TEXT NOT NULL,
+        at TEXT NOT NULL)""")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_signup_ip ON web_signup_attempts(ip, at)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_principals_email ON principals(kind, email)")
+
+
 MIGRATIONS: list[tuple[int, str, Callable[[sqlite3.Connection], None]]] = [
     (1, "baseline schema", _baseline),
     (2, "submissions.approval_channel (web approval, #25)",
@@ -430,6 +445,7 @@ MIGRATIONS: list[tuple[int, str, Callable[[sqlite3.Connection], None]]] = [
     (9, "human QA samples of reviews (#16)", _review_samples),
     (10, "project context files with scanning (#11)", _context_files),
     (11, "corporate sponsors (#12)", _sponsors),
+    (12, "web signup with email confirmation (#70)", _web_signup),
 ]
 
 LATEST_VERSION = MIGRATIONS[-1][0]

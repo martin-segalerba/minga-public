@@ -85,6 +85,11 @@ WEB_MAX_FAILED_LOGINS = 5          # same account, same IP
 WEB_MAX_FAILS_PER_ACCOUNT = 30     # same account, any IP
 WEB_MAX_FAILS_PER_IP = 20          # any account (known or not), same IP
 MIN_PASSWORD_LEN = 10
+SIGNUP_CODE_MINUTES = 30
+SIGNUP_CODE_MAX_TRIES = 5
+SIGNUP_CODES_PER_DAY = 4           # first code plus three resends
+SIGNUP_PER_IP_PER_HOUR = 5
+_EMAIL_RE = re.compile(r"^[^@\s]{1,64}@[^@\s]+\.[^@\s]{2,}$")
 _DUMMY_PASSWORD_HASH = security.hash_password("timing-equaliser-not-a-real-password")
 REVIEW_FORMAT = (
     'Respond with JSON only: {"verdict": "approve" | "request_changes", '
@@ -247,7 +252,8 @@ class Platform:
                          "AND created_at>=? AND status<>'cancelled' LIMIT 1",
                          (recipient["id"], event, entity_id, since)).fetchone():
                 return
-        unsub = f"{self.mail.base_url}/unsubscribe/{recipient['notify_unsub']}" if event != "confirm_email" else ""
+        unsub = ("" if event in notify.ACCOUNT_EVENTS
+                 else f"{self.mail.base_url}/unsubscribe/{recipient['notify_unsub']}")
         subject, body = notify.render(event, title=title, link=link, code=code, unsubscribe=unsub)
         c.execute("INSERT INTO notifications(id,principal_id,event,entity_id,to_addr,subject,body,unsubscribe_url,"
                   "next_attempt_at,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
@@ -559,6 +565,159 @@ class Platform:
             self._audit(c, "self", "organization.registered", "organization", oid, {"name": name, "country": country})
         member, token = self._create_principal("ngo_member", contact_name, contact_email, oid, "self")
         return self._get("organizations", oid), member, token
+
+    # ------------------------------------------------ web signup (issue #70)
+    # Anyone can make an account on the site. It stays pending, and can't log
+    # in, until the 6-digit code mailed to the address is typed back. The
+    # answer is the same whether or not the address already has an account,
+    # so the form can't be used to find out who uses Minga.
+
+    def _signup_checks(self, name: str, email: str, password: str, ip: str) -> str:
+        email = (email or "").strip().lower()
+        if not (name or "").strip():
+            raise Invalid("name is required")
+        if len(name) > 120:
+            raise Invalid("name is too long")
+        if len(email) > 254 or not _EMAIL_RE.match(email):
+            raise Invalid("that does not look like an email address")
+        if len(password or "") < MIN_PASSWORD_LEN:
+            raise Invalid(f"password must have at least {MIN_PASSWORD_LEN} characters")
+        if len(password) > 256:
+            raise Invalid("password is too long")
+        ip = (ip or "unknown")[:64]
+        since = _iso(self.clock() - timedelta(hours=1))
+        n = self.db.conn.execute("SELECT COUNT(*) FROM web_signup_attempts WHERE ip=? AND at>=?",
+                                 (ip, since)).fetchone()[0]
+        if n >= SIGNUP_PER_IP_PER_HOUR:
+            raise Forbidden("too many accounts created from this network; try again in an hour")
+        with self.db.tx() as c:
+            c.execute("INSERT INTO web_signup_attempts(ip, at) VALUES (?,?)", (ip, self.now()))
+            c.execute("DELETE FROM web_signup_attempts WHERE at<?", (_iso(self.clock() - timedelta(days=1)),))
+        return email
+
+    def _existing_account(self, kind: str, email: str):
+        return self.db.conn.execute(
+            "SELECT p.id, p.email, p.notify_unsub, p.signup_state FROM principals p WHERE p.kind=? "
+            "AND lower(p.email)=? ORDER BY p.created_at LIMIT 1", (kind, email)).fetchone()
+
+    def _start_signup(self, c, pid: str, password: str | None) -> None:
+        """Store the password (if new), a fresh code, and queue the mail."""
+        code = f"{security.secrets.randbelow(10**6):06d}"
+        if password is not None:
+            c.execute("INSERT OR REPLACE INTO web_credentials(principal_id,password_hash,enrolled_at) VALUES (?,?,?)",
+                      (pid, security.hash_password(password), self.now()))
+        c.execute("UPDATE principals SET notify_code_hash=?, notify_code_expires=?, notify_code_attempts=0, "
+                  "notify_unsub=COALESCE(notify_unsub, ?) WHERE id=?",
+                  (security.sha256(f"signup:{pid}:{code}"),
+                   _iso(self.clock() + timedelta(minutes=SIGNUP_CODE_MINUTES)), security.new_token("uns"), pid))
+        row = c.execute("SELECT id, email, notify_unsub FROM principals WHERE id=?", (pid,)).fetchone()
+        self._enqueue(c, row, "signup_code", pid, code=code, throttle=False,
+                      link=f"{self.mail.base_url}/registro/confirmar?s={pid}")
+
+    def _signup(self, kind: str, email: str, password: str, create) -> dict:
+        """`create(c)` makes the new principal inside the transaction and
+        returns its id. Returns {"signup": id} for the confirm page."""
+        existing = self._existing_account(kind, email)
+        if existing and existing["signup_state"] != "pending":
+            # Already has an account: tell the owner, answer as if it worked.
+            # Hash anyway so this path takes as long as a real signup.
+            security.hash_password(password)
+            with self.db.tx() as c:
+                self._enqueue(c, existing, "signup_exists", existing["id"],
+                              link=f"{self.mail.base_url}{'/approve' if kind == 'donor' else '/ngo'}")
+                self._audit(c, "self", "signup.duplicate_email", "principal", existing["id"])
+            return {"signup": _id(), "email": email}
+        with self.db.tx() as c:
+            if existing:
+                # Started before and never confirmed: the latest form wins.
+                pid = existing["id"]
+                self._start_signup(c, pid, password)
+            else:
+                pid = create(c)
+                self._start_signup(c, pid, password)
+            self._audit(c, "self", "signup.code_sent", "principal", pid, {"kind": kind})
+        return {"signup": pid, "email": email}
+
+    def signup_volunteer(self, *, name: str, email: str, password: str, accept_code_of_conduct: bool,
+                         ip: str = "unknown") -> dict:
+        if not accept_code_of_conduct:
+            raise Invalid("you have to accept the code of conduct")
+        email = self._signup_checks(name, email, password, ip)
+
+        def create(c):
+            pid = _id()
+            c.execute("INSERT INTO principals(id,kind,name,email,org_id,token_hash,created_at,token_expires_at,"
+                      "signup_state,conduct_accepted_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                      (pid, "donor", name.strip(), email, None, security.hash_token(security.new_token("mng")),
+                       self.now(), self._expires(self.token_ttl_days), "pending", self.now()))
+            self._audit(c, "self", "principal.created", "principal", pid, {"kind": "donor", "via": "web"})
+            return pid
+        return self._signup("donor", email, password, create)
+
+    def signup_organization(self, *, org_name: str, country: str, legal_id: str | None, website: str | None,
+                            contact_name: str, email: str, password: str, ip: str = "unknown") -> dict:
+        if not (org_name or "").strip():
+            raise Invalid("organization name is required")
+        country = (country or "").strip().upper()
+        if not re.fullmatch(r"[A-Z]{2}", country):
+            raise Invalid("country must be a two-letter code, for example AR")
+        email = self._signup_checks(contact_name, email, password, ip)
+
+        def create(c):
+            oid, pid = _id(), _id()
+            c.execute("INSERT INTO organizations(id,name,country,legal_id,website,mission,causes,created_at) "
+                      "VALUES (?,?,?,?,?,?,?,?)",
+                      (oid, org_name.strip()[:200], country, (legal_id or "").strip() or None,
+                       (website or "").strip() or None, None, "[]", self.now()))
+            c.execute("INSERT INTO principals(id,kind,name,email,org_id,token_hash,created_at,token_expires_at,"
+                      "signup_state) VALUES (?,?,?,?,?,?,?,?,?)",
+                      (pid, "ngo_member", contact_name.strip(), email, oid,
+                       security.hash_token(security.new_token("mng")), self.now(),
+                       self._expires(self.token_ttl_days), "pending"))
+            self._audit(c, "self", "principal.created", "principal", pid, {"kind": "ngo_member", "via": "web"})
+            return pid
+        return self._signup("ngo_member", email, password, create)
+
+    def confirm_signup(self, signup_id: str, code: str) -> dict:
+        """Type back the mailed code. Activates the account and its email
+        notices (the code proves the address). The NGO, if any, is announced
+        to admins for verification only now, so unconfirmed forms create no
+        work for them."""
+        p = self.db.conn.execute("SELECT * FROM principals WHERE id=?", (signup_id or "",)).fetchone()
+        if not p or p["signup_state"] != "pending" or not p["notify_code_hash"]:
+            raise Forbidden("this code is not valid; ask for a new one")
+        if p["notify_code_expires"] <= self.now() or p["notify_code_attempts"] >= SIGNUP_CODE_MAX_TRIES:
+            raise Forbidden("this code is no longer valid; ask for a new one")
+        ok = security.hmac.compare_digest(security.sha256(f"signup:{p['id']}:{(code or '').strip()}"),
+                                          p["notify_code_hash"])
+        with self.db.tx() as c:
+            if not ok:
+                c.execute("UPDATE principals SET notify_code_attempts=notify_code_attempts+1 WHERE id=?", (p["id"],))
+            else:
+                c.execute("UPDATE principals SET signup_state=NULL, email_confirmed_at=?, notify_email='on', "
+                          "notify_code_hash=NULL WHERE id=?", (self.now(), p["id"]))
+                self._audit(c, "self", "signup.confirmed", "principal", p["id"], {"kind": p["kind"]})
+                if p["kind"] == "ngo_member" and p["org_id"]:
+                    org = c.execute("SELECT name, country FROM organizations WHERE id=?", (p["org_id"],)).fetchone()
+                    self._audit(c, "self", "organization.registered", "organization", p["org_id"],
+                                {"name": org["name"], "country": org["country"], "via": "web"})
+        if not ok:
+            raise Forbidden("wrong code")
+        return {"login": p["email"], "kind": p["kind"], "path": "/approve" if p["kind"] == "donor" else "/ngo"}
+
+    def resend_signup_code(self, signup_id: str) -> dict:
+        p = self.db.conn.execute("SELECT * FROM principals WHERE id=?", (signup_id or "",)).fetchone()
+        if not p or p["signup_state"] != "pending":
+            return {"sent": True}  # same answer as for a real pending signup
+        since = _iso(self.clock() - timedelta(days=1))
+        sent = self.db.conn.execute("SELECT COUNT(*) FROM notifications WHERE principal_id=? AND event='signup_code' "
+                                    "AND created_at>=?", (p["id"], since)).fetchone()[0]
+        if sent >= SIGNUP_CODES_PER_DAY:
+            raise Conflict("too many codes today; try again tomorrow")
+        with self.db.tx() as c:
+            self._start_signup(c, p["id"], None)
+            self._audit(c, "self", "signup.code_resent", "principal", p["id"])
+        return {"sent": True}
 
     def verify_organization(self, actor: Actor, org_id: str, decision: str, notes: str = "") -> dict:
         self._require(actor, "admin")
@@ -1717,6 +1876,9 @@ class Platform:
         if not security.verify_password(password or "", cred["password_hash"]):
             self._record_login_failure(pid, ip, "password")
             raise Forbidden("invalid login, password or code")
+        if self.db.conn.execute("SELECT signup_state FROM principals WHERE id=?",
+                                (pid,)).fetchone()["signup_state"] == "pending":
+            raise Forbidden("confirm your email first: use the code we sent you")
         factor = None
         if cred["totp_secret"]:
             factor = self._check_second_factor(cred, code)

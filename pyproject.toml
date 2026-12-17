@@ -24,4 +24,4 @@ build-backend = "setuptools.build_meta"
 packages = ["minga"]
 
 [tool.setuptools.package-data]
-minga = ["static/fonts/*"]
+minga = ["static/fonts/*", "legal/*.md"]

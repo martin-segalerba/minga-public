@@ -22,7 +22,7 @@ from starlette.concurrency import run_in_threadpool
 from . import filescan, security, templates, ui
 from .errors import DomainError
 from .platform import Platform
-from .web import _e, _form, _page, client_ip, register_second_factor
+from .web import _e, _form, _page, client_ip, login_error_es, register_second_factor
 
 COOKIE = "minga_ngo"
 BASE = "/ngo"
@@ -101,11 +101,13 @@ def _select(name: str, options: dict, selected: str = "") -> str:
 
 
 def _login_page(error: str = "", status: int = 200):
-    err = f'<p class="err" role="alert">{_e(error)}</p>' if error else ""
+    err = f'<p class="err" role="alert">{_e(login_error_es(error))}</p>' if error else ""
     return _page("Minga para ONGs", err + (
-        '<p>Entrá con tu usuario de Minga y tu contraseña web. Si todavía no tenés contraseña web, creala una '
-        'vez con tu token de la API (<code>POST /me/web-login</code>).</p>'
-        + ui.login_form(f"{BASE}/login", "Usuario (tu ID o email)")), status,
+        '<p>Entrá con el mail y la contraseña de tu cuenta.</p>'
+        + ui.login_form(f"{BASE}/login", "Usuario (tu mail o ID)")
+        + '<p class="nota">¿Tu organización todavía no está en Minga? <a href="/registro/ong">Registrala acá</a>. '
+        'Si tu cuenta se creó por la API, armá la contraseña una vez con tu token '
+        '(<code>POST /me/web-login</code>).</p>'), status,
         kicker=ui.sello("ok", "Para organizaciones"))
 
 

@@ -53,12 +53,28 @@ def _page(title: str, body: str, status: int = 200, *, top: str | None = None, w
 _base_page = _page
 
 
+# Login errors come from the platform in English; the site speaks Spanish.
+LOGIN_ERRORS_ES = {
+    "invalid login, password or code": "Usuario, contraseña o código incorrectos.",
+    "too many failed attempts; try again later": "Demasiados intentos fallidos. Probá de nuevo más tarde.",
+    "too many failed attempts from this network; try again later":
+        "Demasiados intentos fallidos desde esta red. Probá de nuevo más tarde.",
+    "confirm your email first: use the code we sent you":
+        "Primero confirmá tu mail con el código que te mandamos al registrarte.",
+}
+
+
+def login_error_es(message: str) -> str:
+    return LOGIN_ERRORS_ES.get(message, message)
+
+
 def _login_page(error: str = "", status: int = 200) -> HTMLResponse:
-    err = f'<p class="err" role="alert">{_e(error)}</p>' if error else ""
+    err = f'<p class="err" role="alert">{_e(login_error_es(error))}</p>' if error else ""
     return _page("Aprobar el trabajo de tu agente", err + (
         '<p>Entrá con tu usuario de Minga y la contraseña de aprobación web. Usá otro dispositivo, '
         'por ejemplo tu teléfono, y no guardes esta contraseña donde tu agente pueda leerla.</p>'
-        + ui.login_form("/approve/login", "Usuario (tu ID de voluntario o email)")), status,
+        + ui.login_form("/approve/login", "Usuario (tu ID de voluntario o email)")
+        + '<p class="nota">¿Todavía no tenés cuenta? <a href="/registro/voluntario">Creala acá</a>.</p>'), status,
         kicker=ui.sello("agente", "Codo a codo con tu agente"))
 
 

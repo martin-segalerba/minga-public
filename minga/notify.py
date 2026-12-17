@@ -169,11 +169,21 @@ TEMPLATES = {
                     "Se registró la organización \"{title}\". Revisá el checklist antes de verificarla:\n{link}"),
     "report_filed": ("Nueva denuncia para revisar",
                      "Alguien denunció {title} en Minga. Revisá la cola de moderación:\n{link}"),
+    "signup_code": ("Tu código para activar tu cuenta de Minga",
+                    "Tu código es {code}. Vence en 30 minutos.\n"
+                    "Escribilo en la página donde creaste la cuenta: {link}\n"
+                    "Si no creaste una cuenta en Minga, ignorá este mensaje: sin el código no se activa."),
+    "signup_exists": ("Alguien quiso crear otra cuenta con tu mail",
+                      "Alguien intentó crear una cuenta de Minga con este mail, que ya tiene una.\n"
+                      "Si fuiste vos, entrá con tu contraseña: {link}\n"
+                      "Si no fuiste vos, no hace falta que hagas nada: no se creó ninguna cuenta."),
     "confirm_email": ("Tu código para activar los avisos de Minga",
                       "Tu código es {code}. Vence en 24 horas.\n"
                       "Si no pediste esto, ignorá este mensaje: no vas a recibir avisos."),
 }
-EVENTS = tuple(k for k in TEMPLATES if k != "confirm_email")
+# Mails about the account itself: always sent, no unsubscribe link.
+ACCOUNT_EVENTS = ("confirm_email", "signup_code", "signup_exists")
+EVENTS = tuple(k for k in TEMPLATES if k not in ACCOUNT_EVENTS)
 
 FOOTER = ("\n\n--\nRecibís este aviso porque activaste los avisos por email en Minga.\n"
           "Para no recibir más: {unsubscribe}\n")

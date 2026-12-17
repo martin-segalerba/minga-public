@@ -156,6 +156,9 @@ CSS = (
     f".pie{{border-top:2px solid {TIERRA};background:#fff}}"
     f".pie .in{{max-width:1200px;margin:0 auto;padding:16px 20px;font-size:14px;color:{SECUNDARIO};"
     "display:flex;flex-wrap:wrap;justify-content:space-between;gap:8px}"
+    # Legal pages (/terminos, /privacidad, /codigo-de-conducta).
+    ".legal{display:flex;flex-direction:column;gap:12px;max-width:70ch}.legal h2{margin-top:18px}"
+    ".legal ul,.legal ol{margin:0;padding-left:22px}"
     # Public landing (/).
     ".tramo{max-width:1200px;margin:0 auto;padding:40px 20px 56px;display:flex;flex-direction:column;gap:48px}"
     ".hero{display:flex;flex-direction:column;gap:22px;padding:20px 0 8px}"
@@ -183,7 +186,7 @@ CSS = (
     "flex-direction:column;gap:14px}"
     f".puerta.ong{{background:{MONTE};color:#fff}}.puerta.vol{{background:{MAIZ_CLARO}}}"
     ".puerta h2{font-size:32px;line-height:1.1}.puerta .k{font-size:12px;font-weight:700;letter-spacing:.08em;"
-    "text-transform:uppercase}.puerta .acc{margin-top:auto;padding-top:6px}"
+    "text-transform:uppercase}.puerta .acc{margin-top:auto;padding-top:6px;display:flex;flex-wrap:wrap;gap:10px}"
     ".puerta.ong small{color:#E6F0EB}"
     ".sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}"
     "@media (max-width:600px){main.wrap{padding:20px 16px 48px}.tetoca .t{font-size:19px}}"

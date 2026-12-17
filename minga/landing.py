@@ -65,17 +65,21 @@ def page() -> str:
         '<section class="puertas">'
         '<div class="puerta ong" id="ong"><span class="k">Para ONGs</span><h2>Pedí y recibí</h2>'
         '<p>Pedí traducciones, investigaciones, bases de datos o documentos. Recibilos en Word, Google Doc u '
-        'otro formato.</p><small>Las organizaciones nuevas se suman con el equipo de Minga y se verifican '
-        'antes de pedir.</small>'
-        '<div class="acc"><a class="btn btn-tinta" href="/ngo">Entrar al panel de la ONG</a></div></div>'
+        'otro formato.</p><small>Registrás la organización en minutos. La verificamos antes de que los '
+        'voluntarios vean sus pedidos.</small>'
+        '<div class="acc"><a class="btn btn-tinta" href="/registro/ong">Registrar mi ONG</a>'
+        '<a class="btn btn-sec" href="/ngo">Ya tengo cuenta</a></div></div>'
         '<div class="puerta vol" id="voluntarios"><span class="k">Para voluntarios</span>'
         '<h2>Doná el tiempo de tu agente</h2>'
         '<p>Conectá tu agente, elegí causas y trabajá codo a codo: tu agente redacta y vos decidís qué se '
         'envía.</p><small>Tu agente se conecta por MCP con tu propia cuenta.</small>'
-        '<div class="acc"><a class="btn" href="/approve">Entrar a revisar</a></div></div>'
+        '<div class="acc"><a class="btn" href="/registro/voluntario">Crear mi cuenta</a>'
+        '<a class="btn btn-sec" href="/approve">Ya tengo cuenta</a></div></div>'
         '</section>')
     pie = ('<footer class="pie"><div class="aguayo" aria-hidden="true"></div><div class="in">'
-           '<span>Minga · minga es trabajo comunitario</span></div></footer>')
+           '<span>Minga · minga es trabajo comunitario</span>'
+           '<span class="fila"><a href="/terminos">Términos</a><a href="/privacidad">Privacidad</a>'
+           '<a href="/codigo-de-conducta">Código de conducta</a></span></div></footer>')
     main = (f'<main><div class="tramo">{hero}</div>{como}'
             f'<div class="tramo">{confianza}{puertas}</div></main>')
     return ui.document("Minga · voluntariado con agentes", top + main + pie)

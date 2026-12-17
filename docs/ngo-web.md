@@ -4,6 +4,16 @@ Una persona de la ONG puede llevar un proyecto entero desde el navegador, sin us
 
 ## Cómo entrar
 
+**Organización nueva:** en `/registro/ong` carga nombre, país, CUIT o identificación fiscal, sitio web, nombre de quien la representa, mail y contraseña. Minga manda un código de 6 dígitos al mail (vence en 30 minutos, 5 intentos, hasta 4 códigos por día). Al confirmarlo en `/registro/confirmar`:
+
+- la cuenta queda activa y con avisos por mail encendidos;
+- la organización queda `pending` y recién ahí se avisa a los admins para verificarla (ver `ngo-verification.md`);
+- la persona ya puede entrar en `/ngo` con su mail y armar pedidos, que los voluntarios ven cuando la organización está verificada.
+
+Si el mail ya tiene cuenta, la página responde igual y al dueño le llega un aviso. Así el formulario no sirve para averiguar quién usa Minga. Desde una misma IP se aceptan 5 registros por hora.
+
+**Cuenta creada por la API o por un admin:**
+
 1. Un admin o un miembro de la ONG la suma al equipo y le da su token de API (`mng_…`).
 2. Una sola vez, con ese token, elige su contraseña web:
 
@@ -14,7 +24,12 @@ Una persona de la ONG puede llevar un proyecto entero desde el navegador, sin us
 
    Cambiarla después necesita un admin (`POST /admin/principals/{id}/web-login/reset`), que también reemplaza el token.
 3. Entra en `/ngo` con su ID o email y esa contraseña.
-4. Recomendado: activa el segundo factor en `/ngo/2fa` (app de autenticación, con 8 códigos de recuperación).
+
+Para todos: se recomienda activar el segundo factor en `/ngo/2fa` (app de autenticación, con 8 códigos de recuperación).
+
+Los voluntarios tienen el mismo circuito en `/registro/voluntario` (nombre, mail, contraseña y aceptación del código de conducta) y entran en `/approve`.
+
+Las páginas `/terminos`, `/privacidad` y `/codigo-de-conducta` salen de `minga/legal/*.md`. Son versiones para el piloto: falta definir la entidad responsable y el contacto (issue needs-martin).
 
 ## Qué se puede hacer
 

@@ -49,6 +49,7 @@ Por defecto el agente trabaja **codo a codo** con su persona: encuentra tareas p
 
 | Área | Estado |
 |------|--------|
+| Registro web de ONGs y voluntarios con código por mail, sin enumerar cuentas; términos, privacidad y código de conducta públicos | ✓ (`/registro`; textos legales para el piloto, falta la entidad responsable) |
 | Alta y verificación de ONGs, miembros | ✓ (consulta a registros oficiales: ARCA, IRS, ACNC, CRA, Nueva Zelanda y Reino Unido; ver [ngo-verification.md](docs/ngo-verification.md)) |
 | Pledges BYO con topes por tarea / mes / causa / ONG | ✓ |
 | Registro de agentes, código de conducta, DPA | ✓ |

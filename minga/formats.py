@@ -187,7 +187,7 @@ def _plain(text: str) -> str:
 
 
 # --------------------------------------------------------------------- html
-def _inline_html(text: str) -> str:
+def _inline_html(text: str, local_links: bool = False) -> str:
     parts = []
     for st, t, u in _spans(text):
         e = html.escape(t)
@@ -198,7 +198,8 @@ def _inline_html(text: str) -> str:
         elif st == "c":
             parts.append(f"<code>{e}</code>")
         elif st == "a":
-            parts.append(f'<a href="{html.escape(u)}" rel="noopener noreferrer">{e}</a>' if _safe_url(u)
+            local = local_links and re.fullmatch(r"/[a-z0-9/#-]*", u) is not None
+            parts.append(f'<a href="{html.escape(u)}" rel="noopener noreferrer">{e}</a>' if _safe_url(u) or local
                          else f"{e} ({html.escape(u)})")
         else:
             parts.append(e)
@@ -206,29 +207,40 @@ def _inline_html(text: str) -> str:
 
 
 def to_html(blocks: list[tuple], title: str = "") -> str:
-    out = []
-    for b in blocks:
-        if b[0] == "h":
-            out.append(f"<h{b[1]}>{_inline_html(b[2])}</h{b[1]}>")
-        elif b[0] == "p":
-            out.append(f"<p>{_inline_html(b[1])}</p>")
-        elif b[0] in ("ul", "ol"):
-            out.append(f"<{b[0]}>" + "".join(f"<li>{_inline_html(x)}</li>" for x in b[1]) + f"</{b[0]}>")
-        elif b[0] == "code":
-            out.append(f"<pre><code>{html.escape(b[1])}</code></pre>")
-        elif b[0] == "table":
-            rows = b[1]
-            head = "".join(f"<th>{_inline_html(c)}</th>" for c in rows[0]) if rows else ""
-            body = "".join("<tr>" + "".join(f"<td>{_inline_html(c)}</td>" for c in r) + "</tr>" for r in rows[1:])
-            out.append(f"<table><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table>")
-        elif b[0] == "hr":
-            out.append("<hr>")
     return ("<!doctype html>\n<html lang=\"es\"><head><meta charset=\"utf-8\">"
             f"<title>{html.escape(title)}</title>"
             "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'\">"
             "<style>body{font-family:sans-serif;max-width:46rem;margin:2rem auto;line-height:1.5}"
             "table{border-collapse:collapse}td,th{border:1px solid #999;padding:.3rem}</style></head>\n<body>\n"
-            + "\n".join(out) + "\n</body></html>\n")
+            + blocks_html(blocks) + "\n</body></html>\n")
+
+
+def blocks_html(blocks: list[tuple], local_links: bool = False) -> str:
+    """The body of to_html, for pages that bring their own layout.
+    `local_links` also links site paths like /privacidad (Minga's own
+    pages only, never text written by agents)."""
+    out = []
+
+    def _inline(t):
+        return _inline_html(t, local_links)
+
+    for b in blocks:
+        if b[0] == "h":
+            out.append(f"<h{b[1]}>{_inline(b[2])}</h{b[1]}>")
+        elif b[0] == "p":
+            out.append(f"<p>{_inline(b[1])}</p>")
+        elif b[0] in ("ul", "ol"):
+            out.append(f"<{b[0]}>" + "".join(f"<li>{_inline(x)}</li>" for x in b[1]) + f"</{b[0]}>")
+        elif b[0] == "code":
+            out.append(f"<pre><code>{html.escape(b[1])}</code></pre>")
+        elif b[0] == "table":
+            rows = b[1]
+            head = "".join(f"<th>{_inline(c)}</th>" for c in rows[0]) if rows else ""
+            body = "".join("<tr>" + "".join(f"<td>{_inline(c)}</td>" for c in r) + "</tr>" for r in rows[1:])
+            out.append(f"<table><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table>")
+        elif b[0] == "hr":
+            out.append("<hr>")
+    return "\n".join(out)
 
 
 # --------------------------------------------------------------------- docx
