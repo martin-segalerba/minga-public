@@ -232,6 +232,13 @@ CSS = (
     f".diff .add{{background:{MONTE_CLARO}}}.diff .add::before{{content:'+';color:{MONTE}}}"
     f".diff .del{{background:#F7E4DC;color:{BRASA};text-decoration:line-through}}"
     f".diff .del::before{{content:'−';color:{BRASA}}}"
+    # Line-by-line review (#110): numbered lines, comments under the line they talk about.
+    ".diff.num .l{padding-left:64px}.diff .n{position:absolute;left:24px;width:30px;text-align:right;"
+    "color:#6B6459;user-select:none}"
+    f".diff .en-linea{{font:15px/1.5 inherit;font-family:inherit;white-space:normal;margin:4px 8px 6px 64px;"
+    f"padding:8px 12px;background:{MAIZ_CLARO};border-left:4px solid {MAIZ}}}"
+    f".sugerencia{{white-space:pre-wrap;margin:0;padding:6px 10px;background:{MONTE_CLARO};border:1px solid {LINEA};"
+    "font:14px/1.5 ui-monospace,Menlo,Consolas,monospace}"
     ".doc-sec p,.doc-sec ul{margin:.2em 0}.doc-sec h4{margin:.4em 0 0;font-size:16px}"
     f".tabla{{overflow-x:auto}}.tabla table{{border-collapse:collapse;background:#fff}}"
     f".tabla th,.tabla td{{border:1px solid {LINEA};padding:6px 10px;text-align:left}}"

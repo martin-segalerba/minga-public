@@ -628,6 +628,43 @@ def _doc_comments(conn: sqlite3.Connection) -> None:
     conn.execute("CREATE INDEX IF NOT EXISTS doc_comments_proposal ON doc_comments(proposal_id)")
 
 
+def _ngo_review(conn: sqlite3.Connection) -> None:
+    # Line-by-line review (plan x10, bet 3, #110): after the agents' review a
+    # proposal waits for the NGO ("reviewed"), which accepts, asks for changes
+    # or rejects it. SQLite can't change a CHECK, so the table is rebuilt.
+    conn.execute("""CREATE TABLE doc_proposals_new (
+        id TEXT PRIMARY KEY,
+        document_id TEXT NOT NULL REFERENCES documents(id),
+        project_id TEXT NOT NULL REFERENCES projects(id),
+        task_id TEXT NOT NULL REFERENCES tasks(id),
+        submission_id TEXT NOT NULL UNIQUE,
+        section_key TEXT NOT NULL,
+        base_number INTEGER NOT NULL,
+        body TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'open'
+            CHECK (status IN ('open','reviewed','accepted','changes_requested','outdated','rejected')),
+        agent_id TEXT,
+        author_label TEXT NOT NULL,
+        revision_number INTEGER,
+        created_at TEXT NOT NULL,
+        decided_at TEXT,
+        agent_review TEXT,
+        decided_by TEXT,
+        decision_comments TEXT)""")
+    conn.execute("INSERT INTO doc_proposals_new(id,document_id,project_id,task_id,submission_id,section_key,"
+                 "base_number,body,status,agent_id,author_label,revision_number,created_at,decided_at) "
+                 "SELECT id,document_id,project_id,task_id,submission_id,section_key,base_number,body,status,"
+                 "agent_id,author_label,revision_number,created_at,decided_at FROM doc_proposals")
+    conn.execute("DROP TABLE doc_proposals")
+    conn.execute("ALTER TABLE doc_proposals_new RENAME TO doc_proposals")
+    conn.execute("CREATE INDEX IF NOT EXISTS doc_proposals_doc ON doc_proposals(document_id, section_key)")
+    conn.execute("CREATE INDEX IF NOT EXISTS doc_proposals_project ON doc_proposals(project_id)")
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(doc_comments)")}
+    for col in ("applied_at", "applied_by"):
+        if col not in cols:
+            conn.execute(f"ALTER TABLE doc_comments ADD COLUMN {col} TEXT")
+
+
 MIGRATIONS: list[tuple[int, str, Callable[[sqlite3.Connection], None]]] = [
     (1, "baseline schema", _baseline),
     (2, "submissions.approval_channel (web approval, #25)",
@@ -651,6 +688,7 @@ MIGRATIONS: list[tuple[int, str, Callable[[sqlite3.Connection], None]]] = [
     (19, "living documents with history (#107)", _documents),
     (20, "change proposals instead of deliveries (#108)", _proposals),
     (21, "comments on documents (#109)", _doc_comments),
+    (22, "the NGO reviews proposals line by line (#110)", _ngo_review),
 ]
 
 LATEST_VERSION = MIGRATIONS[-1][0]

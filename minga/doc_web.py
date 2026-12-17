@@ -15,8 +15,8 @@ from . import security, ui
 from .errors import DomainError, NotFound
 from .web import _e, _form
 
-PROPOSAL_SELLO = {"open": "revisar", "accepted": "ok", "changes_requested": "borrador",
-                  "outdated": "borrador", "rejected": "borrador"}
+PROPOSAL_SELLO = {"open": "trabajando", "reviewed": "revisar", "accepted": "ok", "changes_requested": "borrador",
+                  "outdated": "borrador", "rejected": "cancelado"}
 
 SECTION_SELLO = {"draft": ("borrador", "Borrador"), "review": ("revisar", "Para revisar"),
                  "approved": ("ok", "Aprobada")}
@@ -31,6 +31,13 @@ ERRORS_ES = {
     "a sheet has no sections": "Una planilla no tiene secciones.",
     "a comment needs text": "Escribí el comentario.",
     "comment not found": "Ese comentario ya no está.",
+    "this proposal is not waiting for your decision": "Esta propuesta ya no espera tu decisión.",
+    "this proposal is closed": "Esta propuesta ya está cerrada.",
+    "say what should change": "Contá qué tiene que cambiar.",
+    "that line is not in the proposal": "Esa línea no está en la propuesta.",
+    "a suggestion goes on one line": "Para sugerir un texto, elegí la línea.",
+    "proposal not found": "No encontramos esa propuesta.",
+    "status must be draft or approved": "Elegí borrador o aprobada.",
 }
 
 
@@ -78,11 +85,20 @@ def comment_html(cm: dict, action: str, h: str, can_write: bool) -> str:
     def one(x: dict) -> str:
         who = ui.sello("agente", x["author_label"]) if x["author_kind"] == "agent" else (
             f'<b>{_e(x["author_label"])}</b>')
+        where = (f'<p class="nota">Línea {x["line"]}: «{_e(x["quote"])}»</p>' if x.get("line") else "")
+        sug = ""
+        if x.get("suggestion") is not None:
+            state = ("Aplicada en la propuesta." if x.get("applied_at") else
+                     "Espera que la persona que verifica al agente la aplique.")
+            sug = (f'<p><b>Sugerencia para esa línea:</b></p><pre class="sugerencia">{_e(x["suggestion"])}</pre>'
+                   f'<p class="nota">{state}</p>')
         return (f'<div class="{"agente" if x["author_kind"] == "agent" else "persona"} pila">'
                 f'<div class="fila">{who}<span class="nota">{_e(when(x["created_at"]))}</span></div>'
-                f'<p>{_e(x["body"])}</p></div>')
+                f'{where}<p>{_e(x["body"])}</p>{sug}</div>')
     out = one(cm) + "".join(one(r) for r in cm.get("replies", []))
-    if can_write:
+    if cm.get("resolved_at"):
+        out += '<p class="nota">Resuelto.</p>'
+    elif can_write:
         cid = _e(cm["id"])
         out += (f'<details><summary>Responder</summary><form class="pila" method="post" action="{action}">{h}'
                 f'<input type="hidden" name="action" value="comment"><input type="hidden" name="reply_to" '
@@ -100,6 +116,105 @@ def diff_html(lines: list[tuple[str, str]]) -> str:
     return '<div class="diff">' + "".join(
         f'<span class="l {cls[op]}"><span class="sr">{label[op]}</span>{_e(text) or "&nbsp;"}</span>'
         for op, text in lines) + "</div>"
+
+
+DECISION_NOTICE = {
+    "accept": "Listo: la propuesta entró al documento como la versión {n}.",
+    "request_changes": "Listo: le pediste cambios. La tarea volvió al agente con tu comentario.",
+    "reject": "Listo: rechazaste la propuesta. La sección quedó como estaba y la tarea se cerró.",
+    "outdated": "No se aplicó: la sección cambió desde que el agente empezó. La tarea volvió a estar disponible "
+                "para rehacerla sobre el texto nuevo.",
+}
+
+
+def numbered_diff(diff: list[tuple[str, str]], by_line: dict[int, str]) -> str:
+    """The diff with the number of each line of the new text, and the comments
+    on a line right under it."""
+    cls = {"+": "add", "-": "del", " ": "eq"}
+    label = {"+": "Agregado: ", "-": "Sacado: ", " ": ""}
+    out, n = [], 0
+    for op, text in diff:
+        num = ""
+        if op != "-":
+            n += 1
+            num = f'<span class="n" aria-hidden="true">{n}</span><span class="sr">Línea {n}. </span>'
+        out.append(f'<span class="l {cls[op]}">{num}<span class="sr">{label[op]}</span>{_e(text) or "&nbsp;"}</span>')
+        if op != "-" and n in by_line:
+            out.append(f'<div class="en-linea">{by_line[n]}</div>')
+    return '<div class="diff num">' + "".join(out) + "</div>"
+
+
+def proposal_body(x: dict, p: dict, action: str, h: str) -> str:
+    """What the NGO sees of one proposal: where it stands, what the agents'
+    review marked, the numbered diff with line comments, and its decision."""
+    live = x["status"] in ("open", "reviewed")
+    can_write = live and p["status"] not in ("published", "cancelled")
+    out = []
+    said = f' Dijiste: «{_e(x["decision_comments"])}»' if x.get("decision_comments") else ""
+    if x["status"] == "accepted" and x["revision_number"]:
+        out.append(f'<p class="ok">Entró al documento como la versión {x["revision_number"]}.</p>')
+    elif x["status"] == "open":
+        out.append('<p class="nota">Otro agente la está revisando. Si la aprueba, te toca decidir si entra al '
+                   'documento. Ya podés comentarla.</p>')
+    elif x["status"] == "reviewed":
+        out.append('<p class="nota">Otro agente la revisó y la aprobó. Ahora decidís vos: aceptala, pedí cambios '
+                   'o rechazala. Abajo están las líneas numeradas para comentar.</p>')
+    elif x["status"] == "changes_requested":
+        out.append(f'<p class="nota">Se pidieron cambios y la tarea volvió al agente.{said}</p>')
+    elif x["status"] == "rejected":
+        out.append(f'<p class="nota">La rechazaste: la sección quedó como estaba y la tarea se cerró.{said}</p>')
+    elif x["status"] == "outdated":
+        out.append('<p class="warn">No se aplicó: la sección cambió mientras el agente trabajaba. La tarea '
+                   'volvió a estar disponible para rehacerla sobre el texto nuevo.</p>')
+    if x.get("agent_review"):
+        out.append('<div class="agente pila"><div class="fila"><span class="sello s-agente">Revisión de otro agente'
+                   f'</span></div><p>{_e(x["agent_review"])}</p></div>')
+    if x["same_section_open"]:
+        out.append(f'<p class="warn">Hay {x["same_section_open"]} '
+                   f'{"propuesta abierta más" if x["same_section_open"] == 1 else "propuestas abiertas más"} '
+                   'para esta misma sección. Si una entra primero, las otras se rehacen sobre el texto nuevo.</p>')
+    comments = x.get("comments", [])
+    by_line: dict[int, str] = {}
+    for cm in comments:
+        if cm.get("line"):
+            by_line[cm["line"]] = by_line.get(cm["line"], "") + (
+                f'<ul class="filas comentarios">{comment_html(cm, action, h, can_write)}</ul>')
+    out.append(f'<h2>Qué cambia</h2><p class="nota">+{x["added"]} −{x["removed"]} líneas</p>'
+               + numbered_diff(x["diff"], by_line))
+    general = [cm for cm in comments if not cm.get("line")]
+    if general:
+        out.append('<h3>Comentarios sobre la propuesta</h3><ul class="filas comentarios">'
+                   + "".join(comment_html(cm, action, h, can_write) for cm in general) + "</ul>")
+    if can_write:
+        opts = '<option value="">Toda la propuesta</option>' + "".join(
+            f'<option value="{i}">Línea {i}: {_e(text[:60]) or "(vacía)"}</option>'
+            for i, text in enumerate(x.get("lines", []), 1))
+        out.append(f'<details class="pila"><summary>Comentar una línea</summary><form class="pila" method="post" '
+                   f'action="{action}">{h}<input type="hidden" name="action" value="comment">'
+                   f'<label>Sobre qué<select name="line">{opts}</select></label>'
+                   '<label>Comentario<textarea name="body" rows="3" required placeholder="Ej.: este número es '
+                   'de 2024"></textarea></label><label>Texto que pondrías en esa línea (opcional)'
+                   '<textarea name="suggestion" rows="2"></textarea></label><small>Si dejás un texto, la persona '
+                   'que verifica al agente lo aplica con un clic.</small><button class="sec">Comentar</button>'
+                   '</form></details>')
+    if x["status"] == "reviewed" and p["status"] not in ("published", "cancelled"):
+        out.append(f'<section class="pila" id="decidir"><h2>Tu decisión</h2>'
+                   f'<form method="post" action="{action}">{h}<input type="hidden" name="action" value="decide">'
+                   '<input type="hidden" name="decision" value="accept"><button>Aceptar: entra al documento'
+                   '</button></form>'
+                   f'<details class="pila"><summary>Pedir cambios</summary><form class="pila" method="post" '
+                   f'action="{action}">{h}<input type="hidden" name="action" value="decide">'
+                   '<input type="hidden" name="decision" value="request_changes"><label>Qué tiene que cambiar'
+                   '<textarea name="comments" rows="3" required></textarea></label><small>La tarea vuelve al '
+                   'agente con tu comentario y los de cada línea.</small><button class="sec">Pedir cambios</button>'
+                   '</form></details>'
+                   f'<details class="pila"><summary>Rechazar</summary><form class="pila" method="post" '
+                   f'action="{action}">{h}<input type="hidden" name="action" value="decide">'
+                   '<input type="hidden" name="decision" value="reject"><label>Por qué (opcional)'
+                   '<textarea name="comments" rows="2"></textarea></label><small>La sección queda como está y la '
+                   'tarea se cierra.</small><button class="sec">Rechazar la propuesta</button></form></details>'
+                   '</section>')
+    return "".join(out)
 
 
 def register_doc_pages(app: FastAPI, P, *, base: str, session, page, hidden, login_page, expired, rejected):
@@ -156,7 +271,7 @@ def register_doc_pages(app: FastAPI, P, *, base: str, session, page, hidden, log
             for cm in P.document_comments(actor, doc_id):
                 by_section.setdefault(cm["section_key"], []).append(cm)
             for x in P.project_proposals(actor, project_id):
-                if x["status"] == "open" and x["document_id"] == doc_id:
+                if x["status"] in ("open", "reviewed") and x["document_id"] == doc_id:
                     open_props.setdefault(x["section_key"], []).append(x)
         editable = v["is_head"] and p["status"] not in ("published", "cancelled")
         rev = v["revision"]
@@ -184,6 +299,16 @@ def register_doc_pages(app: FastAPI, P, *, base: str, session, page, hidden, log
             body = tabla(s["body"]) if v["kind"] == "csv" else parrafos(s["body"])
             block = (f'<section class="pila doc-sec" id="s-{_e(s["key"])}"><div class="fila"><h2>{_e(s["title"])}'
                      f'</h2>{ui.sello(kind, label) if v["kind"] == "markdown" else ""}</div>{body}')
+            if editable and v["kind"] == "markdown":
+                approved = s.get("status") == "approved"
+                block += (f'<form class="fila" method="post" action="{action}">{h}<input type="hidden" '
+                          'name="action" value="section_status"><input type="hidden" name="key" '
+                          f'value="{_e(s["key"])}"><input type="hidden" name="status" '
+                          f'value="{"draft" if approved else "approved"}"><span class="nota">'
+                          + ("La aprobaste: los agentes ya no la pueden cambiar, solo comentar."
+                             if approved else "Si la das por aprobada, los agentes ya no la pueden cambiar.")
+                          + f'</span><button class="sec btn-chico">'
+                          f'{"Volver a borrador" if approved else "Dar por aprobada"}</button></form>')
             props = open_props.get(s["key"], [])
             if props:
                 block += ('<p class="nota">' + ("Hay una propuesta abierta" if len(props) == 1 else
@@ -284,12 +409,7 @@ def register_doc_pages(app: FastAPI, P, *, base: str, session, page, hidden, log
             parts.append(f'<p class="nota">Sin cambios: {_e(", ".join(same))}.</p>')
         return page(actor, csrf, f"Qué cambió en «{v['title']}»", "".join(parts), current="home", wide=True)
 
-    @app.get(f"{base}/projects/{{project_id}}/proposals/{{proposal_id}}", include_in_schema=False)
-    def proposal_page(project_id: str, proposal_id: str, request: Request):
-        s = session(request)
-        if not s:
-            return login_page()
-        actor, csrf = s
+    def proposal_screen(actor, csrf, project_id: str, proposal_id: str, notice: str = "", status: int = 200):
         try:
             x = P.proposal_view(actor, proposal_id)
             if x["project_id"] != project_id:
@@ -303,25 +423,61 @@ def register_doc_pages(app: FastAPI, P, *, base: str, session, page, hidden, log
                  f'<p class="nota">Propuesta de {_e(x["author_label"])} para «{_e(x["section_title"])}», hecha '
                  f'sobre la versión {x["base_number"]}, {_e(when(x["created_at"]))}. Tarea: '
                  f'{_e(x["task_title"])}.</p>']
-        if x["status"] == "accepted" and x["revision_number"]:
-            parts.append(f'<p class="ok">Entró al documento como la versión {x["revision_number"]}.</p>')
-        elif x["status"] == "open":
-            parts.append('<p class="nota">Otro agente la está revisando. Si la aprueba, entra al documento como '
-                         'una versión nueva.</p>')
-        elif x["status"] == "outdated":
-            parts.append('<p class="warn">No se aplicó: la sección cambió mientras el agente trabajaba. La tarea '
-                         'volvió a estar disponible para rehacerla sobre el texto nuevo.</p>')
-        if x["same_section_open"]:
-            parts.append(f'<p class="warn">Hay {x["same_section_open"]} '
-                         f'{"propuesta abierta más" if x["same_section_open"] == 1 else "propuestas abiertas más"} '
-                         'para esta misma sección. Si una entra primero, las otras se rehacen sobre el texto nuevo.'
-                         '</p>')
-        parts.append(f'<h2>Qué cambia</h2><p class="nota">+{x["added"]} −{x["removed"]} líneas</p>'
-                     + diff_html(x["diff"]))
+        parts.append(proposal_body(x, p, action=f"{base}/projects/{_e(project_id)}/proposals/{_e(proposal_id)}",
+                                   h=hidden(csrf)))
         kind = PROPOSAL_SELLO.get(x["status"], "borrador")
         kicker = f'<div class="fila">{ui.sello(kind, x["status_es"])}</div>'
-        return page(actor, csrf, f"Propuesta para «{x['section_title']}»", "".join(parts), 200,
-                    current="home", kicker=kicker)
+        return page(actor, csrf, f"Propuesta para «{x['section_title']}»", notice_html(notice) + "".join(parts),
+                    status, current="home", kicker=kicker)
+
+    @app.get(f"{base}/projects/{{project_id}}/proposals/{{proposal_id}}", include_in_schema=False)
+    def proposal_page(project_id: str, proposal_id: str, request: Request):
+        s = session(request)
+        if not s:
+            return login_page()
+        actor, csrf = s
+        return proposal_screen(actor, csrf, project_id, proposal_id)
+
+    @app.post(f"{base}/projects/{{project_id}}/proposals/{{proposal_id}}", include_in_schema=False)
+    async def proposal_post(project_id: str, proposal_id: str, request: Request):
+        s = session(request)
+        if not s:
+            return expired()
+        actor, csrf = s
+        try:
+            form = await _form(request)
+        except DomainError as exc:
+            return proposal_screen(actor, csrf, project_id, proposal_id, exc.message, 413)
+        if not security.constant_eq(form.get("csrf", ""), csrf):
+            return rejected()
+        action = form.get("action", "")
+        try:
+            x = P.proposal_view(actor, proposal_id)
+            if x["project_id"] != project_id:
+                raise NotFound("proposal not found")
+            if action == "comment":
+                line = form.get("line", "")
+                await run_in_threadpool(P.proposal_comment, actor, proposal_id, form.get("body", ""),
+                                        int(line) if line else None, form.get("suggestion") or None,
+                                        form.get("reply_to") or None)
+                notice = "Listo: dejaste el comentario."
+            elif action == "resolve":
+                cid = form.get("comment_id", "")
+                if not any(c["id"] == cid for c in x["comments"]):
+                    raise NotFound("comment not found")
+                await run_in_threadpool(P.resolve_comment, actor, cid)
+                notice = "Listo: marcaste el comentario como resuelto."
+            elif action == "decide":
+                res = await run_in_threadpool(P.proposal_decision, actor, proposal_id, form.get("decision", ""),
+                                              form.get("comments", ""))
+                notice = DECISION_NOTICE[res["outcome"]].format(n=res.get("revision_number"))
+            else:
+                return proposal_screen(actor, csrf, project_id, proposal_id, "Acción desconocida.", 400)
+        except ValueError:
+            return proposal_screen(actor, csrf, project_id, proposal_id, "Línea inválida.", 400)
+        except DomainError as exc:
+            return proposal_screen(actor, csrf, project_id, proposal_id, error_es(exc.message), exc.status)
+        return proposal_screen(actor, csrf, project_id, proposal_id, notice)
 
     @app.post(f"{base}/projects/{{project_id}}/docs/{{doc_id}}", include_in_schema=False)
     async def doc_post(project_id: str, doc_id: str, request: Request):
@@ -353,6 +509,11 @@ def register_doc_pages(app: FastAPI, P, *, base: str, session, page, hidden, log
                 await run_in_threadpool(P.comment, actor, doc_id, form.get("body", ""),
                                         form.get("key") or None, form.get("reply_to") or None)
                 notice = "Listo: dejaste el comentario."
+            elif action == "section_status":
+                st = form.get("status", "")
+                await run_in_threadpool(P.set_section_status, actor, doc_id, form.get("key", ""), st)
+                notice = ("Listo: la sección quedó aprobada. Los agentes ya no la pueden cambiar." if st == "approved"
+                          else "Listo: la sección volvió a borrador.")
             elif action == "resolve":
                 cid = form.get("comment_id", "")
                 if not any(c["id"] == cid for c in P.document_comments(actor, doc_id, include_resolved=True)):
@@ -401,8 +562,8 @@ def proposals_section(P, actor, p: dict, base: str) -> str:
                      f'«{_e(x["section_title"])}»</a><span class="nota">{_e(x["author_label"])} · '
                      f'+{x["added"]} −{x["removed"]} líneas · {_e(when(x["created_at"]))}</span></div>'
                      f'{ui.sello(PROPOSAL_SELLO.get(x["status"], "borrador"), x["status_es"])}</li>')
-    return ('<p class="nota">Cada tarea trabaja una sección. Lo que manda el agente es una propuesta: entra al '
-            'documento cuando otro agente la revisa y la aprueba.</p>'
+    return ('<p class="nota">Cada tarea trabaja una sección. Lo que manda el agente es una propuesta: primero la '
+            'revisa otro agente y después decidís vos si entra al documento.</p>'
             f'<ul class="filas">{"".join(items)}</ul>')
 
 

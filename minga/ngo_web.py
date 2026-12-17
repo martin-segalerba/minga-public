@@ -167,12 +167,15 @@ def register_ngo_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = 
             lst = (f'<div class="persona pila"><p>Todavía no hay proyectos.</p><p><a class="btn" href="{BASE}/new">'
                    'Crear el primer pedido <span aria-hidden="true">→</span></a></p></div>')
         else:
-            mine = [p for p in projects if p["status"] in TURN and p["status"] != "draft"]
+            props = P.proposals_waiting(actor)
+            mine = [p for p in projects if (p["status"] in TURN and p["status"] != "draft") or props.get(p["id"])]
             head = (f'<p class="nota">{len(mine)} {"proyecto espera" if len(mine) == 1 else "proyectos esperan"} '
                     'algo de vos.</p>' if mine else "")
             rows = []
             for p in reversed(projects):
                 kind, label = STATUS_SELLO.get(p["status"], ("borrador", p["status"]))
+                if p["status"] == "in_progress" and props.get(p["id"]):
+                    kind, label = "revisar", "Te toca: propuestas"
                 rows.append(f'<li><div class="cuerpo"><h3><a href="{BASE}/projects/{_e(p["id"])}">{_e(p["title"])}'
                             f'</a></h3><span class="nota">{_e(STATUS.get(p["status"], p["status"]))}</span></div>'
                             f'{ui.sello(kind, label)}</li>')
@@ -343,8 +346,14 @@ def register_ngo_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = 
                   f'{_e(STATUS.get(st, st))}</span></div>')
         top_parts = [notice_html(notice), _faja(st)]
         escalated = [t for t in p["tasks"] if t["status"] == "escalated"]
+        waiting = [x for x in P.project_proposals(actor, p["id"]) if x["status"] == "reviewed"] \
+            if p.get("workspace") else []
         if st in TURN:
             top_parts.append(ui.tetoca(*TURN[st]))
+        elif waiting:
+            top_parts.append(ui.tetoca("Una propuesta espera tu revisión" if len(waiting) == 1 else
+                                       f"{len(waiting)} propuestas esperan tu revisión",
+                                       f"{BASE}/projects/{pid}/proposals/{_e(waiting[0]['id'])}", "Revisar"))
         elif escalated:
             top_parts.append(ui.tetoca("Una tarea espera tu decisión", "#tareas", "Ver la tarea"))
         n = iter(range(1, 20))

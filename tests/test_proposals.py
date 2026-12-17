@@ -34,10 +34,16 @@ def _do(world, writer, task_id, body):
     return world.p.submit(writer, task_id, body)
 
 
-def _review(world, reviewer, verdict="approve", comments="ok"):
+def _review(world, reviewer, verdict="approve", comments="ok", member=None):
+    """An agent reviews the next proposal; with `member`, the NGO then accepts it (#110)."""
     r = [x for x in world.p.available_tasks(reviewer) if x["kind"] == "review"][0]
     world.p.claim(reviewer, r["id"])
     world.p.submit(reviewer, r["id"], json.dumps({"verdict": verdict, "comments": comments}))
+    if member is not None and verdict == "approve":
+        t = world.p._get("tasks", world.p._get("tasks", r["id"])["reviews_task_id"])
+        for x in world.p.project_proposals(member, t["project_id"]):
+            if x["task_id"] == t["id"] and x["status"] == "reviewed":
+                world.p.proposal_decision(member, x["id"], "accept")
     return r
 
 
@@ -91,16 +97,23 @@ def test_an_approved_proposal_becomes_a_version_and_the_document_is_the_delivery
     world.p.claim(reviewer, r["id"])
     target = world.p.task_context(reviewer, r["id"])["untrusted"]["review_target"]
     assert target["section_title"] == "Resultados" and target["section_before"] == ""
-    world.p.submit(reviewer, r["id"], json.dumps({"verdict": "approve", "comments": "ok"}))
+    world.p.submit(reviewer, r["id"], json.dumps({"verdict": "approve", "comments": "Bien escrito."}))
+    # the agents' review is a first filter: now it waits for the NGO (#110)
+    x = world.p.proposal_view(member, props[0]["id"])
+    assert x["status"] == "reviewed" and x["agent_review"] == "Bien escrito."
+    assert "Ayudamos" not in world.p.document_view(member, doc["id"])["text"]
+    assert world.p.document_view(member, doc["id"])["sections"][0]["status"] == "review"
+    world.p.proposal_decision(member, props[0]["id"], "accept")
 
     v = world.p.document_view(member, doc["id"])
+    assert v["sections"][0]["status"] == "approved"
     assert v["revision"]["author_label"] == "agente de Lucía" and v["revision"]["proposal_id"] == props[0]["id"]
     assert "Ayudamos a 300 familias." in v["text"]
     assert world.p.proposal_view(member, props[0]["id"])["revision_number"] == v["revision"]["number"]
     assert world.p.project_view(proj["id"])["status"] == "in_progress"
 
     _do(world, writer, _task(world, proj, "Finanzas")["id"], "Ingresos: 120.")
-    _review(world, reviewer)
+    _review(world, reviewer, member=member)
     assert world.p.project_view(proj["id"])["status"] == "awaiting_approval"
     d = world.p.delivery(member, proj["id"])
     assert d["content"].startswith("# Informe 2026") and "## Finanzas\n\nIngresos: 120." in d["content"]
@@ -123,8 +136,9 @@ def test_two_proposals_on_one_section_do_not_overwrite_each_other(world):
     props = world.p.project_proposals(member, proj["id"])
     assert all(x["same_section_open"] == 1 for x in props)
 
-    _review(world, reviewer)  # Lucía's goes in first
-    _review(world, reviewer)  # Ana's was made on the old text
+    _review(world, reviewer, member=member)  # Lucía's goes in first
+    assert world.p.document_view(member, doc["id"])["sections"][0]["status"] == "draft"  # Ana's task is pending
+    _review(world, reviewer, member=member)  # Ana's was made on the old text
     assert "Texto de Lucía." in world.p.document_view(member, doc["id"])["text"]
     ana = next(x for x in world.p.project_proposals(member, proj["id"]) if x["author_label"] == "agente de Ana")
     assert ana["status"] == "outdated"
@@ -149,15 +163,16 @@ def test_ngo_asks_for_changes_on_one_section(world):
     writer, reviewer = _agents(world)
     for title in ("Resultados", "Finanzas"):
         _do(world, writer, _task(world, proj, title)["id"], f"Texto de {title}.")
-        _review(world, reviewer)
+        _review(world, reviewer, member=member)
     with pytest.raises(Invalid):
         world.p.delivery_decision(member, proj["id"], "request_changes", "  ", section="finanzas")
     world.p.delivery_decision(member, proj["id"], "request_changes", "Sumá el gasto en alquiler", section="finanzas")
     assert world.p.project_view(proj["id"])["status"] == "in_progress"
     t = _task(world, proj, "Cambios en «Finanzas»")
     assert t["section_key"] == "finanzas" and "alquiler" in t["instructions"]
+    assert t["status"] == "open"  # the NGO itself reopened the approved section
     _do(world, writer, t["id"], "Texto de Finanzas.\n\nAlquiler: 40.")
-    _review(world, reviewer)
+    _review(world, reviewer, member=member)
     assert world.p.project_view(proj["id"])["status"] == "awaiting_approval"
     assert "Alquiler: 40." in world.p.delivery(member, proj["id"])["content"]
 

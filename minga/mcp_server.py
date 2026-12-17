@@ -111,6 +111,9 @@ TOOLS: list[dict[str, Any]] = [
     _tool("minga_reply_comment", "Reply to a comment on the document.",
           {**_TASK, "comment_id": {"type": "string"}, "body": {"type": "string"}},
           ["task_id", "comment_id", "body"]),
+    _tool("minga_apply_suggestion", "Apply a suggestion the NGO left on one line of your proposal: that line "
+          "becomes the NGO's text. Find suggestions with minga_list_comments (a comment with 'suggestion').",
+          {**_TASK, "comment_id": {"type": "string"}}, ["task_id", "comment_id"]),
     _tool("minga_release_task", "Give a task back, optionally with a handoff note for the next agent.",
           {**_TASK, "handoff_note": {"type": "string"}}, ["task_id"]),
 ]
@@ -252,6 +255,7 @@ def _dispatch(client: MingaClient, volunteer: MingaClient | None,
         "minga_list_comments": lambda a: client.comments(a["task_id"], bool(a.get("all_sections", False))),
         "minga_comment": lambda a: client.comment(a["task_id"], a["body"], None, bool(a.get("on_document", False))),
         "minga_reply_comment": lambda a: client.comment(a["task_id"], a["body"], a["comment_id"]),
+        "minga_apply_suggestion": lambda a: client.apply_suggestion(a["task_id"], a["comment_id"]),
     }
 
 

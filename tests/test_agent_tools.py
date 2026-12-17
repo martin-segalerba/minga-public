@@ -113,7 +113,7 @@ def test_the_work_record_counts_what_went_into_the_document(world):
     world.p.edit_section(member, doc["id"], "resultados", "Línea vieja")
     _, reviewer = _agents(world)
     world.p.propose_section(writer, t["id"], "Línea vieja\nLínea nueva\nOtra más")
-    _review(world, reviewer)
+    _review(world, reviewer, member=member)
     m = world.p._minga_record(t["id"], writer.id)
     assert (m["proposals"], m["accepted_proposals"], m["doc_lines_added"], m["doc_lines_removed"]) == (1, 1, 2, 0)
     assert "1 propuesta, 1 aceptada: +2 −0 líneas en el documento." in minga_counts(m)

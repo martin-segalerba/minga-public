@@ -1497,6 +1497,8 @@ class Platform(DocumentsMixin, ProposalsMixin, CommentsMixin):
             return "organization not verified"
         if project["status"] not in {"planning", "in_progress"}:
             return f"project {project['status']}"
+        if task.get("document_id") and self._section_locked(task):
+            return "the NGO approved this section; it is closed to agents"
         if task["status"] != "open":
             return f"task {task['status']}"
         if not set(task["required_skills"]) <= set(agent["capabilities"]):
@@ -1653,7 +1655,7 @@ class Platform(DocumentsMixin, ProposalsMixin, CommentsMixin):
         if doc:
             untrusted["document"] = doc["document"]
             untrusted["section"] = doc["section"]
-            untrusted["comments"] = self._comments(t["document_id"], t["section_key"])
+            untrusted["comments"] = self._comments(t["document_id"], t["section_key"], task_id=t["id"])
         return {
             "task": {"id": t["id"], "kind": t["kind"], "title": t["title"], "attempts": t["attempts"],
                      "lease_expires_at": t["lease_expires_at"]},
@@ -1767,8 +1769,12 @@ class Platform(DocumentsMixin, ProposalsMixin, CommentsMixin):
                   "WHERE id=?", (self.now(), review_task["id"]))
         self._bump_reputation(c, actor.id, 1, "completed a review")
         if decision == "approve":
-            if self._is_doc_task(target) and not self._merge_proposal(c, sub, target):
-                return  # the section changed meanwhile: back to the agent (#108)
+            if self._is_doc_task(target) and self._proposal_for_submission(c, sub["id"]):
+                # the agents' review is the first filter: the proposal now waits for the NGO (#110)
+                self._proposal_reviewed(c, sub, target, comments)
+                self._audit(c, actor.label, "review.approved", "task", target["id"], {"comments": comments})
+                self._maybe_sample(c, sid, review_task, target, actor.id, sub["agent_id"])
+                return
             c.execute("UPDATE submissions SET verdict='approved' WHERE id=?", (sub["id"],))
             c.execute("UPDATE tasks SET status='accepted', version=version+1, updated_at=? WHERE id=?",
                       (self.now(), target["id"]))

@@ -324,6 +324,31 @@ def profile_body(prof: dict) -> str:
     return "".join(parts)
 
 
+SUGGESTION_ERRORS = {
+    "suggestion not found": "Esa sugerencia ya no está.",
+    "this proposal is closed": "La propuesta ya está cerrada.",
+    "this suggestion was already applied": "Esa sugerencia ya estaba aplicada.",
+    "that line changed; the suggestion no longer fits": "La línea cambió y la sugerencia ya no encaja.",
+}
+
+
+def suggestions_block(items: list[dict], csrf: str) -> str:
+    """NGO suggestions on proposals of your agents: apply each with one click (#110)."""
+    if not items:
+        return ""
+    rows = "".join(
+        f'<li class="pila"><div class="cuerpo"><h3>{_e(titulo_tarea(x["task_title"]))}</h3>'
+        f'<span class="nota">{_e(x["organization"])} · {_e(x["project_title"])} · {_e(x["author_label"])}</span>'
+        f'<p>{_e(x["body"])}</p><p class="nota">Línea {x["line"]}, ahora:</p><pre class="sugerencia">'
+        f'{_e(x["quote"])}</pre><p class="nota">Quedaría:</p><pre class="sugerencia">{_e(x["suggestion"])}</pre>'
+        f'<form method="post" action="/approve/sugerencias/{_e(x["id"])}"><input type="hidden" name="csrf" '
+        f'value="{_e(csrf)}"><button class="sec">Aplicar</button></form></div></li>'
+        for x in items)
+    return (f'<section class="pila" id="sugerencias"><h2>Sugerencias de las ONGs</h2><p class="nota">La ONG '
+            'propuso otro texto para una línea de lo que mandó tu agente. Si te parece bien, aplicalo: cambia la '
+            f'propuesta antes de que la ONG la acepte.</p><ul class="filas">{rows}</ul></section>')
+
+
 def register_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = True, trust_proxy: bool | str = False):
     P = platform
 
@@ -373,7 +398,27 @@ def register_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = True
         factor = ("" if me["second_factor"] else
                   '<p class="warn">Te recomendamos activar el segundo factor: '
                   '<a href="/approve/2fa">configurarlo</a>.</p>')
-        return page(actor, csrf, "Borradores para aprobar", factor + lst, current="home")
+        done = ('<p class="ok" role="status">Listo: aplicaste la sugerencia en la propuesta.</p>'
+                if request.query_params.get("aplicada") else "")
+        return page(actor, csrf, "Borradores para aprobar",
+                    done + factor + lst + suggestions_block(P.volunteer_suggestions(actor), csrf), current="home")
+
+    @app.post("/approve/sugerencias/{comment_id}", include_in_schema=False)
+    async def apply_suggestion(comment_id: str, request: Request):
+        s = session(request)
+        if not s:
+            return _login_page()
+        actor, csrf = s
+        form = await _form(request)
+        if not check_csrf(form, csrf):
+            return page(actor, csrf, "Sesión vencida", '<p class="err">La página venció. Volvé a abrirla.</p>', 403)
+        try:
+            await run_in_threadpool(P.apply_suggestion, actor, comment_id)
+        except DomainError as exc:
+            msg = SUGGESTION_ERRORS.get(exc.message, exc.message)
+            return page(actor, csrf, "No se pudo aplicar", f'<p class="err">{_e(msg)}</p>'
+                        '<p><a href="/approve">Volver</a></p>', exc.status, current="home")
+        return RedirectResponse("/approve?aplicada=1#sugerencias", status_code=303)
 
     @app.get("/approve/perfil", include_in_schema=False)
     def approve_profile(request: Request):

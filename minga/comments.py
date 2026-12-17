@@ -13,7 +13,7 @@ import uuid
 
 from . import documents as docs
 from . import security
-from .errors import Forbidden, Invalid, NotFound
+from .errors import Conflict, Forbidden, Invalid, NotFound
 
 MAX_COMMENT = 4000
 
@@ -32,13 +32,29 @@ class CommentsMixin:
             raise Invalid("this task does not work on a document")
         return t
 
+    def _doc_task_any(self, actor, task_id: str) -> dict:
+        """A document task the agent holds, or whose proposal it still has in
+        play (handed in, waiting for review): it can still talk about it."""
+        self._require(actor, "agent")
+        t = self._get("tasks", task_id)
+        if not self._is_doc_task(t):
+            raise Invalid("this task does not work on a document")
+        if t["claimed_by"] == actor.id and t["status"] == "claimed":
+            return self._doc_task(actor, task_id)
+        if self.db.conn.execute("SELECT 1 FROM doc_proposals WHERE task_id=? AND agent_id=? AND status IN "
+                                "('open','reviewed')", (task_id, actor.id)).fetchone():
+            return t
+        raise Conflict("you do not hold the lease on this task")
+
     def _comment_out(self, r) -> dict:
         d = dict(r)
         d["resolved"] = bool(d["resolved_at"])
         return d
 
     def _comments(self, doc_id: str, section_key: str | None = None, include_resolved: bool = False,
-                  proposal_id: str | None = None) -> list[dict]:
+                  proposal_id: str | None = None, task_id: str | None = None) -> list[dict]:
+        """Comments on the document. Comments on a proposal show only on that
+        proposal, and to the agent whose task made it (`task_id`)."""
         sql, args = "SELECT * FROM doc_comments WHERE document_id=?", [doc_id]
         if section_key:
             sql += " AND (section_key=? OR section_key IS NULL)"
@@ -46,6 +62,11 @@ class CommentsMixin:
         if proposal_id:
             sql += " AND proposal_id=?"
             args.append(proposal_id)
+        elif task_id:
+            sql += " AND (proposal_id IS NULL OR proposal_id IN (SELECT id FROM doc_proposals WHERE task_id=?))"
+            args.append(task_id)
+        else:
+            sql += " AND proposal_id IS NULL"
         if not include_resolved:
             sql += " AND resolved_at IS NULL"
         rows = [self._comment_out(r) for r in self.db.conn.execute(sql + " ORDER BY created_at, rowid", args)]
@@ -96,7 +117,7 @@ class CommentsMixin:
     def agent_document(self, actor, task_id: str) -> dict:
         """The document of a claimed task: every section, which one is the
         agent's, and the open comments on it."""
-        t = self._doc_task(actor, task_id)
+        t = self._doc_task_any(actor, task_id)
         d = self._doc(t["document_id"])
         head = self._head(d["id"])
         sections = [{"key": s["key"], "title": s["title"], "status": s["status"], "body": s["body"]}
@@ -104,7 +125,8 @@ class CommentsMixin:
         return {"document_id": d["id"], "title": d["title"], "version": head["number"] if head else 0,
                 "your_section": t["section_key"],
                 **security.untrusted_envelope({"sections": sections,
-                                               "comments": self._comments(d["id"], t["section_key"])})}
+                                               "comments": self._comments(d["id"], t["section_key"],
+                                                                             task_id=t["id"])})}
 
     def propose_section(self, actor, task_id: str, content: str, notes: str = "") -> dict:
         """Propose the new text of the task's section. A supervised agent's
@@ -128,13 +150,13 @@ class CommentsMixin:
                 "next": "Another agent reviews it; if approved it becomes a new version of the document."}
 
     def agent_comments(self, actor, task_id: str, all_sections: bool = False) -> dict:
-        t = self._doc_task(actor, task_id)
+        t = self._doc_task_any(actor, task_id)
         return security.untrusted_envelope({"comments": self._comments(
-            t["document_id"], None if all_sections else t["section_key"])})
+            t["document_id"], None if all_sections else t["section_key"], task_id=t["id"])})
 
     def agent_comment(self, actor, task_id: str, body: str, reply_to: str | None = None,
                       on_document: bool = False) -> dict:
-        t = self._doc_task(actor, task_id)
+        t = self._doc_task_any(actor, task_id)
         d = self._doc(t["document_id"])
         with self.db.tx() as c:
             cid = self._add_comment(c, doc=d, author=self._actor_author(actor), author_kind="agent",

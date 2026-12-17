@@ -76,6 +76,15 @@ def test_member_runs_a_project_end_to_end_in_the_browser(world):
     assert world.p.project_view(proj["id"])["status"] == "in_progress"
 
     _work(world, proj["id"])
+    # the agents reviewed each proposal; the NGO accepts them one by one (#110)
+    page = http.get(path).text
+    assert "propuesta" in _turn(page) and "espera" in _turn(page)
+    for x in world.p.project_proposals(member, proj["id"]):
+        assert x["status"] == "reviewed"
+        ppath = f"{path}/proposals/{x['id']}"
+        assert "Tu decisión" in http.get(ppath).text
+        r = _post(http, ppath, action="decide", decision="accept")
+        assert "Listo: la propuesta entró al documento" in r.text
     assert world.p.project_view(proj["id"])["status"] == "awaiting_approval"
     page = http.get(path).text
     assert "Entrega" in page and "Aprobar la entrega" in page
@@ -275,6 +284,10 @@ def test_project_page_shows_progress_turn_and_who_wrote_what(world):
 
     _post(http, path, action="plan", decision="approve")
     _work(world, proj["id"])
+    home = http.get("/ngo").text
+    assert "1 proyecto espera algo de vos." in home and "Te toca: propuestas" in home
+    for x in world.p.project_proposals(member, proj["id"]):
+        world.p.proposal_decision(member, x["id"], "accept")
     page = http.get(path).text
     assert _turn(page) == "La entrega está lista para que la revises"
     assert '<pre class="agente">' in page and "s-revisar" in page

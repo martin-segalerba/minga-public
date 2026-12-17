@@ -89,6 +89,9 @@ class LocalClient:
         return self._run(self.P.agent_comment, task_id, self._text(body, "body", min_len=1, max_len=4000),
                          reply_to, bool(on_document))
 
+    def apply_suggestion(self, task_id: str, comment_id: str):
+        return self._run(self.P.agent_apply_suggestion, task_id, comment_id)
+
     def save_work_record(self, task_id: str, what_did: str, criteria: str, interactions: str = "",
                          corrections: str = "", skills: list[str] | None = None):
         if skills is not None and not (isinstance(skills, list) and all(isinstance(x, str) for x in skills)):

@@ -18,10 +18,14 @@ from __future__ import annotations
 import uuid
 
 from . import documents as docs
-from .errors import Conflict, Invalid, NotFound
+from . import security
+from .errors import Conflict, Forbidden, Invalid, NotFound
 
-PROPOSAL_STATUS_ES = {"open": "Abierta", "accepted": "Aceptada", "changes_requested": "Con cambios pedidos",
-                      "outdated": "Desactualizada", "rejected": "Rechazada"}
+PROPOSAL_STATUS_ES = {"open": "En revisión entre agentes", "reviewed": "Para revisar", "accepted": "Aceptada",
+                      "changes_requested": "Con cambios pedidos", "outdated": "Desactualizada",
+                      "rejected": "Rechazada"}
+LIVE = ("open", "reviewed")  # proposals still in play
+SECTION_STATUS_ES = {"draft": "Borrador", "review": "Para revisar", "approved": "Aprobada"}
 
 
 def _id() -> str:
@@ -79,6 +83,8 @@ class ProposalsMixin:
         sec = self._section_now(c, task["document_id"], task["section_key"])
         if not sec:
             raise Invalid("the section of this task no longer exists; ask the NGO")
+        if sec["status"] == "approved":
+            raise Conflict("the NGO approved this section; it is closed to agents")
         head = self._head(task["document_id"], c)
         pid = _id()
         label = f"agente de {self._principal_name(agent['operator_id']) or agent['name']}"
@@ -94,39 +100,65 @@ class ProposalsMixin:
         r = c.execute("SELECT * FROM doc_proposals WHERE submission_id=?", (submission_id,)).fetchone()
         return dict(r) if r else None
 
-    def _merge_proposal(self, c, sub: dict, target: dict) -> bool:
-        """Put an approved proposal into the document. False when the section
-        changed since the agent started: the proposal is outdated and the task
-        goes back to the agent with the current text."""
+    def _section_locked(self, task: dict) -> bool:
+        r = self.db.conn.execute("SELECT status FROM doc_sections WHERE document_id=? AND key=?",
+                                 (task["document_id"], task["section_key"])).fetchone()
+        return bool(r) and r["status"] == "approved"
+
+    def _set_section_status(self, c, doc_id: str, key: str, status: str):
+        c.execute("UPDATE doc_sections SET status=? WHERE document_id=? AND key=?", (status, doc_id, key))
+
+    def _outdated(self, c, prop: dict) -> bool:
+        base = self._section_at(prop["document_id"], prop["base_number"], prop["section_key"])
+        sec = self._section_now(c, prop["document_id"], prop["section_key"])
+        return sec is None or (base is not None and sec["body"] != base["body"])
+
+    def _mark_outdated(self, c, prop: dict, sub: dict, target: dict):
+        """The section changed since the agent started: the proposal is not
+        applied over the newer text and the task goes back to the agent."""
+        c.execute("UPDATE doc_proposals SET status='outdated', decided_at=? WHERE id=?", (self.now(), prop["id"]))
+        c.execute("UPDATE submissions SET verdict='changes_requested' WHERE id=?", (sub["id"],))
+        c.execute("UPDATE tasks SET status='open', claimed_by=NULL, lease_expires_at=NULL, version=version+1, "
+                  "updated_at=? WHERE id=?", (self.now(), target["id"]))
+        self._insert_message(c, target["project_id"], target["id"], "system", "system", "note",
+                             "La sección cambió mientras trabajabas. Tu propuesta no se aplicó encima del "
+                             "texto nuevo: rehacela sobre la versión actual del documento.")
+        self._audit(c, "system", "proposal.outdated", "task", target["id"], {"proposal_id": prop["id"]})
+
+    def _proposal_reviewed(self, c, sub: dict, target: dict, comments: str):
+        """The agents' review approved it: now it waits for the NGO (#110)."""
         prop = self._proposal_for_submission(c, sub["id"])
-        if not prop:
-            return True
-        doc_id, key = prop["document_id"], prop["section_key"]
-        base = self._section_at(doc_id, prop["base_number"], key)
-        sections = self._sections(doc_id, c)
-        sec = next((s for s in sections if s["key"] == key), None)
-        if sec is None or (base is not None and sec["body"] != base["body"]):
-            c.execute("UPDATE doc_proposals SET status='outdated', decided_at=? WHERE id=?", (self.now(), prop["id"]))
-            c.execute("UPDATE submissions SET verdict='changes_requested' WHERE id=?", (sub["id"],))
-            c.execute("UPDATE tasks SET status='open', claimed_by=NULL, lease_expires_at=NULL, version=version+1, "
-                      "updated_at=? WHERE id=?", (self.now(), target["id"]))
-            self._insert_message(c, target["project_id"], target["id"], "system", "system", "note",
-                                 "La sección cambió mientras trabajabas. Tu propuesta no se aplicó encima del "
-                                 "texto nuevo: rehacela sobre la versión actual del documento.")
-            self._audit(c, "system", "proposal.outdated", "task", target["id"], {"proposal_id": prop["id"]})
+        if self._outdated(c, prop):
+            self._mark_outdated(c, prop, sub, target)
+            return
+        c.execute("UPDATE doc_proposals SET status='reviewed', agent_review=? WHERE id=?",
+                  ((comments or "").strip()[:4000] or None, prop["id"]))
+        sec = self._section_now(c, prop["document_id"], prop["section_key"])
+        if sec and sec["status"] == "draft":
+            self._set_section_status(c, prop["document_id"], prop["section_key"], "review")
+        self._audit(c, "system", "proposal.reviewed", "task", target["id"], {"proposal_id": prop["id"]})
+
+    def _merge_proposal(self, c, prop: dict, sub: dict, target: dict, decided_by: str) -> bool:
+        """Put an accepted proposal into the document. False when the section
+        changed since the agent started (see _mark_outdated)."""
+        if self._outdated(c, prop):
+            self._mark_outdated(c, prop, sub, target)
             return False
+        doc_id, key = prop["document_id"], prop["section_key"]
+        sections = self._sections(doc_id, c)
+        sec = next(s for s in sections if s["key"] == key)
         sec["body"] = prop["body"]
         author = {"label": prop["author_label"], "agent_id": prop["agent_id"], "principal_id": None}
         rev = self._commit(c, doc_id, sections, f"Propuesta de «{target['title']}» en «{sec['title']}»", author,
                            verified_by=sub.get("verified_by"), proposal_id=prop["id"])
-        c.execute("UPDATE doc_proposals SET status='accepted', revision_number=?, decided_at=? WHERE id=?",
-                  (rev["number"], self.now(), prop["id"]))
+        c.execute("UPDATE doc_proposals SET status='accepted', revision_number=?, decided_at=?, decided_by=? "
+                  "WHERE id=?", (rev["number"], self.now(), decided_by, prop["id"]))
         self._audit(c, prop["author_label"], "proposal.accepted", "task", target["id"],
                     {"proposal_id": prop["id"], "number": rev["number"]})
         return True
 
     def _close_proposal(self, c, submission_id: str, status: str):
-        c.execute("UPDATE doc_proposals SET status=?, decided_at=? WHERE submission_id=? AND status='open'",
+        c.execute("UPDATE doc_proposals SET status=?, decided_at=? WHERE submission_id=? AND status IN ('open','reviewed')",
                   (status, self.now(), submission_id))
 
     def _workspace_done(self, c, project_id: str) -> bool:
@@ -140,7 +172,7 @@ class ProposalsMixin:
         sections = self._sections(d["id"])
         sec = next((s for s in sections if s["key"] == t["section_key"]), None)
         others = self.db.conn.execute(
-            "SELECT COUNT(*) FROM doc_proposals WHERE document_id=? AND section_key=? AND status='open' "
+            "SELECT COUNT(*) FROM doc_proposals WHERE document_id=? AND section_key=? AND status IN ('open','reviewed') "
             "AND task_id<>?", (d["id"], t["section_key"], t["id"])).fetchone()[0]
         head = self._head(d["id"])
         return {"document": {"title": d["title"], "version": head["number"] if head else 0,
@@ -162,7 +194,8 @@ class ProposalsMixin:
         d["added"] = sum(1 for op, _ in diff if op == "+")
         d["removed"] = sum(1 for op, _ in diff if op == "-")
         d["same_section_open"] = self.db.conn.execute(
-            "SELECT COUNT(*) FROM doc_proposals WHERE document_id=? AND section_key=? AND status='open' AND id<>?",
+            "SELECT COUNT(*) FROM doc_proposals WHERE document_id=? AND section_key=? AND status IN ('open','reviewed') "
+            "AND id<>?",
             (d["document_id"], d["section_key"], d["id"])).fetchone()[0]
         return d
 
@@ -170,15 +203,30 @@ class ProposalsMixin:
         """Proposals of the project, open ones first, then the newest."""
         self._project_for_member(actor, project_id)
         rows = self._all("SELECT * FROM doc_proposals WHERE project_id=? "
-                         "ORDER BY status<>'open', created_at DESC, rowid DESC", (project_id,))
+                         "ORDER BY status<>'reviewed', status<>'open', created_at DESC, rowid DESC", (project_id,))
         return [self._proposal_out(r) for r in rows]
+
+    def proposals_waiting(self, actor) -> dict[str, int]:
+        """Project id -> proposals waiting for this member's organization."""
+        if actor.kind != "ngo_member":
+            return {}
+        ids = [p["id"] for p in self.list_projects(actor)]
+        if not ids:
+            return {}
+        rows = self.db.conn.execute(
+            f"SELECT project_id, COUNT(*) AS n FROM doc_proposals WHERE status='reviewed' AND project_id IN "
+            f"({','.join('?' * len(ids))}) GROUP BY project_id", ids).fetchall()
+        return {r["project_id"]: r["n"] for r in rows}
 
     def proposal_view(self, actor, proposal_id: str) -> dict:
         r = self._one("SELECT * FROM doc_proposals WHERE id=?", (proposal_id,))
         if not r:
             raise NotFound("proposal not found")
         self._project_for_member(actor, r["project_id"])
-        return self._proposal_out(r, with_diff=True)
+        out = self._proposal_out(r, with_diff=True)
+        out["lines"] = r["body"].split("\n")
+        out["comments"] = self._comments(r["document_id"], proposal_id=proposal_id, include_resolved=True)
+        return out
 
     # --------------------------------------------------------------- writes
     def ask_section_changes(self, c, actor, project: dict, comments: str, section_key: str | None) -> str:
@@ -199,4 +247,171 @@ class ProposalsMixin:
                                 instructions="The NGO asked for these changes in this section of the document: "
                                              + comments[:4000])
         c.execute("UPDATE tasks SET document_id=?, section_key=? WHERE id=?", (doc_id, sec["key"], tid))
+        self._set_section_status(c, doc_id, sec["key"], "draft")  # the NGO itself reopens it (#110)
         return tid
+
+    # ------------------------------------------------- the NGO reviews (#110)
+    def _live_proposal(self, proposal_id: str) -> dict:
+        r = self._one("SELECT * FROM doc_proposals WHERE id=?", (proposal_id,))
+        if not r:
+            raise NotFound("proposal not found")
+        return dict(r)
+
+    def proposal_decision(self, actor, proposal_id: str, decision: str, comments: str = "") -> dict:
+        """The NGO accepts, asks for changes or rejects one proposal. Accepted,
+        it becomes a new version of the document; rejected, the task closes
+        and the section stays as it was."""
+        prop = self._live_proposal(proposal_id)
+        p = self._project_for_member(actor, prop["project_id"])
+        if actor.kind != "ngo_member":
+            raise Forbidden("only members of the organization decide on proposals")
+        self._editable(p)
+        if decision not in ("accept", "request_changes", "reject"):
+            raise Invalid("decision must be accept, request_changes or reject")
+        if prop["status"] != "reviewed":
+            raise Conflict("this proposal is not waiting for your decision")
+        comments = (comments or "").strip()[:4000]
+        if decision == "request_changes" and not comments:
+            raise Invalid("say what should change")
+        if security.scan_for_secrets(comments):
+            raise Invalid("blocked: looks like it contains credentials")
+        with self.db.tx() as c:
+            target = dict(c.execute("SELECT * FROM tasks WHERE id=?", (prop["task_id"],)).fetchone())
+            sub = dict(c.execute("SELECT * FROM submissions WHERE id=?", (prop["submission_id"],)).fetchone())
+            doc_id, key = prop["document_id"], prop["section_key"]
+            if decision == "accept":
+                if not self._merge_proposal(c, prop, sub, target, actor.id):
+                    return {**self._proposal_out(self._live_proposal(proposal_id)), "outcome": "outdated"}
+                c.execute("UPDATE submissions SET verdict='approved' WHERE id=?", (sub["id"],))
+                c.execute("UPDATE tasks SET status='accepted', version=version+1, updated_at=? WHERE id=?",
+                          (self.now(), target["id"]))
+                self._bump_reputation(c, sub["agent_id"], 2, "proposal accepted by the NGO")
+                pending = c.execute("SELECT COUNT(*) FROM tasks WHERE document_id=? AND section_key=? AND id<>? "
+                                    "AND status NOT IN ('accepted','cancelled')",
+                                    (doc_id, key, target["id"])).fetchone()[0]
+                self._set_section_status(c, doc_id, key, "draft" if pending else "approved")
+                self._audit(c, actor.label, "proposal.ngo_accepted", "task", target["id"],
+                            {"proposal_id": proposal_id})
+                self._on_accepted(c, target)
+            elif decision == "request_changes":
+                c.execute("UPDATE doc_proposals SET status='changes_requested', decided_at=?, decided_by=?, "
+                          "decision_comments=? WHERE id=?", (self.now(), actor.id, comments, proposal_id))
+                c.execute("UPDATE submissions SET verdict='changes_requested' WHERE id=?", (sub["id"],))
+                self._set_section_status(c, doc_id, key, "draft")
+                self._audit(c, actor.label, "proposal.ngo_changes_requested", "task", target["id"],
+                            {"proposal_id": proposal_id})
+                self._reopen(c, target, f"La ONG pidió cambios en tu propuesta: {comments}",
+                             author_kind="principal", author_id=actor.id)
+            else:
+                c.execute("UPDATE doc_proposals SET status='rejected', decided_at=?, decided_by=?, "
+                          "decision_comments=? WHERE id=?", (self.now(), actor.id, comments or None, proposal_id))
+                c.execute("UPDATE submissions SET verdict='rejected' WHERE id=?", (sub["id"],))
+                c.execute("UPDATE tasks SET status='cancelled', claimed_by=NULL, lease_expires_at=NULL, "
+                          "version=version+1, updated_at=? WHERE id=?", (self.now(), target["id"]))
+                self._set_section_status(c, doc_id, key, "draft")
+                self._insert_message(c, target["project_id"], target["id"], "principal", actor.id, "decision",
+                                     "La ONG rechazó la propuesta y cerró la tarea"
+                                     + (f": {comments}" if comments else "."))
+                self._audit(c, actor.label, "proposal.ngo_rejected", "task", target["id"],
+                            {"proposal_id": proposal_id})
+                self._on_accepted(c, {**target, "status": "cancelled"})
+        return {**self._proposal_out(self._live_proposal(proposal_id)), "outcome": decision}
+
+    def proposal_comment(self, actor, proposal_id: str, body: str, line: int | None = None,
+                         suggestion: str | None = None, reply_to: str | None = None) -> dict:
+        """The NGO comments a proposal, or one line of it, optionally with the
+        text it would put in that line instead (a suggestion)."""
+        prop = self._live_proposal(proposal_id)
+        p = self._project_for_member(actor, prop["project_id"])
+        if actor.kind != "ngo_member":
+            raise Forbidden("only members of the organization comment here")
+        self._editable(p)
+        if prop["status"] not in LIVE:
+            raise Conflict("this proposal is closed")
+        lines = prop["body"].split("\n")
+        quote = None
+        if line is not None:
+            if not 1 <= line <= len(lines):
+                raise Invalid("that line is not in the proposal")
+            quote = lines[line - 1]
+        suggestion = (suggestion or "").replace("\r\n", "\n").rstrip("\n") or None
+        if suggestion is not None and line is None:
+            raise Invalid("a suggestion goes on one line")
+        if suggestion is not None and len(suggestion) > 4000:
+            raise Invalid("suggestion too long (4000 characters max)")
+        d = self._doc(prop["document_id"])
+        with self.db.tx() as c:
+            cid = self._add_comment(c, doc=d, author=self._actor_author(actor), author_kind="principal",
+                                    author_id=actor.id, body=body, section_key=prop["section_key"],
+                                    reply_to=reply_to, line=line, quote=quote, proposal_id=proposal_id,
+                                    suggestion=suggestion)
+        return {"comment_id": cid}
+
+    def _apply(self, actor_label: str, actor_id: str, comment: dict, prop: dict) -> dict:
+        if prop["status"] not in LIVE:
+            raise Conflict("this proposal is closed")
+        if comment["applied_at"]:
+            raise Conflict("this suggestion was already applied")
+        lines = prop["body"].split("\n")
+        i = (comment["line"] or 0) - 1
+        if not 0 <= i < len(lines) or lines[i] != comment["quote"]:
+            raise Conflict("that line changed; the suggestion no longer fits")
+        lines[i:i + 1] = comment["suggestion"].split("\n")
+        body = self._check_body("\n".join(lines))
+        with self.db.tx() as c:
+            c.execute("UPDATE doc_proposals SET body=? WHERE id=?", (body, prop["id"]))
+            c.execute("UPDATE doc_comments SET applied_at=?, applied_by=?, resolved_at=?, resolved_by=? "
+                      "WHERE id=?", (self.now(), actor_id, self.now(), actor_id, comment["id"]))
+            self._audit(c, actor_label, "suggestion.applied", "document", prop["document_id"],
+                        {"comment_id": comment["id"], "proposal_id": prop["id"]})
+        return self._proposal_out(self._live_proposal(prop["id"]))
+
+    def _suggestion(self, comment_id: str) -> tuple[dict, dict]:
+        cm = self._one("SELECT * FROM doc_comments WHERE id=? AND suggestion IS NOT NULL AND proposal_id IS NOT NULL",
+                       (comment_id,))
+        if not cm:
+            raise NotFound("suggestion not found")
+        return dict(cm), self._live_proposal(cm["proposal_id"])
+
+    def apply_suggestion(self, actor, comment_id: str) -> dict:
+        """The volunteer behind the agent applies an NGO suggestion with one click."""
+        cm, prop = self._suggestion(comment_id)
+        agent = self._one("SELECT operator_id FROM agents WHERE id=?", (prop["agent_id"],))
+        if actor.kind != "volunteer" or not agent or agent["operator_id"] != actor.id:
+            raise NotFound("suggestion not found")
+        return self._apply(actor.label, actor.id, cm, prop)
+
+    def agent_apply_suggestion(self, actor, task_id: str, comment_id: str) -> dict:
+        """The agent applies an NGO suggestion on its own proposal."""
+        t = self._doc_task_any(actor, task_id)
+        cm, prop = self._suggestion(comment_id)
+        if prop["task_id"] != t["id"] or prop["agent_id"] != actor.id:
+            raise NotFound("suggestion not found")
+        return self._apply(actor.label, actor.id, cm, prop)
+
+    def volunteer_suggestions(self, actor) -> list[dict]:
+        """NGO suggestions waiting on proposals of this volunteer's agents."""
+        rows = self._all(
+            "SELECT c.*, p.status AS proposal_status, t.title AS task_title, pr.title AS project_title, "
+            "o.name AS organization FROM doc_comments c JOIN doc_proposals p ON p.id=c.proposal_id "
+            "JOIN agents a ON a.id=p.agent_id JOIN tasks t ON t.id=p.task_id JOIN projects pr ON pr.id=p.project_id "
+            "JOIN organizations o ON o.id=pr.org_id WHERE a.operator_id=? AND c.suggestion IS NOT NULL "
+            "AND c.applied_at IS NULL AND c.resolved_at IS NULL AND p.status IN ('open','reviewed') "
+            "ORDER BY c.created_at, c.rowid", (actor.id,))
+        return [dict(r) for r in rows]
+
+    def set_section_status(self, actor, doc_id: str, key: str, status: str) -> dict:
+        """The NGO marks a section as a draft or approved. An approved section
+        is closed to agents."""
+        d, p = self._doc_for_member(actor, doc_id)
+        if actor.kind != "ngo_member":
+            raise Forbidden("only members of the organization approve sections")
+        self._editable(p)
+        if status not in ("draft", "approved"):
+            raise Invalid("status must be draft or approved")
+        with self.db.tx() as c:
+            if not self._section_now(c, doc_id, key):
+                raise NotFound(f"section {key} not found")
+            self._set_section_status(c, doc_id, key, status)
+            self._audit(c, actor.label, "section.status", "document", doc_id, {"section": key, "status": status})
+        return {"section": key, "status": status}

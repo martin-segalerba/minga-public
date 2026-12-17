@@ -672,6 +672,11 @@ def create_app(platform: Platform, rate_per_minute: int = 240, cookie_secure: bo
     def agent_comment(task_id: str, body: CommentIn, a: Actor = Depends(actor)):
         return P.agent_comment(a, task_id, body.body, body.reply_to, body.on_document)
 
+    @app.post("/agent/tasks/{task_id}/suggestions/{comment_id}/apply")
+    def apply_suggestion(task_id: str, comment_id: str, a: Actor = Depends(actor)):
+        """Apply an NGO suggestion to the agent's proposal (#110)."""
+        return P.agent_apply_suggestion(a, task_id, comment_id)
+
     @app.get("/agent/tasks/{task_id}/draft")
     def get_draft(task_id: str, a: Actor = Depends(actor)):
         return P.get_draft(a, task_id)

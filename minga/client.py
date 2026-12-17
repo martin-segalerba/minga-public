@@ -74,6 +74,9 @@ class MingaClient:
         return self._call("POST", f"/agent/tasks/{task_id}/comments",
                           {"body": body, "reply_to": reply_to, "on_document": on_document})
 
+    def apply_suggestion(self, task_id: str, comment_id: str):
+        return self._call("POST", f"/agent/tasks/{task_id}/suggestions/{comment_id}/apply")
+
     def save_work_record(self, task_id: str, what_did: str, criteria: str, interactions: str = "",
                          corrections: str = "", skills: list[str] | None = None):
         return self._call("PUT", f"/agent/tasks/{task_id}/work-record",
