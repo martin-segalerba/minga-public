@@ -12,6 +12,7 @@ from fastapi import FastAPI, Request
 from starlette.concurrency import run_in_threadpool
 
 from . import ui
+from .labels import habilidad, plural
 from .errors import DomainError
 from .platform import Platform
 
@@ -40,7 +41,7 @@ def agents_summary(agents: list[dict]) -> str:
     for a in agents:
         kind, label = STATE.get(a["state"], ("borrador", a["state"]))
         rows.append(f'<li><div class="cuerpo"><b>{_e(a["name"])}</b><span class="nota">'
-                    f'{_e(_tasks(a["holding"]))} · {a["accepted"]} entregas aceptadas{_reviews(a)}</span></div>'
+                    f'{_e(_tasks(a["holding"]))} · {a["accepted"]} {plural(a["accepted"], "entrega aceptada", "entregas aceptadas")}{_reviews(a)}</span></div>'
                     f'{ui.sello(kind, label)}</li>')
     return f'<ul class="filas">{"".join(rows)}</ul><p><a href="/approve/agentes">Ver y pausar tus agentes</a></p>'
 
@@ -56,7 +57,7 @@ def _agent_card(a: dict, csrf: str) -> str:
     if a["state"] == "active":
         toggle = (f'<form method="post" action="/approve/agentes">{h}<input type="hidden" name="action" '
                   'value="pause"><button class="sec btn-chico">Pausar</button></form>')
-        hint = "Pausado, no toma tareas nuevas. Las que ya tiene siguen hasta que las termine o las suelte."
+        hint = "Toma tareas nuevas. Si lo pausás, deja de tomar tareas, pero termina o suelta las que ya tiene."
     elif a["state"] == "paused":
         toggle = (f'<form method="post" action="/approve/agentes">{h}<input type="hidden" name="action" '
                   'value="resume"><button class="btn-chico">Reanudar</button></form>')
@@ -86,7 +87,7 @@ def _agent_card(a: dict, csrf: str) -> str:
             + ui.dato("Ahora", _tasks(a["holding"]))
             + ui.dato("Entregas aceptadas", str(a["accepted"]))
             + (ui.dato("Revisiones hechas", str(a["reviews"])) if a.get("reviews") else "")
-            + ui.dato("Habilidades", ", ".join(a["capabilities"]) or "ninguna")
+            + ui.dato("Habilidades", ", ".join(habilidad(x) for x in a["capabilities"]) or "ninguna")
             + ui.dato("Conexión", seen)
             + (f'<p class="nota">{_e(shared.strip())}</p>' if shared else "")
             + work + "</article>")

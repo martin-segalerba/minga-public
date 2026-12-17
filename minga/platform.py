@@ -17,6 +17,7 @@ from . import notify, paste, security
 from .db import Database
 from .errors import Conflict, Forbidden, Invalid, NotFound, RateLimited
 from . import classify, filescan, formats, templates
+from .labels import titulo_tarea
 from .storage import LocalStorage, Storage
 from .publishers import AI_DISCLOSURE, Bundle, _slug, check_target, drive_from_env, get_publisher, manifest_hash
 
@@ -1395,7 +1396,7 @@ class Platform:
                 c, project_id=project["id"], kind="execute", title=t["title"], instructions=t["instructions"],
                 skills=t["skills"], depends_on=[key_to_id[d] for d in t["depends_on"]])
         self._insert_task(
-            c, project_id=project["id"], kind="integrate", title=f"Integrate: {project['title']}",
+            c, project_id=project["id"], kind="integrate", title=f"Entrega final: {project['title']}",
             instructions=("Assemble the accepted outputs of all tasks into one coherent deliverable of type "
                           f"'{project['deliverable_type']}' that fulfils the project brief. Keep facts as "
                           "given, remove duplication, note open questions at the end. Format: "
@@ -1699,7 +1700,7 @@ class Platform:
                                                     self.now()))
                 c.execute("UPDATE tasks SET status='in_review', lease_expires_at=NULL, version=version+1, updated_at=? "
                           "WHERE id=?", (self.now(), task_id))
-                self._insert_task(c, project_id=project["id"], kind="review", title=f"Review: {t['title']}",
+                self._insert_task(c, project_id=project["id"], kind="review", title=titulo_tarea(f"Revisión: {t['title']}"),
                                   instructions="Review the submission against its task. " + REVIEW_FORMAT,
                                   reviews_task_id=task_id, reviews_submission_id=sid,
                                   excluded_operators=[agent["operator_id"]])
@@ -2749,7 +2750,7 @@ class Platform:
             c.execute("UPDATE projects SET status='published', updated_at=? WHERE id=?", (self.now(), project_id))
             self._audit(c, actor.label, "project.published", "project", project_id,
                         {"target": publisher.kind, "location": location, "manifest_hash": mh})
-        return {"location": location, "manifest_hash": mh, "manifest": manifest}
+        return {"location": location, "target": publisher.kind, "manifest_hash": mh, "manifest": manifest}
 
     def project_publications(self, actor: Actor, project_id: str) -> list[dict]:
         self._project_for_member(actor, project_id)

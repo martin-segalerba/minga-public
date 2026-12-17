@@ -24,6 +24,7 @@ from .agents_web import agents_summary, register_agents_web
 from .paste_web import register_paste_web
 from .causes_web import causes_summary, register_causes_web
 from .certificate_web import register_certificate_web
+from .labels import habilidad, plural, titulo_tarea
 from .errors import DomainError
 from .platform import Platform
 
@@ -222,7 +223,7 @@ def work_record_html(work: dict, person: str, agent_label: str = "Escrito por el
         rows = [("Qué hizo", rec["what_did"]), ("Criterio", rec["criteria"]),
                 (f"Cómo trabajó con {person}", rec["interactions"]), ("Correcciones", rec["corrections"])]
         body = "".join(f'<p><b>{_e(k)}:</b> {_e(v)}</p>' for k, v in rows if v)
-        skills = "".join(f"<li>{_e(x)}</li>" for x in rec["skills"])
+        skills = "".join(f"<li>{_e(habilidad(x))}</li>" for x in rec["skills"])
         agent = (f'<div class="agente pila">{ui.sello("agente", agent_label)}{body}'
                  + (f'<p><b>Habilidades:</b></p><ul class="habilidades">{skills}</ul>' if skills else "")
                  + "</div>")
@@ -261,20 +262,21 @@ def profile_body(prof: dict) -> str:
         parts.append(ui.tetoca(text, f"/approve/{first}", "Revisar"))
     countries = f"en {t['countries']} {'país' if t['countries'] == 1 else 'países'}" if t["countries"] else ""
     parts.append('<div class="cifras">'
-                 + ui.cifra(str(t["tasks_accepted"]), "tareas entregadas", "aceptadas por las ONGs")
-                 + ui.cifra(str(t["organizations"]), "ONGs ayudadas", countries)
-                 + (ui.cifra(str(t["reviews"]), "revisiones hechas", "del trabajo de otros voluntarios")
+                 + ui.cifra(str(t["tasks_accepted"]), plural(t["tasks_accepted"], "tarea entregada", "tareas entregadas"),
+                           plural(t["tasks_accepted"], "aceptada por la ONG", "aceptadas por las ONGs"))
+                 + ui.cifra(str(t["organizations"]), plural(t["organizations"], "ONG ayudada", "ONGs ayudadas"), countries)
+                 + (ui.cifra(str(t["reviews"]), plural(t["reviews"], "revisión hecha", "revisiones hechas"), "del trabajo de otros voluntarios")
                     if t.get("reviews") else "")
                  + "</div>")
-    review = [_fila(r["title"], f"{r['project_title']} · {r['agent_name']} · borrador v{r['draft_version']}",
+    review = [_fila(titulo_tarea(r["title"]), f"{r['project_title']} · {r['agent_name']} · borrador v{r['draft_version']}",
                     ui.sello("revisar", "Te toca"), f"/approve/{r['id']}", "Revisar") for r in prof["to_review"]]
     going = []
     for r in prof["in_progress"]:
         kind, label = _IN_PROGRESS[r["state"]]
         extra = f" · borrador v{r['draft_version']}" if r["draft_version"] else ""
-        going.append(_fila(r["title"], f"{r['organization']} · {r['project_title']} · {r['agent']}{extra}",
+        going.append(_fila(titulo_tarea(r["title"]), f"{r['organization']} · {r['project_title']} · {r['agent']}{extra}",
                            ui.sello(kind, label)))
-    done = [_fila(r["title"], f"{r['organization']} · {ui.fecha(r['delivered_at'])}",
+    done = [_fila(titulo_tarea(r["title"]), f"{r['organization']} · {ui.fecha(r['delivered_at'])}",
                   ui.sello("ok", "Revisión aprobada" if r["kind"] == "review" else "Aceptada"))
             for r in prof["delivered"]]
     tareas = (ui.seccion("01", "Tus tareas")
@@ -287,12 +289,12 @@ def profile_body(prof: dict) -> str:
                    'corregiste, Minga cuenta las rondas, y la ONG la valida al aceptar.</p>']
     for sk in prof["skills"]:
         ev = "".join(
-            f'<div class="persona pila"><p><b>{_e(e["task_title"])}</b> · {_e(e["organization"])} · '
+            f'<div class="persona pila"><p><b>{_e(titulo_tarea(e["task_title"]))}</b> · {_e(e["organization"])} · '
             f'{_e(ui.fecha(e["validated_at"]))}</p><p><b>Criterio:</b> {_e(e["criteria"])}</p>'
             f'<p><b>Con vos:</b> {_e(minga_counts({**e, "approved_version": None}))}</p></div>'
             for e in sk["evidence"][:3])
         orgs = f"Validada por {sk['orgs']} {'ONG' if sk['orgs'] == 1 else 'ONGs'}"
-        habilidades.append(f'<details class="habilidad"><summary><span class="t">{_e(sk["skill"].capitalize())}'
+        habilidades.append(f'<details class="habilidad"><summary><span class="t">{_e(habilidad(sk["skill"]))}'
                            f'</span>{ui.sello("ok", orgs)}</summary><div class="pila">{ev}</div></details>')
     if not prof["skills"]:
         habilidades.append('<p class="nota">Todavía no hay habilidades validadas. Aparecen cuando una ONG acepta '
@@ -355,7 +357,7 @@ def register_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = True
         else:
             lst = ('<p class="nota">Tu agente los escribió. Nada llega a la ONG sin que lo apruebes.</p>'
                    '<ul class="filas">' + "".join(
-                       f'<li><div class="cuerpo"><h3><a href="/approve/{_e(i["id"])}">{_e(i["title"])}</a></h3>'
+                       f'<li><div class="cuerpo"><h3><a href="/approve/{_e(i["id"])}">{_e(titulo_tarea(i["title"]))}</a></h3>'
                        f'<span class="nota">Proyecto «{_e(i["project_title"])}» · {_e(i["agent_name"])} · '
                        f'borrador v{_e(i["draft_version"])}</span></div>{ui.sello("revisar", "Te toca")}</li>'
                        for i in items) + "</ul>")
@@ -416,7 +418,7 @@ def register_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = True
             return page(actor, csrf, "No encontrado",
                         f'<p class="err">{_e(exc.message)}</p><a href="/approve">Volver</a>', exc.status)
         r, d = v["request"], v["draft"]
-        intro = (f'<p>Tu agente hizo «{_e(v["task"]["title"])}» para el proyecto «{_e(v["project"]["title"])}» de '
+        intro = (f'<p>Tu agente hizo «{_e(titulo_tarea(v["task"]["title"]))}» para el proyecto «{_e(v["project"]["title"])}» de '
                  f'{_e(v["project"]["organization"])}. Corregí lo que haga falta acá mismo y aprobalo, o mandale '
                  'correcciones.</p>')
         instructions = (ui.seccion("·", "Instrucciones de la tarea", small=True)

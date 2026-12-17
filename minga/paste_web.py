@@ -20,6 +20,7 @@ from fastapi.responses import RedirectResponse, Response
 from starlette.concurrency import run_in_threadpool
 
 from . import ui
+from .labels import titulo_tarea
 from .errors import DomainError
 from .platform import MCP_SKILLS, PASTE_SKILLS, Platform
 
@@ -165,7 +166,7 @@ def board_body(board: dict, csrf: str, notice: str = "", error: str = "") -> str
         else:
             stamp = ui.sello("trabajando", "Esperando la respuesta")
             href, action = f"/approve/agentes/{a['id']}/tareas/{t['id']}", "Seguir"
-        held.append(f'<li><div class="cuerpo"><b>{_e(t["title"])}</b><span class="nota">{_e(t["organization"])} · '
+        held.append(f'<li><div class="cuerpo"><b>{_e(titulo_tarea(t["title"]))}</b><span class="nota">{_e(t["organization"])} · '
                     f'{_e(t["project_title"])} · hasta el {_e(ui.fecha(t["lease_expires_at"]))}</span></div>'
                     f'<div class="fila">{stamp}<a class="btn btn-sec btn-chico" href="{_e(href)}">{_e(action)}</a>'
                     '</div></li>')
@@ -175,7 +176,7 @@ def board_body(board: dict, csrf: str, notice: str = "", error: str = "") -> str
     out.append(ui.seccion("02", "Tareas que puede tomar"))
     rows = []
     for t in board["available"]:
-        rows.append(f'<li><div class="cuerpo"><b>{_e(t["title"])}</b><span class="nota">{_e(t["organization"])} · '
+        rows.append(f'<li><div class="cuerpo"><b>{_e(titulo_tarea(t["title"]))}</b><span class="nota">{_e(t["organization"])} · '
                     f'{_e(t["project_title"])} · {_e(KIND_ES.get(t["kind"], t["kind"]))}</span></div>'
                     f'<form method="post" action="/approve/agentes/{_e(a["id"])}"><input type="hidden" '
                     f'name="csrf" value="{_e(csrf)}"><input type="hidden" name="task_id" value="{_e(t["id"])}">'
@@ -335,7 +336,7 @@ def register_paste_web(app: FastAPI, P: Platform, *, session: Callable, page: Ca
             req = P.paste_request(actor, agent_id, task_id)
         except DomainError as exc:
             return board(actor, csrf, agent_id, error=_es(exc.message), status=exc.status)
-        return page(actor, csrf, req["task"]["title"], task_body(agent_id, req, csrf, error, answer), status,
+        return page(actor, csrf, titulo_tarea(req["task"]["title"]), task_body(agent_id, req, csrf, error, answer), status,
                     current="agentes")
 
     @app.get("/approve/agentes/{agent_id}/tareas/{task_id}", include_in_schema=False)

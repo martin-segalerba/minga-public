@@ -16,6 +16,7 @@ from fastapi.responses import RedirectResponse, Response
 from starlette.concurrency import run_in_threadpool
 
 from . import pdf, ui
+from .labels import habilidad
 from .errors import DomainError, NotFound
 from .platform import Platform
 
@@ -51,7 +52,7 @@ def _task_line(t: dict) -> str:
 
 
 def _skill_line(sk: dict) -> str:
-    return (f"{sk['skill'].capitalize()}: validada por {_plural(sk['orgs'], 'ONG', 'ONGs')} en "
+    return (f"{habilidad(sk['skill'])}: validada por {_plural(sk['orgs'], 'ONG', 'ONGs')} en "
             f"{_plural(sk['tasks'], 'tarea', 'tareas')}")
 
 

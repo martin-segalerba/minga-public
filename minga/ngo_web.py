@@ -20,6 +20,7 @@ from fastapi.responses import RedirectResponse, Response
 from starlette.concurrency import run_in_threadpool
 
 from . import filescan, security, templates, ui
+from .labels import habilidad, titulo_tarea
 from .errors import DomainError
 from .platform import CAUSES, Platform
 from .web import _e, _form, _page, client_ip, login_error_es, register_second_factor, work_record_html
@@ -352,7 +353,7 @@ def register_ngo_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = 
                         '</button></form>')
         if st == "plan_review" and p.get("plan"):
             items = "".join(
-                f'<li class="agente pila"><div class="fila"><h3>{_e(t["title"])}</h3></div>'
+                f'<li class="agente pila"><div class="fila"><h3>{_e(titulo_tarea(t["title"]))}</h3></div>'
                 f'<pre>{_e(t["instructions"])}</pre></li>' for t in p["plan"].get("tasks", []))
             main.append(ui.seccion(f"{next(n):02d}", "Plan propuesto", id_="plan") +
                         f'<div class="fila">{ui.sello("agente", "Escrito por un agente")}<span class="nota">'
@@ -371,7 +372,7 @@ def register_ngo_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = 
         if pubs:
             main.append(ui.seccion(f"{next(n):02d}", "Publicaciones") + '<ul class="filas">' + "".join(
                 f'<li><div class="cuerpo"><span>{_e(TARGETS.get(x["target"], x["target"]))}</span>'
-                f'<span class="nota">{_e(x["location"])}</span></div>'
+                f'{_publication_where(x, project_id)}</div>'
                 f'<span class="nota">{_e(x["created_at"][:16].replace("T", " "))}</span></li>' for x in pubs)
                 + "</ul>")
         side = [ui.seccion("·", "Pedido", small=True) +
@@ -400,7 +401,7 @@ def register_ngo_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = 
         return page(actor, csrf, p["title"], body, status, current="home", wide=True, kicker=kicker)
 
     def task_item(t: dict, action_url: str, h: str) -> str:
-        line = (f'<li><div class="cuerpo"><span>{_e(t["title"])}</span></div>'
+        line = (f'<li><div class="cuerpo"><span>{_e(titulo_tarea(t["title"]))}</span></div>'
                 f'{ui.sello(TASK_SELLO.get(t["status"], "borrador"), TASK_STATUS.get(t["status"], t["status"]))}')
         if t["status"] == "escalated":
             tid = _e(t["id"])
@@ -624,7 +625,9 @@ def register_ngo_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = 
                           "reject": "Listo: rechazaste la entrega y el proyecto quedó cancelado."}[decision]
             elif action == "publish":
                 res = await run_in_threadpool(P.publish, actor, project_id, bool(form.get("confirm_pii")))
-                notice = f"Listo: quedó publicada en {res['location']}."
+                notice = ("Listo: quedó publicada. La podés descargar desde Publicaciones."
+                          if res.get("target") == "filesystem"
+                          else f"Listo: quedó publicada en {res['location']}.")
             elif action == "message":
                 await run_in_threadpool(P.post_message, actor, project_id, form.get("kind", "answer"),
                                         form.get("body", ""), None, form.get("reply_to") or None)
@@ -699,12 +702,19 @@ def contributions_html(contribs: list[dict]) -> str:
     items = []
     for c in contribs:
         person = c["volunteer_name"] or "el voluntario"
-        items.append(f'<details class="habilidad"><summary><b>{_e(c["title"])}</b> · {_e(person)} con '
+        items.append(f'<details class="habilidad"><summary><b>{_e(titulo_tarea(c["title"]))}</b> · {_e(person)} con '
                      f'{_e(c["agent_name"])}</summary><div class="pila">'
                      f'{work_record_html(c, person)}</div></details>')
     return ('<h3>Quién hizo cada parte</h3><p class="nota">El agente de cada voluntario cuenta qué hizo, con qué '
             'criterio y cómo trabajó con su voluntario. Minga cuenta las rondas y correcciones por su cuenta.</p>'
             + "".join(items))
+
+
+def _publication_where(pub: dict, project_id: str) -> str:
+    """Where a publication went. A private download is a link, never the server's path."""
+    if pub["target"] == "filesystem":
+        return f'<a class="nota" href="{BASE}/projects/{_e(project_id)}/file/final">Descargar</a>'
+    return f'<span class="nota">{_e(pub["location"])}</span>'
 
 
 def skill_picks_html(contribs: list[dict]) -> str:
@@ -716,10 +726,10 @@ def skill_picks_html(contribs: list[dict]) -> str:
             continue
         boxes = "".join(
             f'<label><input type="checkbox" name="skill:{_e(rec["id"])}:{i}" value="{_e(sk)}"'
-            f'{" checked" if sk in c["validated"] else ""}> {_e(sk)}</label>'
+            f'{" checked" if sk in c["validated"] else ""}> {_e(habilidad(sk))}</label>'
             for i, sk in enumerate(rec["skills"]))
         blocks.append(f'<fieldset class="validar"><legend>{_e(c["volunteer_name"] or "Voluntario")}: '
-                      f'{_e(c["title"])}</legend>{boxes}</fieldset>')
+                      f'{_e(titulo_tarea(c["title"]))}</legend>{boxes}</fieldset>')
     if not blocks:
         return ""
     return ('<p><b>¿Qué habilidades mostró cada voluntario?</b> Marcá solo las que viste en el trabajo. '

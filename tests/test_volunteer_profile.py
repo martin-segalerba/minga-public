@@ -41,7 +41,7 @@ def test_profile_puts_pending_review_first_then_work_and_totals(world):
     assert [d["title"] for d in prof["delivered"]] == [task["title"]]
     assert prof["in_progress"] == [] and prof["to_review"] == []
     text = http.get("/approve/perfil").text
-    assert "Aceptada" in text and "ONGs ayudadas" in text and "en 1 país" in text
+    assert "Aceptada" in text and "ONG ayudada" in text and "1 ONGs" not in text and "en 1 país" in text
 
 
 def test_profile_shows_account_and_no_money(world):
@@ -80,6 +80,7 @@ def test_reviews_are_counted_apart_from_delivered_work(world):
                                        accept_code_of_conduct=True, supervision="autonomous")
     reviewer = world.p.authenticate(atoken)
     review = next(t for t in world.p.available_tasks(reviewer) if t["kind"] == "review")
+    assert review["title"].startswith("Revisión: ")  # created in Spanish (#103)
     world.p.claim(reviewer, review["id"])
     world.p.submit(reviewer, review["id"], json.dumps({"verdict": "approve", "comments": "ok"}))
 
@@ -90,4 +91,4 @@ def test_reviews_are_counted_apart_from_delivered_work(world):
     assert prof["delivered"] == []
     assert prof["agents"][0]["accepted"] == 0 and prof["agents"][0]["reviews"] == 1
     text = profile_body(prof)
-    assert "revisiones hechas" in text
+    assert "revisión hecha" in text and "revisiones hechas" not in text  # singular (#101)

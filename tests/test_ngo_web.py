@@ -90,7 +90,14 @@ def test_member_runs_a_project_end_to_end_in_the_browser(world):
     r = _post(http, path, action="publish")
     assert "quedó publicada" in r.text
     assert world.p.project_view(proj["id"])["status"] == "published"
-    assert "Publicaciones" in http.get(path).text
+    page = http.get(path).text
+    assert "Publicaciones" in page
+    # The NGO never sees the server's folders, only a download link (#105)
+    for text in (r.text, page):
+        assert str(world.p.publish_dir) not in text
+    assert f'href="{path}/file/final">Descargar' in page
+    # Task titles Minga builds are in Spanish (#103)
+    assert "Integrate:" not in page and "Review:" not in page and "Entrega final:" in page
 
 
 def test_reject_needs_the_confirmation_box(world):
