@@ -77,6 +77,38 @@ def test_cli_seed_demo_prints_no_password(tmp_path, monkeypatch, capsys):
     passwords = [line.split(": ", 1)[1] for line in text.splitlines() if "contraseña" in line]
     assert len(passwords) == 9 and not any(pw in out for pw in passwords)
     assert MARKER not in out
-    assert cli.main(["seed-demo", "--logins-file", str(logins)]) == 1  # file exists
-    assert cli.main(["seed-demo", "--logins-file", str(tmp_path / "otro.txt")]) == 0
-    assert "nothing to do" in capsys.readouterr().out
+    # Already loaded: nothing to do, and the logins file is left alone.
+    assert cli.main(["seed-demo", "--logins-file", str(logins)]) == 0
+    assert "nothing to do" in capsys.readouterr().out and logins.read_text() == text
+
+
+def test_cli_refuses_to_overwrite_logins_on_a_new_database(tmp_path, monkeypatch):
+    monkeypatch.setenv("MINGA_DB", str(tmp_path / "m.db"))
+    monkeypatch.setenv("MINGA_PUBLISH_DIR", str(tmp_path / "pub"))
+    monkeypatch.setenv("MINGA_MAIL_TRANSPORT", "memory")
+    logins = tmp_path / "logins.txt"
+    logins.write_text("ya estaba")
+    assert cli.main(["seed-demo", "--logins-file", str(logins)]) == 1
+    assert logins.read_text() == "ya estaba"
+
+
+def test_living_document_example(world):
+    """#112: a workspace project with authorship, a proposal waiting, a line
+    comment and an agent waiting for the NGO's answer."""
+    from minga.demo_data import WORKSPACE_MARKER, _member_of, seed_workspace
+    p = world.p
+    assert seed_workspace(p)["skipped"]  # needs the rest of the example data first
+    seed(p)
+    assert seed_workspace(p) == {"skipped": True}
+    proj = p._one("SELECT * FROM projects WHERE title=?", (WORKSPACE_MARKER,))
+    ngo = _member_of(p, "Red Vecinal Las Acacias (demo)")
+    status = sorted(x["status"] for x in p.project_proposals(ngo, proj["id"]))
+    assert status == ["accepted", "reviewed"]
+    doc = p.project_documents(ngo, proj["id"])[0]
+    blame = p.document_blame(ngo, doc["id"])["que-hicimos"]
+    assert len(blame) == 3 and "ferias" in blame[0]["text"] and blame[0]["by"] == "agente de Tomás Ríos"
+    room = p.room(ngo, proj["id"])
+    assert len(room["waiting"]) == 1 and len(room["threads"]) == 4
+    assert p.tasks_waiting_answer(ngo) == {proj["id"]: 1}
+    assert p.db.conn.execute("SELECT COUNT(*) FROM tasks WHERE status='claimed' AND lease_expires_at<?",
+                             (p.now(),)).fetchone()[0] == 0

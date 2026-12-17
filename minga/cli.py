@@ -329,17 +329,21 @@ def main(argv=None):
 
 def _seed_demo(args) -> int:
     from .api import platform_from_env
-    from .demo_data import seed, write_logins
+    from .demo_data import already_seeded, seed, seed_workspace, write_logins
     from .notify import MailConfig, MemoryTransport
+    platform = platform_from_env()
+    platform.mail = MailConfig(transport=MemoryTransport())  # the example accounts get no mail
+    if already_seeded(platform):
+        # Later example data (the living document, #112) is added to a demo
+        # that already has the rest; it creates no logins.
+        extra = seed_workspace(platform)
+        print("example data already loaded; nothing to do" if extra["skipped"] else
+              json.dumps({"added": "workspace", **extra}))
+        return 0
     if os.path.exists(args.logins_file):
         print(f"error: {args.logins_file} already exists", file=sys.stderr)
         return 1
-    platform = platform_from_env()
-    platform.mail = MailConfig(transport=MemoryTransport())  # the example accounts get no mail
     result = seed(platform)
-    if result["skipped"]:
-        print("example data already loaded; nothing to do")
-        return 0
     write_logins(args.logins_file, result.pop("logins"))
     print(json.dumps({**result, "logins_file": args.logins_file}))
     return 0

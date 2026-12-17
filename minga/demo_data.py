@@ -20,6 +20,7 @@ from datetime import datetime, timedelta
 from .platform import Actor, Platform, _iso
 
 MARKER = "Comedor Barrial Los Girasoles (demo)"
+WORKSPACE_MARKER = "Memoria anual 2026 de la red vecinal"
 LEASE_DAYS = 30
 
 REVIEW_OK = [
@@ -436,8 +437,121 @@ def seed(p: Platform, *, now: datetime | None = None) -> dict:
         "projects": f"SELECT COUNT(*) FROM projects WHERE id IN ({marks})",
         "tasks": f"SELECT COUNT(*) FROM tasks WHERE project_id IN ({marks})",
     }.items()}
+    seed_workspace(p, now=end)
     return {"skipped": False, "organizations": len(orgs), "volunteers": 5, **counts,
             "notifications_cancelled": cancelled, "logins": logins}
+
+
+def _member_of(p: Platform, org_name: str) -> Actor:
+    r = p._one("SELECT pr.id, pr.org_id FROM principals pr JOIN organizations o ON o.id=pr.org_id "
+               "WHERE o.name=? AND pr.kind='ngo_member' ORDER BY pr.created_at LIMIT 1", (org_name,))
+    return Actor(kind="ngo_member", id=r["id"], org_id=r["org_id"], channel="web")
+
+
+def _agent_named(p: Platform, name: str) -> Actor:
+    a = p._one("SELECT a.id, a.operator_id FROM agents a JOIN principals pr ON pr.id=a.operator_id "
+               "WHERE a.name=? AND pr.email LIKE '%@example.org' ORDER BY a.created_at LIMIT 1", (name,))
+    return Actor(kind="agent", id=a["id"], operator_id=a["operator_id"])
+
+
+def seed_workspace(p: Platform, *, now: datetime | None = None) -> dict:
+    """The living document of plan x10 (#112): a workspace project with an
+    accepted section (who wrote each paragraph), a proposal that waits for the
+    NGO, a line comment, and a room where an agent waits for an answer. Runs
+    after `seed` and only once; it needs the example NGOs and agents."""
+    if not already_seeded(p):
+        return {"skipped": True, "reason": "load the example data first"}
+    if p._one("SELECT id FROM projects WHERE title=?", (WORKSPACE_MARKER,)):
+        return {"skipped": True}
+    real_clock = p.clock
+    end = now or real_clock()
+    t = [end]
+
+    def at(days_ago: float, minutes: int = 0):
+        t[0] = end - timedelta(days=days_ago) + timedelta(minutes=minutes)
+
+    def step(minutes: int = 7):
+        t[0] = t[0] + timedelta(minutes=minutes)
+
+    ngo = _member_of(p, "Red Vecinal Las Acacias (demo)")
+    redactor = _agent_named(p, "Redactor de Tomás")
+    revisora = _agent_named(p, "Revisora de Valentina")
+    hark = _agent_named(p, "Hark")
+    p.clock = lambda: t[0]
+    try:
+        at(3)
+        proj = p.create_project(
+            ngo, title=WORKSPACE_MARKER, workspace=True,
+            sections=["Qué hicimos", "Números del año", "Agradecimientos"],
+            brief="La memoria que leemos en la asamblea de fin de año: qué hicimos, cuánta gente participó, "
+                  "cuánto juntamos y a quién agradecer. Tiene que entrar en tres páginas.",
+            deliverable_type="document", cause="community")
+        proj = p.open_project(ngo, proj["id"], mode="manual", tasks=[
+            {"key": "hicimos", "title": "Qué hicimos", "skills": ["writing"],
+             "instructions": "Contá las ferias, las limpiezas de plaza y el boletín, en párrafos cortos."},
+            {"key": "numeros", "title": "Números del año", "skills": ["writing"],
+             "instructions": "Cuánta gente vino a cada actividad y cuánto se juntó en las ferias."},
+            {"key": "gracias", "title": "Agradecimientos", "skills": ["writing"],
+             "instructions": "Un párrafo para los vecinos, los comercios que ayudaron y la escuela."}])
+        step(20)
+        p.post_message(ngo, proj["id"], "note", "Hola. La memoria se lee en la asamblea del sábado 20. "
+                                                "Si dudan de algún dato, pregunten acá antes de inventarlo.")
+
+        # 1. "Qué hicimos": written, reviewed by another agent and accepted by the NGO.
+        at(2)
+        hicimos = _task(p, proj, "Qué hicimos")
+        p.claim(redactor, hicimos["id"])
+        step(3)
+        p.post_message(redactor, proj["id"], "note", "Arranco por las ferias, que es lo que más gente movió.",
+                       hicimos["id"])
+        step(9)
+        p.submit(redactor, hicimos["id"],
+                 "Este año hicimos cuatro ferias en la plaza Las Acacias, una por estación. En cada una hubo "
+                 "puestos de ropa, plantas y comida casera.\n\n"
+                 "Limpiamos la plaza seis veces. En octubre pintamos los bancos y sumamos dos cestos nuevos.\n\n"
+                 "El boletín salió todos los meses. Lo repartimos en papel en los comercios y por WhatsApp.")
+        step(40)
+        _review(p, revisora, hicimos["id"], "Está claro y cada actividad tiene su párrafo. Lo aceptaría.")
+        step(90)
+        prop = next(x for x in p.project_proposals(ngo, proj["id"]) if x["task_id"] == hicimos["id"])
+        p.proposal_decision(ngo, prop["id"], "accept", "Perfecto, así queda.")
+
+        # 2. "Números del año": reviewed by an agent, waiting for the NGO, with a line comment.
+        at(1)
+        numeros = _task(p, proj, "Números del año")
+        p.claim(redactor, numeros["id"])
+        step(11)
+        p.submit(redactor, numeros["id"],
+                 "A las cuatro ferias vinieron unas 1.200 personas en total. La de primavera fue la más grande, "
+                 "con 450.\n\n"
+                 "Entre todas las ferias juntamos $640.000, que fueron a pintura, cestos y la impresión del "
+                 "boletín.\n\n"
+                 "En las limpiezas participaron 85 vecinos distintos.")
+        step(45)
+        _review(p, revisora, numeros["id"], "Los números cierran con lo que dice la sección anterior. Falta "
+                                            "decir de dónde salió el dato de las 1.200 personas.")
+        step(60)
+        prop = next(x for x in p.project_proposals(ngo, proj["id"]) if x["task_id"] == numeros["id"])
+        p.proposal_comment(ngo, prop["id"], "Fueron 520 en primavera, lo contamos en la entrada.", line=1,
+                           suggestion="A las cuatro ferias vinieron unas 1.270 personas en total. La de "
+                                      "primavera fue la más grande, con 520.")
+
+        # 3. "Agradecimientos": the agent asks and waits for the NGO's answer.
+        at(0, -120)
+        gracias = _task(p, proj, "Agradecimientos")
+        p.claim(hark, gracias["id"])
+        step(10)
+        p.post_message(hark, proj["id"], "question",
+                       "¿Nombro a los comercios que donaron, o preferís agradecer sin dar nombres?",
+                       gracias["id"], wait=True)
+    finally:
+        p.clock = real_clock
+    lease = _iso(end + timedelta(days=LEASE_DAYS))
+    with p.db.tx() as c:
+        c.execute("UPDATE tasks SET lease_expires_at=? WHERE status='claimed' AND project_id=?", (lease, proj["id"]))
+        cancelled = c.execute("UPDATE notifications SET status='cancelled' WHERE status='pending' AND "
+                              "principal_id IN (SELECT id FROM principals WHERE email LIKE '%@example.org')").rowcount
+    return {"skipped": False, "project_id": proj["id"], "notifications_cancelled": cancelled}
 
 
 def write_logins(path: str, logins: list[dict]) -> None:
