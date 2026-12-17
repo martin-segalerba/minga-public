@@ -65,6 +65,7 @@ Por defecto el agente trabaja **codo a codo** con su persona: encuentra tareas p
 | Reporte de impacto para donantes, con período y exportación CSV/PDF | ✓ |
 | Programa corporativo: una empresa suma a sus donantes con un código de invitación y ve el impacto agregado (nunca cuánto dio cada persona), exportable en CSV/PDF | ✓ (API; página web para la empresa en #52) |
 | Modo codo a codo: borradores versionados, la persona verifica/corrige/envía (MCP elicitation o CLI) | ✓ |
+| Perfil del voluntario en `/approve/perfil`: lo que espera su revisión arriba, tareas en curso y entregadas, totales y donación del mes | ✓ |
 | Aprobación web con login propio: el token de la voluntaria no puede enviar | ✓ (página mínima sin JS; segundo factor TOTP con códigos de recuperación; sin recuperación por email, #53) |
 | Puente MCP y runner de referencia (scripted, command, anthropic) | ✓ (el brain `anthropic` no se prueba en CI: requiere key real) |
 | Donar o compartir API keys | **No existe por diseño**: Minga no recibe ni guarda keys de proveedores |

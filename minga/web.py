@@ -197,6 +197,67 @@ def register_second_factor(app: FastAPI, P: Platform, base: str, session, cookie
         return fp(P, actor, csrf, base, "Acción desconocida.", 400)
 
 
+_IN_PROGRESS = {"working": ("trabajando", "Tu agente está trabajando"),
+                "in_review": ("borrador", "En revisión cruzada"),
+                "waiting_ngo": ("borrador", "Esperando a la ONG")}
+
+
+def _fila(title: str, sub: str, stamp: str, href: str = "", action: str = "") -> str:
+    link = f'<a class="btn btn-sec btn-chico" href="{_e(href)}">{_e(action)}</a>' if href else ""
+    return (f'<li><div class="cuerpo"><b>{_e(title)}</b>'
+            f'<span class="nota">{_e(sub)}</span></div><div class="fila">{stamp}{link}</div></li>')
+
+
+def _grupo(title: str, count: int, rows: list[str], empty: str) -> str:
+    inner = f'<ul class="filas">{"".join(rows)}</ul>' if rows else f'<p class="nota">{_e(empty)}</p>'
+    return f'<div class="grupo"><h3>{_e(title)} <span class="c">{count}</span></h3>{inner}</div>'
+
+
+def profile_body(prof: dict) -> str:
+    """The volunteer's profile: what waits on them first, then their work."""
+    t, m = prof["totals"], prof["month"]
+    parts = []
+    n = len(prof["to_review"])
+    if n:
+        first = prof["to_review"][0]["id"]
+        text = "1 borrador de tu agente espera tu revisión" if n == 1 else \
+            f"{n} borradores de tu agente esperan tu revisión"
+        parts.append(ui.tetoca(text, f"/approve/{first}", "Revisar"))
+    countries = f"en {t['countries']} {'país' if t['countries'] == 1 else 'países'}" if t["countries"] else ""
+    parts.append('<div class="cifras">'
+                 + ui.cifra(str(t["tasks_accepted"]), "tareas entregadas", "aceptadas por las ONGs")
+                 + ui.cifra(str(t["organizations"]), "ONGs ayudadas", countries)
+                 + ui.cifra(f"USD {ui.money(t['donated_usd'])}", "donados en créditos", "de tu propia cuenta")
+                 + "</div>")
+    review = [_fila(r["title"], f"{r['project_title']} · {r['agent_name']} · borrador v{r['draft_version']}",
+                    ui.sello("revisar", "Te toca"), f"/approve/{r['id']}", "Revisar") for r in prof["to_review"]]
+    going = []
+    for r in prof["in_progress"]:
+        kind, label = _IN_PROGRESS[r["state"]]
+        extra = f" · borrador v{r['draft_version']}" if r["draft_version"] else ""
+        going.append(_fila(r["title"], f"{r['organization']} · {r['project_title']} · {r['agent']}{extra}",
+                           ui.sello(kind, label)))
+    done = [_fila(r["title"], f"{r['organization']} · {ui.fecha(r['delivered_at'])}",
+                  ui.sello("ok", "Revisión aprobada" if r["kind"] == "review" else "Aceptada"))
+            for r in prof["delivered"]]
+    tareas = (ui.seccion("01", "Tus tareas")
+              + _grupo("Para revisar", n, review, "Nada espera tu revisión.")
+              + _grupo("En curso", len(prof["in_progress"]), going,
+                       "Tu agente no tiene tareas en curso. Cuando tome una, aparece acá.")
+              + _grupo("Entregadas", t["tasks_accepted"], done, "Todavía no hay entregas aceptadas."))
+    cuenta = (ui.seccion("02", "Tu donación este mes", small=True)
+              + (ui.jornales(m["spent_usd"], m["cap_usd"]) if m["cap_usd"] else
+                 '<p class="nota">No tenés un tope activo. Tu agente no toma tareas hasta que lo configures.</p>')
+              + ui.seccion("03", "Tu cuenta", small=True)
+              + ui.dato("Mail", (prof["email"] or "sin mail") + (" · confirmado" if prof["email_confirmed"] else ""))
+              + ui.dato("Voluntario desde", ui.mes(prof["since"]))
+              + ui.dato("Segundo factor", "Activado" if prof["second_factor"] else "Sin activar")
+              + ("" if prof["second_factor"] else '<p><a href="/approve/2fa">Activar el segundo factor</a></p>'))
+    parts.append(f'<div class="cols"><div class="principal pila">{tareas}</div>'
+                 f'<aside class="pila" aria-label="Tu cuenta">{cuenta}</aside></div>')
+    return "".join(parts)
+
+
 def register_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = True, trust_proxy: bool | str = False):
     P = platform
 
@@ -216,6 +277,7 @@ def register_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = True
     def top(actor, csrf, current: str = "") -> str:
         n = len(P.pending_approvals(actor))
         items = [(f"Para revisar{f' ({n})' if n else ''}", "/approve", current == "home"),
+                 ("Mi perfil", "/approve/perfil", current == "perfil"),
                  ("Segundo factor", "/approve/2fa", current == "2fa")]
         who = f'<span class="quien">{_e(P.web_me(actor)["name"])}</span>'
         return ui.header(items, who + logout_form(csrf), home="/approve")
@@ -245,6 +307,15 @@ def register_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = True
                   '<p class="warn">Te recomendamos activar el segundo factor: '
                   '<a href="/approve/2fa">configurarlo</a>.</p>')
         return page(actor, csrf, "Borradores para aprobar", factor + lst, current="home")
+
+    @app.get("/approve/perfil", include_in_schema=False)
+    def approve_profile(request: Request):
+        s = session(request)
+        if not s:
+            return _login_page()
+        actor, csrf = s
+        return page(actor, csrf, f"Tu minga, {P.web_me(actor)['name']}", profile_body(P.volunteer_profile(actor)),
+                    current="perfil", wide=True)
 
     @app.post("/approve/login", include_in_schema=False)
     async def approve_login(request: Request):

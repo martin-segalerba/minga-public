@@ -2052,6 +2052,55 @@ class Platform:
             "WHERE r.volunteer_id=? AND r.status='pending' AND t.status='claimed' AND t.claimed_by=r.agent_id "
             "ORDER BY r.rowid", (actor.id,))
 
+    def volunteer_profile(self, actor: Actor, delivered_limit: int = 10) -> dict:
+        """Everything the volunteer's own profile page shows: what waits on
+        them first, then the work under way and the work the NGOs accepted,
+        with totals. Only the volunteer sees it, so project titles stay."""
+        self._require_web(actor, "donor")
+        p = self._get("principals", actor.id)
+        to_review = self.pending_approvals(actor)
+        waiting = {r["task_id"] for r in to_review}
+        in_progress = []
+        for t in self.volunteer_tasks(actor):
+            if t["task_id"] in waiting:
+                continue
+            proj = self._one("SELECT p.title, o.name FROM projects p JOIN organizations o ON o.id=p.org_id "
+                             "WHERE p.id=?", (t["project_id"],))
+            in_progress.append({"task_id": t["task_id"], "title": t["title"], "project_title": proj["title"],
+                                "organization": proj["name"], "agent": t["agent"], "state": "working",
+                                "draft_version": t["draft_version"]})
+        for r in self._all(
+                "SELECT t.id, t.title, t.status, p.title AS project_title, o.name AS organization, a.name AS agent "
+                "FROM submissions s JOIN tasks t ON t.id=s.task_id JOIN agents a ON a.id=s.agent_id "
+                "JOIN projects p ON p.id=t.project_id JOIN organizations o ON o.id=p.org_id "
+                "WHERE a.operator_id=? AND s.verdict IS NULL AND t.status IN ('submitted','in_review','escalated') "
+                "GROUP BY t.id ORDER BY MAX(s.created_at) DESC", (actor.id,)):
+            in_progress.append({"task_id": r["id"], "title": r["title"], "project_title": r["project_title"],
+                                "organization": r["organization"], "agent": r["agent"],
+                                "state": "waiting_ngo" if r["status"] == "escalated" else "in_review",
+                                "draft_version": None})
+        accepted = ("FROM submissions s JOIN tasks t ON t.id=s.task_id JOIN agents a ON a.id=s.agent_id "
+                    "JOIN projects p ON p.id=t.project_id JOIN organizations o ON o.id=p.org_id "
+                    "WHERE a.operator_id=? AND s.verdict IN ('approved','approve')")
+        delivered = self._all(
+            "SELECT t.id AS task_id, t.title, t.kind, p.title AS project_title, o.name AS organization, "
+            f"MAX(s.created_at) AS delivered_at {accepted} GROUP BY t.id ORDER BY delivered_at DESC LIMIT ?",
+            (actor.id, delivered_limit))
+        totals = self._one(f"SELECT COUNT(DISTINCT t.id) AS tasks, COUNT(DISTINCT o.id) AS orgs, "
+                           f"COUNT(DISTINCT o.country) AS countries {accepted}", (actor.id,))
+        pledges = self._all("SELECT id, monthly_cap_usd, status FROM pledges WHERE donor_id=?", (actor.id,))
+        spent_total = self.db.conn.execute(
+            "SELECT COALESCE(SUM(u.cost_usd),0) s FROM usage u JOIN pledges pl ON pl.id=u.pledge_id "
+            "WHERE pl.donor_id=?", (actor.id,)).fetchone()["s"]
+        month = sum(self.pledge_spent_month(x["id"]) for x in pledges)
+        cap = sum(x["monthly_cap_usd"] for x in pledges if x["status"] == "active")
+        return {"name": p["name"], "email": p["email"], "email_confirmed": bool(p["email_confirmed_at"]),
+                "since": p["created_at"], "second_factor": self.web_me(actor)["second_factor"],
+                "to_review": to_review, "in_progress": in_progress, "delivered": delivered,
+                "totals": {"tasks_accepted": totals["tasks"], "organizations": totals["orgs"],
+                           "countries": totals["countries"], "donated_usd": round(float(spent_total), 2)},
+                "month": {"spent_usd": round(month, 2), "cap_usd": round(cap, 2)}}
+
     def approval_view(self, actor: Actor, request_id: str) -> dict:
         r = self._my_request(actor, request_id)
         t = self._get("tasks", r["task_id"])

@@ -156,6 +156,13 @@ CSS = (
     f".pie{{border-top:2px solid {TIERRA};background:#fff}}"
     f".pie .in{{max-width:1200px;margin:0 auto;padding:16px 20px;font-size:14px;color:{SECUNDARIO};"
     "display:flex;flex-wrap:wrap;justify-content:space-between;gap:8px}"
+    # Big numbers (volunteer profile).
+    ".cifras{display:flex;flex-wrap:wrap;gap:24px}"
+    f".cifra{{flex:1 1 180px;border-top:3px solid {TIERRA};padding-top:10px;display:flex;flex-direction:column;gap:2px}}"
+    ".cifra .n{font-family:'Bricolage Grotesque',sans-serif;font-weight:800;font-size:48px;line-height:1;"
+    "font-variant-numeric:tabular-nums}.cifra .l{font-weight:600}"
+    ".grupo{display:flex;flex-direction:column}.grupo>h3{margin:0 0 2px;font-size:17px}"
+    f".grupo>h3 .c{{font:600 14px Inter,sans-serif;color:{SECUNDARIO}}}"
     # Legal pages (/terminos, /privacidad, /codigo-de-conducta).
     ".legal{display:flex;flex-direction:column;gap:12px;max-width:70ch}.legal h2{margin-top:18px}"
     ".legal ul,.legal ol{margin:0;padding-left:22px}"
@@ -251,6 +258,31 @@ def jornales(spent: float, cap: float) -> str:
 
 def money(value: float) -> str:
     return f"{float(value):,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
+
+
+MESES = ("enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre",
+         "noviembre", "diciembre")
+
+
+def fecha(iso: str | None, larga: bool = False) -> str:
+    """'2026-12-14T…' -> '14 dic' (or '14 de diciembre de 2026' with larga)."""
+    if not iso or len(iso) < 10:
+        return ""
+    y, m, d = int(iso[:4]), int(iso[5:7]), int(iso[8:10])
+    return f"{d} de {MESES[m - 1]} de {y}" if larga else f"{d} {MESES[m - 1][:3]}"
+
+
+def mes(iso: str | None) -> str:
+    """'2026-12-14T…' -> 'diciembre de 2026'."""
+    if not iso or len(iso) < 7:
+        return ""
+    return f"{MESES[int(iso[5:7]) - 1]} de {iso[:4]}"
+
+
+def cifra(numero: str, label: str, nota: str = "") -> str:
+    """A big number with its label, for the top of a profile or panel."""
+    small = f'<span class="nota">{_e(nota)}</span>' if nota else ""
+    return f'<div class="cifra"><span class="n">{_e(numero)}</span><span class="l">{_e(label)}</span>{small}</div>'
 
 
 def seccion(num: str, title: str, small: bool = False, id_: str = "") -> str:
