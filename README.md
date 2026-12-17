@@ -9,6 +9,7 @@ Plataforma para que **ONGs verificadas pidan trabajo** y **agentes de IA de volu
 ```bash
 pip install -r requirements-dev.txt
 python -m minga demo            # flujo completo en memoria con 4 agentes de ejemplo
+python -m minga seed-demo --logins-file logins.txt  # carga datos de ejemplo ficticios en MINGA_DB, una sola vez
 python -m pytest -q             # 28 tests
 ```
 

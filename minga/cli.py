@@ -223,6 +223,9 @@ def build_parser() -> argparse.ArgumentParser:
     i.add_argument("--name", default="admin")
     d = sub.add_parser("demo")
     d.add_argument("--out", default=None)
+    sd = sub.add_parser("seed-demo", help="load fictional example data into MINGA_DB, once (issue #97)")
+    sd.add_argument("--logins-file", required=True,
+                    help="new file (mode 600) for the example web logins; it must not exist")
     g = sub.add_parser("agent")
     g.add_argument("--brain", choices=["scripted", "command", "anthropic"], default="scripted")
     g.add_argument("--cmd", dest="brain_cmd", help="command for the command brain, e.g. 'instinct run --stdin'")
@@ -280,6 +283,8 @@ def main(argv=None):
     elif args.cmd == "demo":
         result = _demo(args.out)
         print("\n--- deliverable ---\n" + result["delivery"]["content"])
+    elif args.cmd == "seed-demo":
+        return _seed_demo(args)
     elif args.cmd == "agent":
         from .client import MingaClient
         from .runner import Runner, brain_from_env
@@ -319,6 +324,24 @@ def main(argv=None):
     elif args.cmd == "sweep":
         from .api import platform_from_env
         print(json.dumps(platform_from_env().sweep()))
+    return 0
+
+
+def _seed_demo(args) -> int:
+    from .api import platform_from_env
+    from .demo_data import seed, write_logins
+    from .notify import MailConfig, MemoryTransport
+    if os.path.exists(args.logins_file):
+        print(f"error: {args.logins_file} already exists", file=sys.stderr)
+        return 1
+    platform = platform_from_env()
+    platform.mail = MailConfig(transport=MemoryTransport())  # the example accounts get no mail
+    result = seed(platform)
+    if result["skipped"]:
+        print("example data already loaded; nothing to do")
+        return 0
+    write_logins(args.logins_file, result.pop("logins"))
+    print(json.dumps({**result, "logins_file": args.logins_file}))
     return 0
 
 

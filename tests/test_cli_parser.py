@@ -10,6 +10,7 @@ SAMPLES = {
     "serve": [],
     "init": [],
     "demo": [],
+    "seed-demo": ["--logins-file", "l.txt"],
     "agent": ["--brain", "command", "--cmd", "x", "--require-sandbox"],
     "mcp": [],
     "volunteer": ["review", "t1", "--edit"],

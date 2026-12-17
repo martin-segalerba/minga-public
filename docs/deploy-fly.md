@@ -92,6 +92,7 @@ La demo actual no usa la app de `fly.toml`: corre en un Sprite de Fly.io llamado
 - Datos: `/home/sprite/minga-data` (base, archivos, publicados y outbox).
 - Servicio `minga`: corre `/home/sprite/minga/sprite-run.sh serve` en el puerto 8080.
 - Token de admin: `/home/sprite/ADMIN_TOKEN.txt`, con permiso 600.
+- Datos de ejemplo (#97): `minga seed-demo --logins-file /home/sprite/DEMO_EJEMPLOS_LOGIN.txt` carga 4 ONGs y 5 voluntarios ficticios con proyectos en todos los estados. Corre una sola vez, no manda mails y deja los logins web en ese archivo, con permiso 600. Antes de correrlo, parar el servicio y hacer un backup de la base.
 
 `sprite-run.sh`, tal como está en el Sprite:
 

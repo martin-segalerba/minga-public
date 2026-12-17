@@ -1,0 +1,82 @@
+"""Example data for the demo server (issue #97)."""
+import os
+import stat
+
+from fastapi.testclient import TestClient
+
+from minga import cli
+from minga.api import create_app
+from minga.demo_data import MARKER, seed, write_logins
+
+
+def _login(p, login, password, area):
+    http = TestClient(create_app(p, cookie_secure=False))
+    path = "/approve/login" if area == "Voluntario" else "/ngo/login"
+    r = http.post(path, data={"login": login, "password": password})
+    assert r.status_code == 200, r.text
+    return http
+
+
+def test_seed_fills_every_screen_and_runs_once(world, tmp_path):
+    p = world.p
+    before = p.db.conn.execute("SELECT id, name FROM organizations").fetchall()
+    result = seed(p)
+    assert result["organizations"] == 4 and result["volunteers"] == 5 and result["projects"] == 5
+    assert seed(p) == {"skipped": True}
+
+    rows = p.db.conn.execute("SELECT o.name, p.status FROM projects p JOIN organizations o ON o.id=p.org_id").fetchall()
+    states = {r["status"] for r in rows}
+    assert {"published", "awaiting_approval", "in_progress", "planning"} <= states
+    assert all(r["name"].endswith("(demo)") for r in rows)
+    # nothing that was there before changed
+    assert all(p.db.conn.execute("SELECT name FROM organizations WHERE id=?", (r["id"],)).fetchone()["name"] == r["name"]
+               for r in before)
+    # every person is fictional
+    emails = [r["email"] for r in p.db.conn.execute("SELECT email FROM principals WHERE email IS NOT NULL")]
+    assert emails and all(e.endswith("example.org") for e in emails)
+    assert p.db.conn.execute("SELECT COUNT(*) FROM notifications WHERE status='pending'").fetchone()[0] == 0
+    # work in progress keeps its lease while the demo is recorded
+    assert p.db.conn.execute("SELECT COUNT(*) FROM tasks WHERE status='claimed' AND lease_expires_at<?",
+                             (p.now(),)).fetchone()[0] == 0
+
+    logins = {x["name"]: x for x in result["logins"]}
+    lucia = logins["Lucía Medina"]
+    http = _login(p, lucia["login"], lucia["password"], "Voluntario")
+    perfil = http.get("/approve/perfil").text
+    assert "1 borrador de tu agente espera tu revisión" in perfil
+    assert "Instinct" in perfil and "Claude" in perfil and "Aceptada" in perfil
+    for page in ("/approve", "/approve/conectar"):
+        assert http.get(page).status_code == 200
+
+    tinta = next(x for x in result["logins"] if "Tinta Fresca" in x["name"])
+    ngo = _login(p, tinta["login"], tinta["password"], "ONG")
+    panel = ngo.get("/ngo")
+    assert panel.status_code == 200 and "Campaña de socios 2027" in panel.text
+
+
+def test_write_logins_is_private_and_never_overwrites(tmp_path):
+    path = str(tmp_path / "logins.txt")
+    write_logins(path, [{"area": "ONG", "name": "Demo", "login": "a@example.org", "password": "x" * 12}])
+    assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
+    try:
+        write_logins(path, [])
+    except FileExistsError:
+        pass
+    else:
+        raise AssertionError("overwrote the logins file")
+
+
+def test_cli_seed_demo_prints_no_password(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("MINGA_DB", str(tmp_path / "m.db"))
+    monkeypatch.setenv("MINGA_PUBLISH_DIR", str(tmp_path / "pub"))
+    monkeypatch.setenv("MINGA_MAIL_TRANSPORT", "memory")
+    logins = tmp_path / "logins.txt"
+    assert cli.main(["seed-demo", "--logins-file", str(logins)]) == 0
+    out = capsys.readouterr().out
+    text = logins.read_text()
+    passwords = [line.split(": ", 1)[1] for line in text.splitlines() if "contraseña" in line]
+    assert len(passwords) == 9 and not any(pw in out for pw in passwords)
+    assert MARKER not in out
+    assert cli.main(["seed-demo", "--logins-file", str(logins)]) == 1  # file exists
+    assert cli.main(["seed-demo", "--logins-file", str(tmp_path / "otro.txt")]) == 0
+    assert "nothing to do" in capsys.readouterr().out
