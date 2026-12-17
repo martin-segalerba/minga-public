@@ -361,16 +361,18 @@ class Platform:
             self._audit(c, "self", "notifications.unsubscribed", "principal", row["id"])
         return True
 
-    def deliver_notifications(self, limit: int = 50) -> dict:
+    def deliver_notifications(self, limit: int = 50, events: tuple[str, ...] | None = None) -> dict:
         """Send due outbox rows. Network calls happen outside transactions;
-        a row is claimed first so two workers never send it twice."""
+        a row is claimed first so two workers never send it twice. `events`
+        limits the run to those kinds (see send_account_mail_now)."""
         now = self.now()
         out = {"sent": 0, "retry": 0, "failed": 0}
         with self.db.tx() as c:
             c.execute("UPDATE notifications SET status='pending' WHERE status='sending' AND claimed_at<?",
                       (_iso(self.clock() - timedelta(minutes=10)),))
-        due = self.db.conn.execute("SELECT * FROM notifications WHERE status='pending' AND next_attempt_at<=? "
-                                   "ORDER BY created_at LIMIT ?", (now, limit)).fetchall()
+        only = f" AND event IN ({','.join('?' * len(events))})" if events else ""
+        due = self.db.conn.execute("SELECT * FROM notifications WHERE status='pending' AND next_attempt_at<=?" + only
+                                   + " ORDER BY created_at LIMIT ?", (now, *(events or ()), limit)).fetchall()
         for r in due:
             with self.db.tx() as c:
                 if not c.execute("UPDATE notifications SET status='sending', claimed_at=? WHERE id=? AND status='pending'",
@@ -400,6 +402,18 @@ class Platform:
                           "last_error=NULL WHERE id=?", (self.now(), provider_id, r["id"]))
             out["sent"] += 1
         return out
+
+    def send_account_mail_now(self) -> dict:
+        """Signup and confirmation codes can't wait for the sweeper (issue
+        #92): the web calls this right after answering, as a background task.
+        It sends every pending account mail, not just this person's, so a
+        signup with a taken address (which only mails the owner) looks and
+        times the same as a new one. Never raises: what fails stays in the
+        outbox for the sweeper to retry."""
+        try:
+            return self.deliver_notifications(limit=20, events=notify.ACCOUNT_EVENTS)
+        except Exception:  # noqa: BLE001 - the sweeper retries; the page already answered
+            return {"sent": 0, "retry": 0, "failed": 0}
 
     def list_notifications(self, actor: Actor, status: str | None = None, limit: int = 100) -> list[dict]:
         self._require(actor, "admin")

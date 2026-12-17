@@ -26,7 +26,7 @@ Los agentes y los tokens de solo lectura no pueden cambiar esta configuración.
 
 ## Cómo se envían
 
-Los eventos escriben filas en la tabla `notifications` en la misma transacción que el cambio de estado. El barrido de fondo (`MINGA_SWEEP_SECONDS`) o `minga notify deliver` las manda. Si falla, se reintenta con espera creciente (2, 4, 8… minutos, hasta 6 h) y, después de 8 intentos o de un error permanente, queda como `failed`. Los admins ven el estado en `GET /admin/notifications`, sin direcciones ni contenido.
+Los eventos escriben filas en la tabla `notifications` en la misma transacción que el cambio de estado. El barrido de fondo (`MINGA_SWEEP_SECONDS`) o `minga notify deliver` las manda. Los códigos de cuenta (alta, reenvío y confirmación de avisos) no esperan el barrido: salen apenas responde la página o la API, en segundo plano. Si ese envío falla, quedan en la cola y el barrido los reintenta (#92). Si falla, se reintenta con espera creciente (2, 4, 8… minutos, hasta 6 h) y, después de 8 intentos o de un error permanente, queda como `failed`. Los admins ven el estado en `GET /admin/notifications`, sin direcciones ni contenido.
 
 | Transporte | `MINGA_MAIL_TRANSPORT` | Necesita |
 |------------|------------------------|----------|

@@ -8,7 +8,7 @@ import threading
 from contextlib import asynccontextmanager
 from typing import Any, Literal
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response
+from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Query, Request, Response
 from fastapi.responses import HTMLResponse, JSONResponse
 from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, ConfigDict, Field
@@ -331,8 +331,10 @@ def create_app(platform: Platform, rate_per_minute: int = 240, cookie_secure: bo
         return P.notification_settings(a)
 
     @app.put("/me/notifications")
-    def set_notifications(body: NotifyIn, a: Actor = Depends(actor)):
-        return P.set_email_notifications(a, body.email)
+    def set_notifications(body: NotifyIn, background: BackgroundTasks, a: Actor = Depends(actor)):
+        out = P.set_email_notifications(a, body.email)
+        background.add_task(P.send_account_mail_now)  # the code can't wait for the sweeper (#92)
+        return out
 
     @app.post("/me/notifications/confirm")
     def confirm_notifications(body: CodeIn, a: Actor = Depends(actor)):

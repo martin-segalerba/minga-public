@@ -214,3 +214,14 @@ def test_mail_from_env():
         mail_from_env({"MINGA_MAIL_TRANSPORT": "resend"})
     with pytest.raises(ValueError):
         mail_from_env({"MINGA_MAIL_TRANSPORT": "smtp"})
+
+
+def test_confirmation_code_by_api_goes_out_right_away(world):
+    """Issue #92: PUT /me/notifications sends the code without waiting for the sweeper."""
+    from fastapi.testclient import TestClient
+    from minga.api import create_app
+    _, token = world.p.register_volunteer("Ana", "ana@example.org")
+    http = TestClient(create_app(world.p))
+    r = http.put("/me/notifications", headers={"Authorization": f"Bearer {token}"}, json={"email": True})
+    assert r.status_code == 200
+    assert [m.to for m in world.p.mail.transport.sent] == ["ana@example.org"]

@@ -14,6 +14,7 @@ from importlib import resources
 
 from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
+from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 
 from . import formats, ui
@@ -179,6 +180,11 @@ def legal_page(path: str) -> HTMLResponse:
 def register_signup(app: FastAPI, platform: Platform, *, trust_proxy: bool | str = False) -> None:
     P = platform
 
+    def _mail_now(response: HTMLResponse) -> HTMLResponse:
+        """The code goes out right after the page answers, not on the next sweep (#92)."""
+        response.background = BackgroundTask(P.send_account_mail_now)
+        return response
+
     @app.get("/registro", include_in_schema=False)
     def registro():
         return elegir_page()
@@ -198,7 +204,7 @@ def register_signup(app: FastAPI, platform: Platform, *, trust_proxy: bool | str
                                            ip=client_ip(request, trust_proxy)))
         except DomainError as exc:
             return voluntario_page(form, _es(exc), 400)
-        return confirmar_page(res["signup"], res["email"])
+        return _mail_now(confirmar_page(res["signup"], res["email"]))
 
     @app.get("/registro/ong", include_in_schema=False)
     def registro_ong():
@@ -218,7 +224,7 @@ def register_signup(app: FastAPI, platform: Platform, *, trust_proxy: bool | str
                                               ip=client_ip(request, trust_proxy)))
         except DomainError as exc:
             return ong_page(form, _es(exc), 400)
-        return confirmar_page(res["signup"], res["email"])
+        return _mail_now(confirmar_page(res["signup"], res["email"]))
 
     @app.get("/registro/confirmar", include_in_schema=False)
     def registro_confirmar(s: str = ""):
@@ -248,7 +254,7 @@ def register_signup(app: FastAPI, platform: Platform, *, trust_proxy: bool | str
             await run_in_threadpool(P.resend_signup_code, signup)
         except DomainError as exc:
             return confirmar_page(signup, error=_es(exc), status=429)
-        return confirmar_page(signup, notice="Te mandamos un código nuevo. El anterior ya no sirve.")
+        return _mail_now(confirmar_page(signup, notice="Te mandamos un código nuevo. El anterior ya no sirve."))
 
     for path in LEGAL:
         app.add_api_route(path, (lambda p=path: legal_page(p)), methods=["GET"], include_in_schema=False)

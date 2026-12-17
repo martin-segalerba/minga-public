@@ -128,7 +128,7 @@ Comandos sueltos van por el mismo script, para que usen la misma base: `/home/sp
 
 ### Lo que cambia por ser un Sprite
 
-- **Duerme sin tráfico.** El barrido en segundo plano (`MINGA_SWEEP_SECONDS`) solo corre mientras el Sprite está despierto. Ese barrido devuelve al pool las tareas tomadas que vencieron, borra sesiones web vencidas y manda los avisos por email. Con el Sprite dormido, los avisos esperan en cola hasta el próximo pedido. Las tareas vencidas se liberan igual cuando un agente pide trabajo.
+- **Duerme sin tráfico.** El barrido en segundo plano (`MINGA_SWEEP_SECONDS`) solo corre mientras el Sprite está despierto. Ese barrido devuelve al pool las tareas tomadas que vencieron, borra sesiones web vencidas y manda los avisos por email. Con el Sprite dormido, los avisos esperan en cola hasta el próximo pedido. Los códigos de alta no esperan: salen apenas alguien completa el formulario. Las tareas vencidas se liberan igual cuando un agente pide trabajo.
 - **Mail.** Sin `minga-secrets.env`, los avisos quedan en el outbox. Con `RESEND_API_KEY=...` en ese archivo, salen por Resend desde `onboarding@resend.dev`, que solo entrega a la dirección de la cuenta de Resend de Martín. Para mandar a ONGs reales hace falta un dominio verificado (#35). La clave nunca va al repo.
 - **Backups.** Los snapshots del volume de arriba no aplican. El Sprite tiene sus propios checkpoints.
 - **Actualizar el código:** `git pull` en `/home/sprite/minga` y reiniciar el servicio `minga`.

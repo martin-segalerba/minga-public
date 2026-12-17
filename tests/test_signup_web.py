@@ -180,3 +180,41 @@ def test_local_links_render_only_when_asked():
     assert 'href="/codigo-de-conducta"' in formats.blocks_html(blocks, local_links=True)
     assert 'href="/codigo-de-conducta"' not in formats.blocks_html(blocks)
     assert 'href="javascript' not in formats.blocks_html(blocks, local_links=True)
+
+
+def test_signup_code_goes_out_right_away_not_on_the_next_sweep(world):
+    """Issue #92: the code used to wait up to MINGA_SWEEP_SECONDS for the sweeper."""
+    sent = world.p.mail.transport.sent
+    world.manual_project(world.org()[1])  # other pending mail must not ride along
+    queued_other = world.p.db.conn.execute(
+        "SELECT COUNT(*) FROM notifications WHERE status='pending' AND event NOT IN "
+        "('signup_code','signup_exists','confirm_email')").fetchone()[0]
+    http = _browser(world)
+    r = http.post("/registro/voluntario", data={"name": "Ana", "email": "ana@example.org",
+                                                 "password": PASSWORD, "conduct": "1"})
+    assert r.status_code == 200
+    assert [m.to for m in sent] == ["ana@example.org"] and _codes(world, "ana@example.org")[0] in sent[0].text
+    signup = re.search(r'name="s" value="([^"]+)"', r.text).group(1)
+    http.post("/registro/reenviar", data={"s": signup})
+    assert len(sent) == 2 and _codes(world, "ana@example.org")[-1] in sent[1].text
+    # Taken address: the owner hears right away too, and the page is the same.
+    r = http.post("/registro/voluntario", data={"name": "Otra", "email": "ana@example.org",
+                                                 "password": PASSWORD, "conduct": "1"})
+    assert r.status_code == 200 and "Confirmá tu mail" in r.text
+    left = world.p.db.conn.execute(
+        "SELECT COUNT(*) FROM notifications WHERE status='pending' AND event NOT IN "
+        "('signup_code','signup_exists','confirm_email')").fetchone()[0]
+    assert left == queued_other  # only account mail was sent early
+
+
+def test_account_mail_failure_waits_for_the_sweeper(world):
+    from minga.notify import TransportError
+    world.p.mail.transport.fail_with = TransportError("down")
+    http = _browser(world)
+    r = http.post("/registro/voluntario", data={"name": "Ana", "email": "ana@example.org",
+                                                 "password": PASSWORD, "conduct": "1"})
+    assert r.status_code == 200 and "Confirmá tu mail" in r.text
+    row = world.p.db.conn.execute("SELECT status, attempts FROM notifications WHERE event='signup_code'").fetchone()
+    assert row["status"] == "pending" and row["attempts"] == 1
+    world.p.mail.transport.fail_with = None
+    assert world.p.send_account_mail_now()["sent"] == 0  # retries keep their backoff
