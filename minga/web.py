@@ -197,6 +197,38 @@ def register_second_factor(app: FastAPI, P: Platform, base: str, session, cookie
         return fp(P, actor, csrf, base, "Acción desconocida.", 400)
 
 
+def _veces(n: int, una: str, varias: str) -> str:
+    return f"{n} {una if n == 1 else varias}"
+
+
+def minga_counts(m: dict) -> str:
+    """What Minga counted itself, as one sentence."""
+    parts = [_veces(m["rounds"], "ronda de revisión", "rondas de revisión"),
+             _veces(m["changes_requested"], "pedido de cambios", "pedidos de cambios"),
+             _veces(m["volunteer_edits"], "edición directa", "ediciones directas")]
+    tail = f" Versión aprobada: v{m['approved_version']}." if m.get("approved_version") else ""
+    return ", ".join(parts[:-1]) + " y " + parts[-1] + "." + tail
+
+
+def work_record_html(work: dict, person: str, agent_label: str = "Escrito por el agente") -> str:
+    """The agent's work record (dashed: an agent wrote it) next to what Minga
+    counted itself (solid). `person` names the volunteer in the labels."""
+    rec, m = work["record"], work["minga"]
+    if rec:
+        rows = [("Qué hizo", rec["what_did"]), ("Criterio", rec["criteria"]),
+                (f"Cómo trabajó con {person}", rec["interactions"]), ("Correcciones", rec["corrections"])]
+        body = "".join(f'<p><b>{_e(k)}:</b> {_e(v)}</p>' for k, v in rows if v)
+        skills = "".join(f"<li>{_e(x)}</li>" for x in rec["skills"])
+        agent = (f'<div class="agente pila">{ui.sello("agente", agent_label)}{body}'
+                 + (f'<p><b>Habilidades:</b></p><ul class="habilidades">{skills}</ul>' if skills else "")
+                 + "</div>")
+    else:
+        agent = '<p class="warn">El agente todavía no armó el registro de trabajo.</p>'
+    counted = (f'<div class="persona pila">{ui.sello("ok", "Registro de Minga")}'
+               f"<p>{_e(minga_counts(m))}</p></div>")
+    return agent + counted
+
+
 _IN_PROGRESS = {"working": ("trabajando", "Tu agente está trabajando"),
                 "in_review": ("borrador", "En revisión cruzada"),
                 "waiting_ngo": ("borrador", "Esperando a la ONG")}
@@ -245,15 +277,31 @@ def profile_body(prof: dict) -> str:
               + _grupo("En curso", len(prof["in_progress"]), going,
                        "Tu agente no tiene tareas en curso. Cuando tome una, aparece acá.")
               + _grupo("Entregadas", t["tasks_accepted"], done, "Todavía no hay entregas aceptadas."))
-    cuenta = (ui.seccion("02", "Tu donación este mes", small=True)
+    habilidades = [ui.seccion("02", "Lo que sabés hacer"),
+                   '<p class="nota">Cada habilidad sale de una entrega real: tu agente cuenta qué hizo y qué le '
+                   'corregiste, Minga cuenta las rondas, y la ONG la valida al aceptar.</p>']
+    for sk in prof["skills"]:
+        ev = "".join(
+            f'<div class="persona pila"><p><b>{_e(e["task_title"])}</b> · {_e(e["organization"])} · '
+            f'{_e(ui.fecha(e["validated_at"]))}</p><p><b>Criterio:</b> {_e(e["criteria"])}</p>'
+            f'<p><b>Con vos:</b> {_e(minga_counts({**e, "approved_version": None}))}</p></div>'
+            for e in sk["evidence"][:3])
+        orgs = f"Validada por {sk['orgs']} {'ONG' if sk['orgs'] == 1 else 'ONGs'}"
+        habilidades.append(f'<details class="habilidad"><summary><span class="t">{_e(sk["skill"].capitalize())}'
+                           f'</span>{ui.sello("ok", orgs)}</summary><div class="pila">{ev}</div></details>')
+    if not prof["skills"]:
+        habilidades.append('<p class="nota">Todavía no hay habilidades validadas. Aparecen cuando una ONG acepta '
+                           'una entrega tuya.</p>')
+    cuenta = (ui.seccion("03", "Tu donación este mes", small=True)
               + (ui.jornales(m["spent_usd"], m["cap_usd"]) if m["cap_usd"] else
                  '<p class="nota">No tenés un tope activo. Tu agente no toma tareas hasta que lo configures.</p>')
-              + ui.seccion("03", "Tu cuenta", small=True)
+              + ui.seccion("04", "Tu cuenta", small=True)
               + ui.dato("Mail", (prof["email"] or "sin mail") + (" · confirmado" if prof["email_confirmed"] else ""))
               + ui.dato("Voluntario desde", ui.mes(prof["since"]))
               + ui.dato("Segundo factor", "Activado" if prof["second_factor"] else "Sin activar")
               + ("" if prof["second_factor"] else '<p><a href="/approve/2fa">Activar el segundo factor</a></p>'))
-    parts.append(f'<div class="cols"><div class="principal pila">{tareas}</div>'
+    parts.append(f'<div class="cols"><div class="principal"><section class="pila">{tareas}</section>'
+                 f'<section class="pila">{"".join(habilidades)}</section></div>'
                  f'<aside class="pila" aria-label="Tu cuenta">{cuenta}</aside></div>')
     return "".join(parts)
 
@@ -386,14 +434,21 @@ def register_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = True
                 '<input type="hidden" name="decision" value="approve"><button type="submit" class="ancho">'
                 'Aprobar y enviar a la ONG <span aria-hidden="true">→</span></button></form>'
                 f'<small>Se envía con tus correcciones. La ONG lo recibe como {fmt}.</small></div>')
-        changes = (ui.seccion("02", "Pedirle cambios a tu agente", small=True) +
+        changes = (ui.seccion("03", "Pedirle cambios a tu agente", small=True) +
                    f'<form class="pila" method="post" action="/approve/{rid}">{hidden}'
                    '<input type="hidden" name="decision" value="request_changes">'
                    '<label class="campo" for="correcciones">Qué tiene que corregir</label>'
                    '<textarea id="correcciones" name="feedback" style="min-height:6rem"></textarea>'
                    '<div><button type="submit" class="sec">Mandar correcciones al agente</button></div></form>')
+        registro = (ui.seccion("02", "Registro de trabajo", small=True)
+                    + ('<p class="nota">La ONG lo ve con la entrega y valida tus habilidades a partir de él. Si '
+                       'algo no es cierto, pedile a tu agente que lo corrija.</p>' if v["work"]["record"] else
+                       '<p class="nota">Pedile a tu agente que lo arme antes de aprobar: la ONG valida tus '
+                       'habilidades a partir de él.</p>')
+                    + work_record_html(v["work"], "vos", "Escrito por tu agente"))
         body = (msg + intro + newer +
-                f'<div class="cols"><div class="principal"><section class="pila">{draft}</section></div>'
+                f'<div class="cols"><div class="principal"><section class="pila">{draft}</section>'
+                f'<section class="pila">{registro}</section></div>'
                 f'<aside aria-label="Tu decisión">{turn}<section class="pila">{changes}</section>'
                 f'<section class="pila">{instructions}</section></aside></div>')
         return page(actor, csrf, "Revisar borrador", body, status, current="home", wide=True,

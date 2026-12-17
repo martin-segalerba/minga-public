@@ -59,6 +59,13 @@ TOOLS: list[dict[str, Any]] = [
           "Save again after applying their corrections.",
           {**_TASK, "content": {"type": "string"}, "notes": {"type": "string"}}, ["task_id", "content"]),
     _tool("minga_get_draft", "Read the latest draft (it may contain edits your volunteer made).", _TASK, ["task_id"]),
+    _tool("minga_save_work_record", "Before asking for approval (or submitting), record your work: what you did, "
+          "the criteria you applied, how you worked with your volunteer and what they had you correct, and the "
+          "skills used. Your volunteer sees it before approving; the NGO validates the skills from it. Be "
+          "factual: Minga also counts the review rounds and corrections itself.",
+          {**_TASK, "what_did": {"type": "string"}, "criteria": {"type": "string"},
+           "interactions": {"type": "string"}, "corrections": {"type": "string"},
+           "skills": {"type": "array", "items": {"type": "string"}}}, ["task_id", "what_did", "criteria"]),
     _tool("minga_request_volunteer_approval", "Ask your volunteer to verify the latest draft. If they approve, it is "
           "submitted. If they ask for changes, you get their feedback: apply it, save a new draft, ask again. "
           "If it returns pending_volunteer with an approve_url, give that link to your volunteer and call this "
@@ -210,6 +217,9 @@ def _dispatch(client: MingaClient, volunteer: MingaClient | None,
         "minga_heartbeat": lambda a: client.heartbeat(a["task_id"]),
         "minga_save_draft": lambda a: client.save_draft(a["task_id"], a["content"], a.get("notes", "")),
         "minga_get_draft": lambda a: client.get_draft(a["task_id"]),
+        "minga_save_work_record": lambda a: client.save_work_record(
+            a["task_id"], a["what_did"], a["criteria"], a.get("interactions", ""), a.get("corrections", ""),
+            a.get("skills")),
         "minga_request_volunteer_approval": lambda a: _approval(client, volunteer, session, a["task_id"]),
         "minga_post_message": lambda a: client.post_message(a["project_id"], a["kind"], a["body"], a.get("task_id")),
         "minga_report": lambda a: client.report(a["entity_type"], a["entity_id"], a["reason"], a.get("details", "")),

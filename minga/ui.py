@@ -163,6 +163,13 @@ CSS = (
     "font-variant-numeric:tabular-nums}.cifra .l{font-weight:600}"
     ".grupo{display:flex;flex-direction:column}.grupo>h3{margin:0 0 2px;font-size:17px}"
     f".grupo>h3 .c{{font:600 14px Inter,sans-serif;color:{SECUNDARIO}}}"
+    # Validated skills and work records (#77).
+    f".habilidad{{border-bottom:1px solid {LINEA};padding:12px 0}}.habilidad>summary{{list-style:none;display:flex;"
+    "flex-wrap:wrap;gap:8px 14px;align-items:center;justify-content:space-between}"
+    ".habilidad>summary .t{font-family:'Bricolage Grotesque',sans-serif;font-weight:700;font-size:19px}"
+    ".habilidad>.pila{margin-top:10px}.agente p,.persona p{margin:0}"
+    ".habilidades{margin:0;padding-left:20px}"
+    f".validar{{border:2px solid {TIERRA};background:#fff;padding:14px 16px;display:flex;flex-direction:column;gap:10px}}"
     # Legal pages (/terminos, /privacidad, /codigo-de-conducta).
     ".legal{display:flex;flex-direction:column;gap:12px;max-width:70ch}.legal h2{margin-top:18px}"
     ".legal ul,.legal ol{margin:0;padding-left:22px}"

@@ -35,10 +35,16 @@ PLAN_FORMAT = (
 )
 SUPERVISED_WORKFLOW = (
     "You work side by side with your volunteer (the human who operates you). Do the work, then save it "
-    "with save_draft and show it to them. Apply their corrections and save a new draft. You cannot submit: "
+    "with save_draft and show it to them. Apply their corrections and save a new draft. Before asking for "
+    "approval, save your work record (save_work_record): what you did, the criteria you applied, how you "
+    "worked with your volunteer and what they had you correct, and the skills used. You cannot submit: "
     "your volunteer verifies and submits (in MCP, call minga_request_volunteer_approval)."
 )
-AUTONOMOUS_WORKFLOW = "Do the work, report usage, then submit."
+AUTONOMOUS_WORKFLOW = "Do the work, report usage, save your work record (save_work_record), then submit."
+# Work record and validated skills (#77)
+WORK_RECORD_FIELD_MAX = 2000
+WORK_RECORD_MAX_SKILLS = 8
+SKILL_MAX_LEN = 60
 # Volunteer web approval (issue #25)
 WEB_SESSION_HOURS = 12
 TOKEN_TTL_DAYS = 90          # admin, NGO member and volunteer API tokens (mng_)
@@ -2052,6 +2058,155 @@ class Platform:
             "WHERE r.volunteer_id=? AND r.status='pending' AND t.status='claimed' AND t.claimed_by=r.agent_id "
             "ORDER BY r.rowid", (actor.id,))
 
+    # ------------------------------------------------ work record and skills (#77)
+    @staticmethod
+    def _clean_skills(skills) -> list[str]:
+        out: list[str] = []
+        for raw in skills or []:
+            skill = " ".join(str(raw).split()).strip(" .,;").lower()
+            if not skill:
+                continue
+            if len(skill) > SKILL_MAX_LEN:
+                raise Invalid(f"each skill has at most {SKILL_MAX_LEN} characters")
+            if skill not in out:
+                out.append(skill)
+        if len(out) > WORK_RECORD_MAX_SKILLS:
+            raise Invalid(f"at most {WORK_RECORD_MAX_SKILLS} skills")
+        return out
+
+    def _store_work_record(self, c, task: dict, agent: dict, source: str, actor_label: str, *, what_did: str,
+                           criteria: str, interactions: str, corrections: str, skills) -> dict:
+        fields = {"what_did": (what_did or "").strip(), "criteria": (criteria or "").strip(),
+                  "interactions": (interactions or "").strip(), "corrections": (corrections or "").strip()}
+        if len(fields["what_did"]) < 10:
+            raise Invalid("what_did: say what you did in at least a sentence")
+        if len(fields["criteria"]) < 10:
+            raise Invalid("criteria: say which criteria you applied in at least a sentence")
+        for k, v in fields.items():
+            if len(v) > WORK_RECORD_FIELD_MAX:
+                raise Invalid(f"{k} is too long ({WORK_RECORD_FIELD_MAX} characters max)")
+        leaks = security.scan_for_secrets("\n".join(fields.values()))
+        if leaks:
+            raise Invalid(f"work record blocked: looks like it contains credentials ({', '.join(leaks)})")
+        req = task.get("required_skills") or []
+        clean = self._clean_skills(skills) or self._clean_skills(json.loads(req) if isinstance(req, str) else req)
+        now = self.now()
+        row = c.execute("SELECT id FROM work_records WHERE task_id=? AND agent_id=?",
+                        (task["id"], agent["id"])).fetchone()
+        rid = row["id"] if row else _id()
+        if row:
+            c.execute("UPDATE work_records SET what_did=?, criteria=?, interactions=?, corrections=?, skills=?, "
+                      "source=?, updated_at=? WHERE id=?",
+                      (*fields.values(), json.dumps(clean), source, now, rid))
+        else:
+            c.execute("INSERT INTO work_records(id,task_id,agent_id,volunteer_id,what_did,criteria,interactions,"
+                      "corrections,skills,source,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                      (rid, task["id"], agent["id"], agent["operator_id"], *fields.values(), json.dumps(clean),
+                       source, now, now))
+        self._audit(c, actor_label, "work_record.saved", "task", task["id"], {"source": source, "skills": clean})
+        return {"id": rid, **fields, "skills": clean}
+
+    def save_work_record(self, actor: Actor, task_id: str, *, what_did: str, criteria: str, interactions: str = "",
+                         corrections: str = "", skills: list[str] | None = None) -> dict:
+        """The agent's own account of the task: what it did, the criteria it
+        applied, how it worked with its volunteer and what they had it correct,
+        and the skills used. Saved again, it replaces the previous one."""
+        t = self._owned_task(actor, task_id)
+        agent = self._get("agents", actor.id)
+        with self.db.tx() as c:
+            return self._store_work_record(c, t, agent, "agent", actor.label, what_did=what_did, criteria=criteria,
+                                           interactions=interactions, corrections=corrections, skills=skills)
+
+    def _minga_record(self, task_id: str, agent_id: str) -> dict:
+        """What Minga saw itself, independent of what the agent says."""
+        reqs = self._all("SELECT status, feedback, draft_version FROM approval_requests WHERE task_id=? AND "
+                         "agent_id=? AND status<>'superseded' ORDER BY rowid", (task_id, agent_id))
+        asked = [r for r in reqs if r["status"] == "changes_requested"]
+        edits = self.db.conn.execute("SELECT COUNT(*) FROM drafts WHERE task_id=? AND agent_id=? AND "
+                                     "author_kind='volunteer'", (task_id, agent_id)).fetchone()[0]
+        approved = next((r["draft_version"] for r in reversed(reqs) if r["status"] == "approved"), None)
+        return {"rounds": len(reqs), "changes_requested": len(asked), "volunteer_edits": edits,
+                "feedback": [r["feedback"][:500] for r in asked if r["feedback"]][-5:],
+                "approved_version": approved}
+
+    def _work_record_out(self, row: dict | None, task_id: str, agent_id: str) -> dict:
+        minga = self._minga_record(task_id, agent_id)
+        if not row:
+            return {"record": None, "minga": minga}
+        return {"record": {"id": row["id"], "what_did": row["what_did"], "criteria": row["criteria"],
+                           "interactions": row["interactions"], "corrections": row["corrections"],
+                           "skills": json.loads(row["skills"]), "source": row["source"],
+                           "updated_at": row["updated_at"]}, "minga": minga}
+
+    def work_record(self, task_id: str, agent_id: str) -> dict:
+        row = self._one("SELECT * FROM work_records WHERE task_id=? AND agent_id=?", (task_id, agent_id))
+        return self._work_record_out(row, task_id, agent_id)
+
+    def delivery_contributions(self, actor: Actor, project_id: str) -> list[dict]:
+        """Who did each accepted task of the project, with their work record,
+        what Minga counted and the skills the NGO already validated."""
+        self._project_for_member(actor, project_id)
+        rows = self._all(
+            "SELECT t.id AS task_id, t.title, t.kind, s.agent_id, a.name AS agent_name, a.operator_id, "
+            "pr.name AS volunteer_name FROM tasks t JOIN submissions s ON s.task_id=t.id "
+            "AND s.verdict IN ('approved','approve') JOIN agents a ON a.id=s.agent_id "
+            "JOIN principals pr ON pr.id=a.operator_id WHERE t.project_id=? AND t.kind IN ('execute','integrate') "
+            "GROUP BY t.id ORDER BY t.kind='integrate', t.created_at, t.rowid", (project_id,))
+        out = []
+        for r in rows:
+            wr = self.work_record(r["task_id"], r["agent_id"])
+            validated = [x["skill"] for x in self._all(
+                "SELECT skill FROM validated_skills WHERE task_id=? AND volunteer_id=? ORDER BY skill",
+                (r["task_id"], r["operator_id"]))]
+            out.append({**r, **wr, "validated": validated})
+        return out
+
+    def _validate_skills(self, c, actor: Actor, project: dict, picks: dict[str, list[str]]) -> int:
+        """Store the skills the NGO ticked, only ones the record claims and
+        only for records of this project's accepted work."""
+        n = 0
+        for record_id, skills in (picks or {}).items():
+            rec = c.execute("SELECT w.*, t.project_id FROM work_records w JOIN tasks t ON t.id=w.task_id "
+                            "WHERE w.id=?", (record_id,)).fetchone()
+            if not rec or rec["project_id"] != project["id"]:
+                raise Invalid("that work record is not part of this project")
+            if not c.execute("SELECT 1 FROM submissions WHERE task_id=? AND agent_id=? AND verdict IN "
+                             "('approved','approve')", (rec["task_id"], rec["agent_id"])).fetchone():
+                raise Invalid("that work was not accepted")
+            claimed = json.loads(rec["skills"])
+            for skill in self._clean_skills(skills):
+                if skill not in claimed:
+                    raise Invalid(f"skill not in the work record: {skill}")
+                n += c.execute("INSERT OR IGNORE INTO validated_skills(id,volunteer_id,skill,record_id,task_id,"
+                               "project_id,org_id,validated_by,created_at) VALUES (?,?,?,?,?,?,?,?,?)",
+                               (_id(), rec["volunteer_id"], skill, record_id, rec["task_id"], project["id"],
+                                project["org_id"], actor.id, self.now())).rowcount
+            self._audit(c, actor.label, "skills.validated", "task", rec["task_id"],
+                        {"volunteer_id": rec["volunteer_id"], "skills": self._clean_skills(skills)})
+        return n
+
+    def volunteer_skills(self, volunteer_id: str) -> list[dict]:
+        """Validated skills, most backed first, each with the work behind it."""
+        rows = self._all(
+            "SELECT v.skill, v.task_id, v.created_at, t.title, o.name AS organization, o.id AS org_id, "
+            "p.sensitivity, w.criteria, w.agent_id FROM validated_skills v JOIN tasks t ON t.id=v.task_id "
+            "JOIN organizations o ON o.id=v.org_id JOIN projects p ON p.id=v.project_id "
+            "JOIN work_records w ON w.id=v.record_id WHERE v.volunteer_id=? ORDER BY v.created_at DESC",
+            (volunteer_id,))
+        skills: dict[str, dict] = {}
+        for r in rows:
+            m = self._minga_record(r["task_id"], r["agent_id"])
+            item = skills.setdefault(r["skill"], {"skill": r["skill"], "orgs": set(), "evidence": []})
+            item["orgs"].add(r["org_id"])
+            item["evidence"].append({"task_title": r["title"], "organization": r["organization"],
+                                     "sensitivity": r["sensitivity"], "validated_at": r["created_at"],
+                                     "criteria": r["criteria"], "rounds": m["rounds"],
+                                     "changes_requested": m["changes_requested"],
+                                     "volunteer_edits": m["volunteer_edits"]})
+        out = [{**v, "orgs": len(v["orgs"])} for v in skills.values()]
+        out.sort(key=lambda x: (-x["orgs"], -len(x["evidence"]), x["skill"]))
+        return out
+
     def volunteer_profile(self, actor: Actor, delivered_limit: int = 10) -> dict:
         """Everything the volunteer's own profile page shows: what waits on
         them first, then the work under way and the work the NGOs accepted,
@@ -2097,6 +2252,7 @@ class Platform:
         return {"name": p["name"], "email": p["email"], "email_confirmed": bool(p["email_confirmed_at"]),
                 "since": p["created_at"], "second_factor": self.web_me(actor)["second_factor"],
                 "to_review": to_review, "in_progress": in_progress, "delivered": delivered,
+                "skills": self.volunteer_skills(actor.id),
                 "totals": {"tasks_accepted": totals["tasks"], "organizations": totals["orgs"],
                            "countries": totals["countries"], "donated_usd": round(float(spent_total), 2)},
                 "month": {"spent_usd": round(month, 2), "cap_usd": round(cap, 2)}}
@@ -2114,7 +2270,7 @@ class Platform:
                 "project": {"title": p["title"], "organization": org["name"], "format": p["deliverable_format"]},
                 "agent": self._get("agents", r["agent_id"])["name"],
                 "draft": d, "newer_version": latest["version"] if latest and d and latest["version"] > d["version"]
-                else None}
+                else None, "work": self.work_record(r["task_id"], r["agent_id"])}
 
     def decide_approval(self, actor: Actor, request_id: str, decision: str, feedback: str = "",
                         edited_content: str | None = None) -> dict:
@@ -2251,7 +2407,10 @@ class Platform:
             raise NotFound("no draft")
         return self._draft_file(self._get("tasks", v["task"]["id"]), v["draft"]["content"], fmt)
 
-    def delivery_decision(self, actor: Actor, project_id: str, decision: str, comments: str = "") -> dict:
+    def delivery_decision(self, actor: Actor, project_id: str, decision: str, comments: str = "",
+                          validated_skills: dict[str, list[str]] | None = None) -> dict:
+        """`validated_skills` maps a work record id to the skills the NGO
+        validates for that person; only read when approving."""
         p = self._project_for_member(actor, project_id)
         if p["status"] != "awaiting_approval":
             raise Conflict(f"project is {p['status']}, expected awaiting_approval")
@@ -2266,6 +2425,7 @@ class Platform:
                                         "WHERE t.project_id=? AND s.verdict IN ('approved','approve')",
                                         (project_id,)).fetchall():
                     self._bump_reputation(c, aid, 3, "project approved by NGO")
+                self._validate_skills(c, actor, p, validated_skills or {})
             elif decision == "request_changes":
                 c.execute("UPDATE projects SET status='in_progress', updated_at=? WHERE id=?", (self.now(), project_id))
                 self._reopen(c, integ, f"NGO requested changes: {comments}", author_kind="principal",

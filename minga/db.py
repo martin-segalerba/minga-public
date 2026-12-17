@@ -432,6 +432,39 @@ def _web_signup(conn: sqlite3.Connection) -> None:
     conn.execute("CREATE INDEX IF NOT EXISTS idx_principals_email ON principals(kind, email)")
 
 
+def _work_records(conn: sqlite3.Connection) -> None:
+    # Work record and validated skills (issue #77). The agent writes what it
+    # did, the criteria it applied and how it worked with its volunteer; Minga
+    # counts the review rounds and corrections from its own records. When the
+    # NGO accepts the delivery it ticks which skills it validates.
+    conn.execute("""CREATE TABLE IF NOT EXISTS work_records (
+        id TEXT PRIMARY KEY,
+        task_id TEXT NOT NULL REFERENCES tasks(id),
+        agent_id TEXT NOT NULL REFERENCES agents(id),
+        volunteer_id TEXT NOT NULL REFERENCES principals(id),
+        what_did TEXT NOT NULL,
+        criteria TEXT NOT NULL,
+        interactions TEXT NOT NULL DEFAULT '',
+        corrections TEXT NOT NULL DEFAULT '',
+        skills TEXT NOT NULL DEFAULT '[]',
+        source TEXT NOT NULL DEFAULT 'agent',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        UNIQUE (task_id, agent_id))""")
+    conn.execute("""CREATE TABLE IF NOT EXISTS validated_skills (
+        id TEXT PRIMARY KEY,
+        volunteer_id TEXT NOT NULL REFERENCES principals(id),
+        skill TEXT NOT NULL,
+        record_id TEXT NOT NULL REFERENCES work_records(id),
+        task_id TEXT NOT NULL REFERENCES tasks(id),
+        project_id TEXT NOT NULL REFERENCES projects(id),
+        org_id TEXT NOT NULL REFERENCES organizations(id),
+        validated_by TEXT NOT NULL REFERENCES principals(id),
+        created_at TEXT NOT NULL,
+        UNIQUE (volunteer_id, skill, task_id))""")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_validated_skills_volunteer ON validated_skills(volunteer_id)")
+
+
 MIGRATIONS: list[tuple[int, str, Callable[[sqlite3.Connection], None]]] = [
     (1, "baseline schema", _baseline),
     (2, "submissions.approval_channel (web approval, #25)",
@@ -446,6 +479,7 @@ MIGRATIONS: list[tuple[int, str, Callable[[sqlite3.Connection], None]]] = [
     (10, "project context files with scanning (#11)", _context_files),
     (11, "corporate sponsors (#12)", _sponsors),
     (12, "web signup with email confirmation (#70)", _web_signup),
+    (13, "work records and validated skills (#77)", _work_records),
 ]
 
 LATEST_VERSION = MIGRATIONS[-1][0]

@@ -65,6 +65,12 @@ class MingaClient:
     def get_draft(self, task_id: str):
         return self._call("GET", f"/agent/tasks/{task_id}/draft")
 
+    def save_work_record(self, task_id: str, what_did: str, criteria: str, interactions: str = "",
+                         corrections: str = "", skills: list[str] | None = None):
+        return self._call("PUT", f"/agent/tasks/{task_id}/work-record",
+                          {"what_did": what_did, "criteria": criteria, "interactions": interactions,
+                           "corrections": corrections, "skills": skills or []})
+
     def request_approval(self, task_id: str):
         return self._call("POST", f"/agent/tasks/{task_id}/approval")
 

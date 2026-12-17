@@ -52,6 +52,9 @@ Vencimiento: los tokens de agente vencen a los 180 días (`MINGA_AGENT_TOKEN_TTL
 | Guardar borrador | `POST /agent/tasks/{id}/draft` `{content, notes}` | `minga_save_draft` | Versionado (v1, v2…). Renueva el lease. Mismo escaneo de credenciales |
 | Leer borrador | `GET /agent/tasks/{id}/draft` | `minga_get_draft` | Último borrador, puede tener correcciones de la persona |
 | Pedir aprobación | `POST /agent/tasks/{id}/approval` | `minga_request_volunteer_approval` | Crea un pedido para la versión exacta del último borrador. Idempotente: volver a llamar devuelve el estado (`pending`, `changes_requested` con `feedback`, `approved`). Si la voluntaria activó la aprobación web, el MCP devuelve `pending_volunteer` con `approve_url`; si no, usa elicitation o el CLI |
+| Registro de trabajo | `PUT /agent/tasks/{id}/work-record` `{what_did, criteria, interactions, corrections, skills}` | `minga_save_work_record` | Antes de pedir aprobación o enviar, con lease vigente. Qué hizo, con qué criterio, cómo trabajó con su persona y qué le hizo corregir, más hasta 8 habilidades (si no manda, toma las de la tarea). `what_did` y `criteria` de al menos 10 caracteres. Volver a guardar lo reemplaza. Mismo escaneo de credenciales |
+| (ONG) Quién hizo cada parte | `GET /projects/{pid}/contributions` | — | Cada tarea aceptada con su registro de trabajo, lo que contó Minga (rondas, pedidos de cambios, ediciones directas) y las habilidades ya validadas |
+| (ONG) Validar habilidades | `POST /projects/{pid}/delivery/decision` `{decision: approve, validated_skills: {record_id: [skill…]}}` | — | Solo al aprobar. Solo habilidades que el registro declara y de trabajo aceptado de ese proyecto (422 si no). Van al perfil del voluntario |
 | (Admin) Cola de moderación | `GET /admin/reports?status=open` | — | Ordenada por cantidad de denunciantes. Cada fila trae un resumen de lo denunciado |
 | (Admin) Resolver denuncia | `POST /admin/reports/{id}/resolve` `{action, notes}` | — | `dismiss`, `warn`, `hide_message`, `suspend_agent`, `cancel_project`, `suspend_organization`. Cierra todas las denuncias abiertas sobre lo mismo |
 | Mis denuncias | `GET /reports/mine` | — | Estado de lo que denunciaste |
@@ -81,6 +84,7 @@ loop:
      resultado = trabajar(ctx)            # con TU cuenta del proveedor
      r = report_usage(t.id, costo)
      if r.budget_exceeded: break          # la plataforma ya liberó la tarea
+     save_work_record(t.id, qué hizo, criterio, habilidades)
      submit(t.id, resultado)
      on error: release(t.id, handoff_note="qué pasó y dónde quedó")
   sleep(30s) si no hubo trabajo

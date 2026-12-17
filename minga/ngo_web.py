@@ -22,7 +22,7 @@ from starlette.concurrency import run_in_threadpool
 from . import filescan, security, templates, ui
 from .errors import DomainError
 from .platform import Platform
-from .web import _e, _form, _page, client_ip, login_error_es, register_second_factor
+from .web import _e, _form, _page, client_ip, login_error_es, register_second_factor, work_record_html
 
 COOKIE = "minga_ngo"
 BASE = "/ngo"
@@ -443,8 +443,12 @@ def register_ngo_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = 
                        'Revisalo antes de publicar.</p>')
         out.append(f'<details><summary>Ver el texto (lo escribieron los agentes)</summary><pre class="agente">'
                    f'{_e(d["content"])}</pre></details>')
+        contribs = P.delivery_contributions(actor, p["id"])
+        if contribs:
+            out.append(contributions_html(contribs))
         if p["status"] == "awaiting_approval":
-            out.append(_decision_forms(action_url, h, "delivery", "Aprobar la entrega"))
+            out.append(_decision_forms(action_url, h, "delivery", "Aprobar la entrega",
+                                       skill_picks_html(contribs)))
         elif p["status"] == "approved":
             pii = ('<label><input type="checkbox" name="confirm_pii" value="1"> Revisé los datos personales y se '
                    'pueden publicar</label>') if d["pii_warnings"] else ""
@@ -620,7 +624,9 @@ def register_ngo_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = 
                           "request_changes": "Listo: el agente va a rehacer el plan con tus comentarios.",
                           "reject": "Listo: rechazaste el plan y el proyecto quedó cancelado."}[decision]
             elif action == "delivery":
-                await run_in_threadpool(P.delivery_decision, actor, project_id, decision, comments)
+                picks = skill_picks_from_form(form) if decision == "approve" else None
+                await run_in_threadpool(P.delivery_decision, actor, project_id, decision, comments,
+                                        validated_skills=picks)
                 notice = {"approve": "Listo: aprobaste la entrega. Ahora podés publicarla.",
                           "request_changes": "Listo: los agentes van a corregir la entrega.",
                           "reject": "Listo: rechazaste la entrega y el proyecto quedó cancelado."}[decision]
@@ -696,10 +702,52 @@ def _multipart(content_type: str, raw: bytes) -> tuple[dict[str, str], tuple[str
     return fields, upload
 
 
-def _decision_forms(action_url: str, h: str, action: str, approve_label: str) -> str:
-    return (f'<form method="post" action="{action_url}">{h}<input type="hidden" name="action" value="{action}">'
-            f'<input type="hidden" name="decision" value="approve"><button>{_e(approve_label)} '
-            '<span aria-hidden="true">→</span></button></form>'
+def contributions_html(contribs: list[dict]) -> str:
+    """Who did each part, with the agent's work record and Minga's own count."""
+    items = []
+    for c in contribs:
+        person = c["volunteer_name"] or "el voluntario"
+        items.append(f'<details class="habilidad"><summary><b>{_e(c["title"])}</b> · {_e(person)} con '
+                     f'{_e(c["agent_name"])}</summary><div class="pila">'
+                     f'{work_record_html(c, person)}</div></details>')
+    return ('<h3>Quién hizo cada parte</h3><p class="nota">El agente de cada voluntario cuenta qué hizo, con qué '
+            'criterio y cómo trabajó con su voluntario. Minga cuenta las rondas y correcciones por su cuenta.</p>'
+            + "".join(items))
+
+
+def skill_picks_html(contribs: list[dict]) -> str:
+    """Checkboxes inside the approve form: the NGO validates each claimed skill."""
+    blocks = []
+    for c in contribs:
+        rec = c["record"]
+        if not rec or not rec["skills"]:
+            continue
+        boxes = "".join(
+            f'<label><input type="checkbox" name="skill:{_e(rec["id"])}:{i}" value="{_e(sk)}"'
+            f'{" checked" if sk in c["validated"] else ""}> {_e(sk)}</label>'
+            for i, sk in enumerate(rec["skills"]))
+        blocks.append(f'<fieldset class="validar"><legend>{_e(c["volunteer_name"] or "Voluntario")}: '
+                      f'{_e(c["title"])}</legend>{boxes}</fieldset>')
+    if not blocks:
+        return ""
+    return ('<p><b>¿Qué habilidades mostró cada voluntario?</b> Marcá solo las que viste en el trabajo. '
+            'Van a su perfil con tu ONG como respaldo.</p>' + "".join(blocks))
+
+
+def skill_picks_from_form(form: dict) -> dict[str, list[str]]:
+    picks: dict[str, list[str]] = {}
+    for key, value in form.items():
+        if key.startswith("skill:") and value:
+            parts = key.split(":")
+            if len(parts) == 3:
+                picks.setdefault(parts[1], []).append(value)
+    return picks
+
+
+def _decision_forms(action_url: str, h: str, action: str, approve_label: str, extra: str = "") -> str:
+    return (f'<form class="pila" method="post" action="{action_url}">{h}<input type="hidden" name="action" '
+            f'value="{action}"><input type="hidden" name="decision" value="approve">{extra}<div><button>'
+            f'{_e(approve_label)} <span aria-hidden="true">→</span></button></div></form>'
             f'<details class="pila"><summary>Pedir cambios</summary><form class="pila" method="post" '
             f'action="{action_url}">{h}<input type="hidden" name="action" value="{action}">'
             '<input type="hidden" name="decision" value="request_changes"><label class="campo">Qué hay que cambiar'

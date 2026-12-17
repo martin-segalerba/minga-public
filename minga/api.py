@@ -146,6 +146,15 @@ class OpenIn(BaseModel):
 class DecisionIn(BaseModel):
     decision: Literal["approve", "request_changes", "reject"]
     comments: str = ""
+    validated_skills: dict[str, list[str]] | None = None  # delivery only: work record id -> skills
+
+
+class WorkRecordIn(BaseModel):
+    what_did: str
+    criteria: str
+    interactions: str = ""
+    corrections: str = ""
+    skills: list[str] = []
 
 
 class EscalationIn(BaseModel):
@@ -557,7 +566,7 @@ def create_app(platform: Platform, rate_per_minute: int = 240, cookie_secure: bo
 
     @app.post("/projects/{project_id}/delivery/decision")
     def delivery_decision(project_id: str, body: DecisionIn, a: Actor = Depends(actor)):
-        return P.delivery_decision(a, project_id, body.decision, body.comments)
+        return P.delivery_decision(a, project_id, body.decision, body.comments, body.validated_skills)
 
     @app.post("/projects/{project_id}/publish")
     def publish(project_id: str, body: PublishIn, a: Actor = Depends(actor)):
@@ -600,6 +609,17 @@ def create_app(platform: Platform, rate_per_minute: int = 240, cookie_secure: bo
     @app.post("/agent/tasks/{task_id}/submit")
     def submit(task_id: str, body: SubmitIn, a: Actor = Depends(actor)):
         return P.submit(a, task_id, body.content, body.notes)
+
+    @app.put("/agent/tasks/{task_id}/work-record")
+    def save_work_record(task_id: str, body: WorkRecordIn, a: Actor = Depends(actor)):
+        """What the agent did, the criteria it applied, how it worked with its
+        volunteer and the corrections they asked for. The NGO validates the
+        skills from it when accepting the delivery."""
+        return P.save_work_record(a, task_id, **body.model_dump())
+
+    @app.get("/projects/{project_id}/contributions")
+    def contributions(project_id: str, a: Actor = Depends(actor)):
+        return P.delivery_contributions(a, project_id)
 
     @app.post("/agent/tasks/{task_id}/draft", status_code=201)
     def save_draft(task_id: str, body: DraftIn, a: Actor = Depends(actor)):
