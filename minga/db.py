@@ -532,6 +532,50 @@ def _no_money(conn: sqlite3.Connection) -> None:
     conn.execute("DROP TABLE IF EXISTS usage")
 
 
+def _documents(conn: sqlite3.Connection) -> None:
+    # Living documents (plan x10, bet 1, #107): a project in document mode has
+    # documents made of sections; every change is a revision with a parent,
+    # an author and a message (git's model, kept in the database).
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(projects)")}
+    if "workspace" not in cols:
+        conn.execute("ALTER TABLE projects ADD COLUMN workspace INTEGER NOT NULL DEFAULT 0")
+    if "edition_of" not in cols:
+        conn.execute("ALTER TABLE projects ADD COLUMN edition_of TEXT")
+    conn.execute("""CREATE TABLE IF NOT EXISTS documents (
+        id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL REFERENCES projects(id),
+        kind TEXT NOT NULL DEFAULT 'markdown' CHECK (kind IN ('markdown','csv')),
+        title TEXT NOT NULL,
+        position INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL)""")
+    conn.execute("CREATE INDEX IF NOT EXISTS documents_project ON documents(project_id)")
+    conn.execute("""CREATE TABLE IF NOT EXISTS doc_sections (
+        id TEXT PRIMARY KEY,
+        document_id TEXT NOT NULL REFERENCES documents(id),
+        key TEXT NOT NULL,
+        title TEXT NOT NULL,
+        position INTEGER NOT NULL DEFAULT 0,
+        status TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft','review','approved')),
+        body TEXT NOT NULL DEFAULT '',
+        updated_at TEXT NOT NULL,
+        UNIQUE (document_id, key))""")
+    conn.execute("""CREATE TABLE IF NOT EXISTS doc_revisions (
+        id TEXT PRIMARY KEY,
+        document_id TEXT NOT NULL REFERENCES documents(id),
+        number INTEGER NOT NULL,
+        parent_id TEXT,
+        message TEXT NOT NULL DEFAULT '',
+        author_label TEXT NOT NULL,
+        agent_id TEXT,
+        principal_id TEXT,
+        verified_by TEXT,
+        proposal_id TEXT,
+        snapshot TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        UNIQUE (document_id, number))""")
+
+
 MIGRATIONS: list[tuple[int, str, Callable[[sqlite3.Connection], None]]] = [
     (1, "baseline schema", _baseline),
     (2, "submissions.approval_channel (web approval, #25)",
@@ -552,6 +596,7 @@ MIGRATIONS: list[tuple[int, str, Callable[[sqlite3.Connection], None]]] = [
     (16, "remote MCP agents (#81)", _agent_mcp),
     (17, "volunteer certificates (#84)", _certificates),
     (18, "no money: volunteers, no USD caps or costs (#90)", _no_money),
+    (19, "living documents with history (#107)", _documents),
 ]
 
 LATEST_VERSION = MIGRATIONS[-1][0]

@@ -20,6 +20,7 @@ from fastapi.responses import RedirectResponse, Response
 from starlette.concurrency import run_in_threadpool
 
 from . import filescan, security, templates, ui
+from .doc_web import documents_section, documents_side, register_doc_pages
 from .labels import habilidad, titulo_tarea
 from .errors import DomainError
 from .platform import CAUSES, Platform
@@ -148,6 +149,9 @@ def register_ngo_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = 
     def rejected():
         return _page("Pedido rechazado", f'<p class="err">El formulario venció. Volvé a abrir la página.</p>'
                                          f'<a href="{BASE}">Volver</a>', 403)
+
+    register_doc_pages(app, P, base=BASE, session=session, page=page, hidden=hidden, login_page=_login_page,
+                       expired=expired, rejected=rejected)
 
     @app.get(BASE, include_in_schema=False)
     def home(request: Request):
@@ -364,6 +368,9 @@ def register_ngo_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = 
             d = delivery_section(actor, p, action_url, h)
             if d:
                 main.append(ui.seccion(f"{next(n):02d}", "Entrega", id_="entrega") + d)
+        docs = documents_section(P, actor, p, BASE, h)
+        if docs:
+            main.append(ui.seccion(f"{next(n):02d}", "Documento", id_="documento") + docs)
         tasks = p["tasks"]
         if tasks:
             main.append(ui.seccion(f"{next(n):02d}", "Tareas", id_="tareas") +
@@ -382,6 +389,9 @@ def register_ngo_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = 
                 f'<details><summary>Lo que pidieron</summary><pre>{_e(p["brief"])}</pre></details>']
         if st not in ("published", "cancelled") or files:
             side.append(files_section(files, action_url, h, pid, csrf, st not in ("published", "cancelled")))
+        extra = documents_side(p, action_url, h, bool(docs))
+        if extra:
+            side.append(extra)
         if target == "webhook":
             side.append(ui.seccion("·", "Webhook", small=True) +
                         f'<form method="post" action="{action_url}">{h}<input type="hidden" name="action" '
@@ -662,6 +672,13 @@ def register_ngo_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = 
                     "<p>Guardalo en el servidor que recibe el webhook. No se vuelve a mostrar.</p>"
                     f'<pre>{_e(res["webhook_secret"])}</pre>'
                     f'<p><a href="{BASE}/projects/{_e(project_id)}">Volver al proyecto</a></p>'))
+            elif action == "new_sheet":
+                await run_in_threadpool(lambda: P.create_document(actor, project_id, form.get("title", ""),
+                                                                  kind="csv", body=form.get("csv", "")))
+                notice = "Listo: creaste la planilla."
+            elif action == "new_edition":
+                ed = await run_in_threadpool(P.new_edition, actor, project_id, form.get("title", ""))
+                return RedirectResponse(f"{BASE}/projects/{ed['id']}", status_code=303)
             elif action == "cancel":
                 if not form.get("confirm"):
                     return project_page(actor, csrf, project_id, "Marcá la confirmación para cancelar.", 400)

@@ -1,0 +1,298 @@
+"""NGO pages for living documents (plan x10, bet 1, #107): read the document,
+edit a section, see the history, compare two versions and go back to one."""
+
+from __future__ import annotations
+
+import csv
+import io
+
+from fastapi import FastAPI, Request
+from fastapi.responses import Response
+from starlette.concurrency import run_in_threadpool
+
+from . import security, ui
+from .errors import DomainError, NotFound
+from .web import _e, _form
+
+SECTION_SELLO = {"draft": ("borrador", "Borrador"), "review": ("revisar", "Para revisar"),
+                 "approved": ("ok", "Aprobada")}
+
+ERRORS_ES = {
+    "nothing changed": "No hubo cambios: el texto es igual al de la versión actual.",
+    "that is already the current version": "Esa ya es la versión actual.",
+    "a title is needed": "Poné un título.",
+    "blocked: looks like it contains credentials": "Lo bloqueamos: parece que tiene una contraseña o una clave.",
+    "this project is closed: start a new edition to keep working on its documents":
+        "El proyecto está cerrado. Para seguir, empezá una edición nueva.",
+    "a sheet has no sections": "Una planilla no tiene secciones.",
+}
+
+
+def error_es(message: str) -> str:
+    if message.startswith("not a valid CSV"):
+        return "No es una planilla válida: todas las filas tienen que tener las mismas columnas."
+    if message.startswith("section too long"):
+        return "La sección es demasiado larga."
+    if message.startswith("at most"):
+        return "Llegaste al máximo de secciones."
+    return ERRORS_ES.get(message, message)
+
+
+def when(iso: str) -> str:
+    return f"{ui.fecha(iso)} {iso[11:16]}" if iso else ""
+
+
+def parrafos(body: str) -> str:
+    """A section's Markdown as plain HTML: paragraphs, lists and subtitles. Everything is escaped."""
+    out = []
+    for block in (body or "").replace("\r\n", "\n").split("\n\n"):
+        rows = [r for r in block.split("\n") if r.strip()]
+        if not rows:
+            continue
+        if all(r.lstrip().startswith(("- ", "* ")) for r in rows):
+            out.append("<ul>" + "".join(f"<li>{_e(r.lstrip()[2:])}</li>" for r in rows) + "</ul>")
+        elif rows[0].startswith("#") and len(rows) == 1:
+            out.append(f"<h4>{_e(rows[0].lstrip('#').strip())}</h4>")
+        else:
+            out.append("<p>" + "<br>".join(_e(r) for r in rows) + "</p>")
+    return "".join(out) or '<p class="nota">Todavía vacía.</p>'
+
+
+def tabla(body: str) -> str:
+    rows = [r for r in csv.reader(io.StringIO(body or "")) if r]
+    if not rows:
+        return '<p class="nota">Todavía vacía.</p>'
+    head = "".join(f"<th>{_e(c)}</th>" for c in rows[0])
+    tail = "".join("<tr>" + "".join(f"<td>{_e(c)}</td>" for c in r) + "</tr>" for r in rows[1:])
+    return f'<div class="tabla"><table><thead><tr>{head}</tr></thead><tbody>{tail}</tbody></table></div>'
+
+
+def diff_html(lines: list[tuple[str, str]]) -> str:
+    cls = {"+": "add", "-": "del", " ": "eq"}
+    label = {"+": "Agregado: ", "-": "Sacado: ", " ": ""}
+    return '<div class="diff">' + "".join(
+        f'<span class="l {cls[op]}"><span class="sr">{label[op]}</span>{_e(text) or "&nbsp;"}</span>'
+        for op, text in lines) + "</div>"
+
+
+def register_doc_pages(app: FastAPI, P, *, base: str, session, page, hidden, login_page, expired, rejected):
+    """Routes under {base}/projects/{project_id}/docs/{doc_id}. The helpers come from the NGO site."""
+
+    def url(pid: str, did: str, rest: str = "") -> str:
+        return f"{base}/projects/{_e(pid)}/docs/{_e(did)}{rest}"
+
+    def load(actor, project_id: str, doc_id: str, number: int | None = None):
+        v = P.document_view(actor, doc_id, number)
+        if v["project_id"] != project_id:
+            raise NotFound("document not found")
+        return v
+
+    def fail(actor, csrf, exc: DomainError, project_id: str):
+        return page(actor, csrf, "No disponible",
+                    f'<p class="err">{_e(error_es(exc.message))}</p>'
+                    f'<a href="{base}/projects/{_e(project_id)}">Volver al proyecto</a>', exc.status)
+
+    def notice_html(notice: str) -> str:
+        if not notice:
+            return ""
+        cls = "ok" if notice.startswith("Listo") else "warn"
+        return f'<p class="{cls}" role="status">{_e(notice)}</p>'
+
+    def doc_page(actor, csrf, project_id: str, doc_id: str, number: int | None = None, notice: str = "",
+                 status: int = 200) -> Response:
+        try:
+            v = load(actor, project_id, doc_id, number)
+            p = P.member_project(actor, project_id)
+        except DomainError as exc:
+            return fail(actor, csrf, exc, project_id)
+        h = hidden(csrf)
+        action = url(project_id, doc_id)
+        editable = v["is_head"] and p["status"] not in ("published", "cancelled")
+        rev = v["revision"]
+        parts = [notice_html(notice),
+                 f'<div class="fila"><a href="{base}/projects/{_e(project_id)}">← {_e(p["title"])}</a>'
+                 f'<a href="{url(project_id, doc_id, "/history")}">Historial ({v["head_number"]} '
+                 f'{"versión" if v["head_number"] == 1 else "versiones"})</a></div>',
+                 f'<p class="nota">Versión {rev["number"]}, {_e(when(rev["created_at"]))}, por '
+                 f'{_e(rev["author_label"])}: {_e(rev["message"])}</p>']
+        if not v["is_head"]:
+            parts.append(
+                f'<div class="warn pila"><p>Estás viendo la versión {rev["number"]}. La actual es la '
+                f'{v["head_number"]}.</p><div class="fila"><a href="{action}">Ver la actual</a>'
+                f'<a href="{url(project_id, doc_id, "/compare?a=%d&b=%d" % (rev["number"], v["head_number"]))}">'
+                'Comparar con la actual</a></div>'
+                + (f'<form method="post" action="{action}">{h}<input type="hidden" name="action" value="revert">'
+                   f'<input type="hidden" name="number" value="{rev["number"]}"><button class="sec">Volver a esta '
+                   'versión</button><small>Se guarda como una versión nueva. No se borra nada.</small></form>'
+                   if p["status"] not in ("published", "cancelled") else "") + "</div>")
+        elif p["status"] in ("published", "cancelled"):
+            parts.append('<p class="nota">El proyecto está cerrado. Para seguir trabajando este documento, '
+                         'empezá una edición nueva desde la página del proyecto.</p>')
+        for s in v["sections"]:
+            kind, label = SECTION_SELLO.get(s.get("status", "draft"), SECTION_SELLO["draft"])
+            body = tabla(s["body"]) if v["kind"] == "csv" else parrafos(s["body"])
+            block = (f'<section class="pila doc-sec" id="s-{_e(s["key"])}"><div class="fila"><h2>{_e(s["title"])}'
+                     f'</h2>{ui.sello(kind, label) if v["kind"] == "markdown" else ""}</div>{body}')
+            if editable:
+                block += (f'<details><summary>Editar {"la planilla" if v["kind"] == "csv" else "esta sección"}'
+                          f'</summary><form class="pila" method="post" action="{action}">{h}'
+                          '<input type="hidden" name="action" value="edit_section">'
+                          f'<input type="hidden" name="key" value="{_e(s["key"])}">'
+                          f'<label>Texto<textarea name="body" rows="10">{_e(s["body"])}</textarea></label>'
+                          '<label>Qué cambiaste (opcional)<input name="message" maxlength="200" '
+                          'placeholder="Ej.: corregí el número de familias"></label>'
+                          '<button>Guardar como versión nueva</button></form></details>')
+            parts.append(block + "</section>")
+        if editable and v["kind"] == "markdown":
+            parts.append(f'<details class="pila"><summary>Sumar una sección</summary><form class="pila" '
+                         f'method="post" action="{action}">{h}<input type="hidden" name="action" '
+                         'value="add_section"><label>Título<input name="title" required maxlength="200"></label>'
+                         '<button class="sec">Sumar la sección</button></form></details>')
+        kicker = f'<div class="fila">{ui.sello("borrador", "Planilla" if v["kind"] == "csv" else "Documento")}</div>'
+        return page(actor, csrf, v["title"], "".join(parts), status, current="home", kicker=kicker)
+
+    @app.get(f"{base}/projects/{{project_id}}/docs/{{doc_id}}", include_in_schema=False)
+    def doc_view(project_id: str, doc_id: str, request: Request, v: int | None = None):
+        s = session(request)
+        if not s:
+            return login_page()
+        return doc_page(*s, project_id, doc_id, v)
+
+    @app.get(f"{base}/projects/{{project_id}}/docs/{{doc_id}}/history", include_in_schema=False)
+    def doc_history(project_id: str, doc_id: str, request: Request):
+        s = session(request)
+        if not s:
+            return login_page()
+        actor, csrf = s
+        try:
+            v = load(actor, project_id, doc_id)
+            hist = P.document_history(actor, doc_id)
+        except DomainError as exc:
+            return fail(actor, csrf, exc, project_id)
+        items = []
+        for r in hist:
+            n = r["number"]
+            cambios = (f'+{r["added"]} −{r["removed"]} líneas' if r["added"] or r["removed"] else "sin cambios de texto")
+            where = ", ".join(r["sections_changed"][:4])
+            links = f'<a href="{url(project_id, doc_id, "?v=%d" % n)}">Ver</a>'
+            if n > 1:
+                links += f' · <a href="{url(project_id, doc_id, "/compare?a=%d&b=%d" % (n - 1, n))}">Qué cambió</a>'
+            items.append(f'<li><div class="cuerpo"><span><strong>Versión {n}</strong> · {_e(r["message"])}</span>'
+                         f'<span class="nota">{_e(when(r["created_at"]))} · {_e(r["author_label"])} · '
+                         f'{_e(cambios)}{" en " + _e(where) if where else ""}</span></div>'
+                         f'<span class="nota">{links}</span></li>')
+        def opts(selected: int) -> str:
+            return "".join(f'<option value="{r["number"]}"{" selected" if r["number"] == selected else ""}>'
+                           f'Versión {r["number"]}</option>' for r in hist)
+        compare = ("" if len(hist) < 2 else
+                   f'<form class="fila" method="get" action="{url(project_id, doc_id, "/compare")}">'
+                   f'<label>Desde<select name="a">{opts(hist[1]["number"])}</select></label>'
+                   f'<label>Hasta<select name="b">{opts(hist[0]["number"])}</select></label>'
+                   '<button class="sec">Comparar</button></form>')
+        body = (f'<div class="fila"><a href="{url(project_id, doc_id)}">← {_e(v["title"])}</a></div>'
+                + compare + f'<ul class="filas">{"".join(items)}</ul>')
+        return page(actor, csrf, f"Historial de «{v['title']}»", body, current="home")
+
+    @app.get(f"{base}/projects/{{project_id}}/docs/{{doc_id}}/compare", include_in_schema=False)
+    def doc_compare(project_id: str, doc_id: str, request: Request, a: int = 1, b: int = 1):
+        s = session(request)
+        if not s:
+            return login_page()
+        actor, csrf = s
+        try:
+            v = load(actor, project_id, doc_id)
+            cmp = P.document_compare(actor, doc_id, a, b)
+        except DomainError as exc:
+            return fail(actor, csrf, exc, project_id)
+        changed = [x for x in cmp["sections"] if x["state"] != "same"]
+        same = [x["title"] for x in cmp["sections"] if x["state"] == "same"]
+        state = {"added": "Sección nueva", "removed": "Sección sacada", "changed": ""}
+        parts = [f'<div class="fila"><a href="{url(project_id, doc_id)}">← {_e(v["title"])}</a>'
+                 f'<a href="{url(project_id, doc_id, "/history")}">Historial</a></div>',
+                 f'<p>De la versión {a} ({_e(cmp["a"]["author_label"])}) a la {b} '
+                 f'({_e(cmp["b"]["author_label"])}): {cmp["added"]} líneas agregadas y {cmp["removed"]} sacadas.</p>']
+        if not changed:
+            parts.append('<p class="nota">No hay diferencias de texto entre estas versiones.</p>')
+        for x in changed:
+            tag = f'<span class="nota">{state[x["state"]]}</span>' if state[x["state"]] else ""
+            parts.append(f'<section class="pila"><div class="fila"><h2>{_e(x["title"])}</h2>{tag}</div>'
+                         f'{diff_html(x["lines"])}</section>')
+        if same:
+            parts.append(f'<p class="nota">Sin cambios: {_e(", ".join(same))}.</p>')
+        return page(actor, csrf, f"Qué cambió en «{v['title']}»", "".join(parts), current="home", wide=True)
+
+    @app.post(f"{base}/projects/{{project_id}}/docs/{{doc_id}}", include_in_schema=False)
+    async def doc_post(project_id: str, doc_id: str, request: Request):
+        s = session(request)
+        if not s:
+            return expired()
+        actor, csrf = s
+        try:
+            form = await _form(request)
+        except DomainError as exc:
+            return doc_page(actor, csrf, project_id, doc_id, None, exc.message, 413)
+        if not security.constant_eq(form.get("csrf", ""), csrf):
+            return rejected()
+        action = form.get("action", "")
+        try:
+            load(actor, project_id, doc_id)
+            if action == "edit_section":
+                await run_in_threadpool(P.edit_section, actor, doc_id, form.get("key", ""),
+                                        form.get("body", ""), form.get("message", "").strip())
+                notice = "Listo: guardaste una versión nueva."
+            elif action == "add_section":
+                await run_in_threadpool(P.add_section, actor, doc_id, form.get("title", ""))
+                notice = "Listo: sumaste la sección."
+            elif action == "revert":
+                number = int(form.get("number", "0") or 0)
+                await run_in_threadpool(P.revert_document, actor, doc_id, number)
+                notice = f"Listo: el documento volvió a la versión {number}. Quedó como una versión nueva."
+            else:
+                return doc_page(actor, csrf, project_id, doc_id, None, "Acción desconocida.", 400)
+        except ValueError:
+            return doc_page(actor, csrf, project_id, doc_id, None, "Versión inválida.", 400)
+        except DomainError as exc:
+            return doc_page(actor, csrf, project_id, doc_id, None, error_es(exc.message), exc.status)
+        return doc_page(actor, csrf, project_id, doc_id, None, notice)
+
+
+def documents_section(P, actor, p: dict, base: str, h: str) -> str:
+    """The project page's block: its documents and what happened lately."""
+    docs = P.project_documents(actor, p["id"])
+    if not docs:
+        return ""
+    items = []
+    for d in docs:
+        head = d["head"] or {}
+        what = "planilla" if d["kind"] == "csv" else (
+            f'{d["sections"]} {"sección" if d["sections"] == 1 else "secciones"}')
+        items.append(f'<li><div class="cuerpo"><a href="{base}/projects/{_e(p["id"])}/docs/{_e(d["id"])}">'
+                     f'{_e(d["title"])}</a><span class="nota">{_e(what)} · versión {head.get("number", 1)}, '
+                     f'{_e(when(head.get("created_at", "")))} por {_e(head.get("author_label", ""))}</span></div></li>')
+    out = f'<ul class="filas">{"".join(items)}</ul>'
+    events = P.project_timeline(actor, p["id"])[:8]
+    if events:
+        out += ('<h3>Últimas 24 horas</h3><ul class="filas">' + "".join(
+            f'<li><div class="cuerpo"><span>{_e(e["what"])}</span><span class="nota">{_e(when(e["at"]))}'
+            f'{" · " + _e(e["who"]) if e["who"] else ""}</span></div></li>' for e in events) + "</ul>")
+    return out
+
+
+def documents_side(p: dict, action_url: str, h: str, has_docs: bool) -> str:
+    """Side forms: a new sheet while the project is open, a new edition once it is closed."""
+    closed = p["status"] in ("published", "cancelled")
+    if closed and has_docs:
+        return (ui.seccion("·", "Edición nueva", small=True) +
+                '<p class="nota">Empezá otro pedido desde la última versión de estos documentos, por ejemplo el '
+                'informe del año que viene.</p>'
+                f'<form class="pila" method="post" action="{action_url}">{h}<input type="hidden" name="action" '
+                f'value="new_edition"><label>Título<input name="title" required maxlength="200" '
+                f'value="{_e(p["title"])} (nueva edición)"></label><button class="sec">Empezar la edición nueva'
+                '</button></form>')
+    if not closed and p.get("workspace"):
+        return ('<details class="pila"><summary>Sumar una planilla</summary>'
+                f'<form class="pila" method="post" action="{action_url}">{h}<input type="hidden" name="action" '
+                'value="new_sheet"><label>Título<input name="title" required maxlength="200"></label>'
+                '<label>Datos en CSV (opcional)<textarea name="csv" rows="5" placeholder="rubro,monto"></textarea>'
+                '</label><button class="sec">Crear la planilla</button></form></details>')
+    return ""

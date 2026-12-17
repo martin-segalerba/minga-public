@@ -18,6 +18,7 @@ from .db import Database
 from .errors import Conflict, Forbidden, Invalid, NotFound, RateLimited
 from . import classify, filescan, formats, templates
 from .labels import titulo_tarea
+from .documents import DocumentsMixin
 from .storage import LocalStorage, Storage
 from .publishers import AI_DISCLOSURE, Bundle, _slug, check_target, drive_from_env, get_publisher, manifest_hash
 
@@ -163,7 +164,7 @@ class Actor:
         return f"{self.kind}:{self.id}"
 
 
-class Platform:
+class Platform(DocumentsMixin):
     def __init__(self, db: Database, *, publish_dir: str = "./published",
                  clock: Callable[[], datetime] = utcnow, lease_seconds: int = LEASE_SECONDS,
                  registries: dict | None = None, token_ttl_days: int = TOKEN_TTL_DAYS,
@@ -1117,7 +1118,10 @@ class Platform:
                        cause: str | None = None, sensitivity: str = "public",
                        publish_target: dict | None = None, output_license: str = "CC-BY-4.0",
                        require_human_verified: bool = False,
-                       deliverable_format: str = "markdown") -> dict:
+                       deliverable_format: str = "markdown", workspace: bool = False,
+                       sections: list[str] | None = None) -> dict:
+        """`workspace` puts the project in document mode (plan x10): it gets a
+        living document, with `sections` as its first sections."""
         self._require(actor, "ngo_member")
         org = self._get("organizations", actor.org_id)
         if org["status"] != "verified":
@@ -1141,6 +1145,9 @@ class Platform:
                       (pid, actor.org_id, title, brief, deliverable_type, cause, sensitivity,
                        json.dumps(target), output_license,
                        1 if require_human_verified else 0, actor.id, now, now, deliverable_format, secret))
+            if workspace:
+                c.execute("UPDATE projects SET workspace=1 WHERE id=?", (pid,))
+                self._create_document(c, pid, title, list(sections or []), self._actor_author(actor))
             self._audit(c, actor.label, "project.created", "project", pid,
                         {"title": title, "sensitivity": sensitivity, "format": deliverable_format,
                          "target": target["kind"]})
@@ -1165,6 +1172,8 @@ class Platform:
         with open_now, the project opens with the template's base plan (no planner task)."""
         t = templates.get_template(template_id)
         text = (brief or "").strip() or templates.build_brief(template_id, answers or {})
+        if kwargs.get("workspace") and kwargs.get("sections") is None:
+            kwargs["sections"] = [x["title"] for x in t["plan"]]
         view = self.create_project(actor, title=title, brief=text, deliverable_type=t["deliverable_type"],
                                    deliverable_format=deliverable_format or t["deliverable_format"], **kwargs)
         secret = view.get("webhook_secret")

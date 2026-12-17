@@ -224,6 +224,17 @@ CSS = (
     "text-transform:uppercase}.puerta .acc{margin-top:auto;padding-top:6px;display:flex;flex-wrap:wrap;gap:10px}"
     ".puerta.ong small{color:#E6F0EB}"
     ".sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}"
+    # Living documents (#107): versions compared line by line, sections, sheets.
+    ".diff{display:flex;flex-direction:column;border:2px solid " + TIERRA + ";background:#fff;"
+    "font:14px/1.5 ui-monospace,Menlo,Consolas,monospace;overflow-x:auto}"
+    ".diff .l{display:block;white-space:pre-wrap;padding:1px 10px 1px 26px;position:relative}"
+    ".diff .l::before{position:absolute;left:9px;font-weight:700}"
+    f".diff .add{{background:{MONTE_CLARO}}}.diff .add::before{{content:'+';color:{MONTE}}}"
+    f".diff .del{{background:#F7E4DC;color:{BRASA};text-decoration:line-through}}"
+    f".diff .del::before{{content:'−';color:{BRASA}}}"
+    ".doc-sec p,.doc-sec ul{margin:.2em 0}.doc-sec h4{margin:.4em 0 0;font-size:16px}"
+    f".tabla{{overflow-x:auto}}.tabla table{{border-collapse:collapse;background:#fff}}"
+    f".tabla th,.tabla td{{border:1px solid {LINEA};padding:6px 10px;text-align:left}}"
     "@media (max-width:600px){main.wrap{padding:20px 16px 48px}.tetoca .t{font-size:19px}}"
     "@media (prefers-reduced-motion:reduce){*{transition:none!important}}"
 )
