@@ -97,7 +97,10 @@ def test_member_runs_a_project_end_to_end_in_the_browser(world):
         assert str(world.p.publish_dir) not in text
     assert f'href="{path}/file/final">Descargar' in page
     # Task titles Minga builds are in Spanish (#103)
-    assert "Integrate:" not in page and "Review:" not in page and "Entrega final:" in page
+    assert "Integrate:" not in page and "Review:" not in page and "Revisión:" in page
+    # New projects work on a living document: no final assembly task (#108)
+    assert "Entrega final:" not in page and "Propuestas" in page
+    assert all(t["kind"] != "integrate" for t in world.p.project_view(proj["id"])["tasks"])
 
 
 def test_reject_needs_the_confirmation_box(world):

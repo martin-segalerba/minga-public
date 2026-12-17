@@ -18,7 +18,8 @@ from .db import Database
 from .errors import Conflict, Forbidden, Invalid, NotFound, RateLimited
 from . import classify, filescan, formats, templates
 from .labels import titulo_tarea
-from .documents import DocumentsMixin
+from .documents import DocumentsMixin, render as render_document
+from .proposals import ProposalsMixin
 from .storage import LocalStorage, Storage
 from .publishers import AI_DISCLOSURE, Bundle, _slug, check_target, drive_from_env, get_publisher, manifest_hash
 
@@ -164,7 +165,7 @@ class Actor:
         return f"{self.kind}:{self.id}"
 
 
-class Platform(DocumentsMixin):
+class Platform(DocumentsMixin, ProposalsMixin):
     def __init__(self, db: Database, *, publish_dir: str = "./published",
                  clock: Callable[[], datetime] = utcnow, lease_seconds: int = LEASE_SECONDS,
                  registries: dict | None = None, token_ttl_days: int = TOKEN_TTL_DAYS,
@@ -1393,17 +1394,28 @@ class Platform(DocumentsMixin):
             if not title or not instr:
                 raise Invalid(f"task '{key}' needs title and instructions")
             skills = [str(s).strip().lower() for s in t.get("skills", []) if str(s).strip()]
-            clean.append({"key": key, "title": title[:200], "instructions": instr[:8000],
-                          "skills": skills[:8], "depends_on": deps})
+            item = {"key": key, "title": title[:200], "instructions": instr[:8000],
+                    "skills": skills[:8], "depends_on": deps}
+            section = str(t.get("section", "") or "").strip()
+            if section:
+                item["section"] = section[:200]
+            clean.append(item)
             seen.add(key)
         return {"tasks": clean}
 
     def _materialize_plan(self, c, project: dict, plan: dict):
         key_to_id: dict[str, str] = {}
+        workspace = bool(project.get("workspace"))
+        bound = self._bind_plan_to_sections(c, project, plan) if workspace else {}
         for t in plan["tasks"]:
             key_to_id[t["key"]] = self._insert_task(
                 c, project_id=project["id"], kind="execute", title=t["title"], instructions=t["instructions"],
                 skills=t["skills"], depends_on=[key_to_id[d] for d in t["depends_on"]])
+            if workspace:
+                c.execute("UPDATE tasks SET document_id=?, section_key=? WHERE id=?",
+                          (*bound[t["key"]], key_to_id[t["key"]]))
+        if workspace:
+            return  # the document is the delivery: no final assembly task (#108)
         self._insert_task(
             c, project_id=project["id"], kind="integrate", title=f"Entrega final: {project['title']}",
             instructions=("Assemble the accepted outputs of all tasks into one coherent deliverable of type "
@@ -1611,31 +1623,45 @@ class Platform(DocumentsMixin):
             sub = self._get("submissions", t["reviews_submission_id"])
             target = {"task_title": target_task["title"], "task_instructions": target_task["instructions"],
                       "submission": sub["content"], "author_notes": sub["notes"]}
+            prop = self._one("SELECT * FROM doc_proposals WHERE submission_id=?", (sub["id"],))
+            if prop:  # a proposal: the reviewer sees what the section said before (#108)
+                before = self._section_at(prop["document_id"], prop["base_number"], prop["section_key"])
+                target["section_title"] = before["title"] if before else prop["section_key"]
+                target["section_before"] = before["body"] if before else ""
+        doc = self._doc_context(t) if self._is_doc_task(t) else None
         messages = self._all("SELECT kind, body, author_kind, task_id, created_at FROM messages WHERE project_id=? "
                              "ORDER BY created_at, rowid", (t["project_id"],))
         files = self._agent_context_files(t["project_id"])
         warnings = self._injection_warnings(project, inputs, target, messages, files)
+        response_format = {"plan": PLAN_FORMAT, "review": REVIEW_FORMAT,
+                           "integrate": formats.agent_hint(project["deliverable_format"])}.get(t["kind"], "Markdown")
+        if doc and doc["section"]:
+            response_format = (f"Markdown: the full new text of the section '{doc['section']['title']}' of the "
+                               "document, without its heading. It replaces what the section says now.")
+        untrusted = {
+            "project": {"title": project["title"], "brief": project["brief"],
+                        "deliverable_type": project["deliverable_type"],
+                        "deliverable_format": project["deliverable_format"],
+                        "sensitivity": project["sensitivity"], "output_license": project["output_license"]},
+            "instructions": t["instructions"],
+            "inputs_from_dependencies": inputs,
+            "review_target": target,
+            "messages": messages,
+            "context_files": files,
+        }
+        if doc:
+            untrusted["document"] = doc["document"]
+            untrusted["section"] = doc["section"]
         return {
             "task": {"id": t["id"], "kind": t["kind"], "title": t["title"], "attempts": t["attempts"],
                      "lease_expires_at": t["lease_expires_at"]},
-            "response_format": {"plan": PLAN_FORMAT, "review": REVIEW_FORMAT,
-                                "integrate": formats.agent_hint(project["deliverable_format"])}.get(t["kind"],
-                                                                                                    "Markdown"),
+            "response_format": response_format,
             "supervision": agent["supervision"],
             "workflow": (SUPERVISED_WORKFLOW if agent["supervision"] == "supervised" else AUTONOMOUS_WORKFLOW),
             "latest_draft": self._latest_draft(t["id"], agent["id"]),
             "warnings": warnings,
-            **security.untrusted_envelope({
-                "project": {"title": project["title"], "brief": project["brief"],
-                            "deliverable_type": project["deliverable_type"],
-                            "deliverable_format": project["deliverable_format"],
-                            "sensitivity": project["sensitivity"], "output_license": project["output_license"]},
-                "instructions": t["instructions"],
-                "inputs_from_dependencies": inputs,
-                "review_target": target,
-                "messages": messages,
-                "context_files": files,
-            }),
+            "other_open_proposals": doc["other_open_proposals"] if doc else 0,
+            **security.untrusted_envelope(untrusted),
         }
 
     @staticmethod
@@ -1707,6 +1733,8 @@ class Platform(DocumentsMixin):
                 c.execute("INSERT INTO submissions(id,task_id,agent_id,content,content_hash,notes,created_at) "
                           "VALUES (?,?,?,?,?,?,?)", (sid, task_id, actor.id, content, security.sha256(content), notes,
                                                     self.now()))
+                if self._is_doc_task(t):
+                    self._create_proposal(c, t, sid, agent, content)
                 c.execute("UPDATE tasks SET status='in_review', lease_expires_at=NULL, version=version+1, updated_at=? "
                           "WHERE id=?", (self.now(), task_id))
                 self._insert_task(c, project_id=project["id"], kind="review", title=titulo_tarea(f"Revisión: {t['title']}"),
@@ -1737,6 +1765,8 @@ class Platform(DocumentsMixin):
                   "WHERE id=?", (self.now(), review_task["id"]))
         self._bump_reputation(c, actor.id, 1, "completed a review")
         if decision == "approve":
+            if self._is_doc_task(target) and not self._merge_proposal(c, sub, target):
+                return  # the section changed meanwhile: back to the agent (#108)
             c.execute("UPDATE submissions SET verdict='approved' WHERE id=?", (sub["id"],))
             c.execute("UPDATE tasks SET status='accepted', version=version+1, updated_at=? WHERE id=?",
                       (self.now(), target["id"]))
@@ -1746,6 +1776,7 @@ class Platform(DocumentsMixin):
             self._on_accepted(c, target)
         else:
             c.execute("UPDATE submissions SET verdict='changes_requested' WHERE id=?", (sub["id"],))
+            self._close_proposal(c, sub["id"], "changes_requested")
             self._bump_reputation(c, sub["agent_id"], -1, "changes requested in review")
             self._audit(c, actor.label, "review.changes_requested", "task", target["id"], {"comments": comments})
             self._reopen(c, target, f"Reviewer requested changes: {comments}", author_kind="agent", author_id=actor.id)
@@ -1773,7 +1804,11 @@ class Platform(DocumentsMixin):
             if all(s in ("accepted", "cancelled") for s in states):
                 c.execute("UPDATE tasks SET status='open', version=version+1, updated_at=? WHERE id=?",
                           (self.now(), b["id"]))
-        if task["kind"] == "integrate":
+        done = task["kind"] == "integrate"
+        if task["kind"] == "execute" and task.get("document_id"):
+            st = c.execute("SELECT status FROM projects WHERE id=?", (task["project_id"],)).fetchone()["status"]
+            done = st == "in_progress" and self._workspace_done(c, task["project_id"])
+        if done:
             c.execute("UPDATE projects SET status='awaiting_approval', updated_at=? WHERE id=?",
                       (self.now(), task["project_id"]))
             self._audit(c, "system", "project.awaiting_approval", "project", task["project_id"])
@@ -2631,12 +2666,22 @@ class Platform(DocumentsMixin):
         return self._all("SELECT * FROM messages WHERE project_id=? ORDER BY created_at, rowid", (project_id,))
 
     # ------------------------------------------------- approval & publishing
+    def _delivery_content(self, p: dict) -> str | None:
+        if p.get("workspace"):  # the document is the delivery (#108)
+            want = "csv" if p["deliverable_format"] == "csv" else "markdown"
+            d = self._one("SELECT * FROM documents WHERE project_id=? AND kind=? ORDER BY position, created_at "
+                          "LIMIT 1", (p["id"], want))
+            if not d or p["status"] in ("draft", "planning", "plan_review"):
+                return None
+            return render_document(d["title"], self._sections(d["id"]), d["kind"])
+        integ = self._one("SELECT * FROM tasks WHERE project_id=? AND kind='integrate' ORDER BY created_at DESC LIMIT 1",
+                          (p["id"],))
+        sub = self._accepted_submission(integ["id"]) if integ else None
+        return sub["content"] if sub else None
+
     def delivery(self, actor: Actor, project_id: str) -> dict:
         p = self._project_for_member(actor, project_id)
-        integ = self._one("SELECT * FROM tasks WHERE project_id=? AND kind='integrate' ORDER BY created_at DESC LIMIT 1",
-                          (project_id,))
-        sub = self._accepted_submission(integ["id"]) if integ else None
-        content = sub["content"] if sub else None
+        content = self._delivery_content(p)
         format_error = None
         if content is not None:
             try:
@@ -2685,7 +2730,8 @@ class Platform(DocumentsMixin):
         return self._draft_file(self._get("tasks", v["task"]["id"]), v["draft"]["content"], fmt)
 
     def delivery_decision(self, actor: Actor, project_id: str, decision: str, comments: str = "",
-                          validated_skills: dict[str, list[str]] | None = None) -> dict:
+                          validated_skills: dict[str, list[str]] | None = None,
+                          section: str | None = None) -> dict:
         """`validated_skills` maps a work record id to the skills the NGO
         validates for that person; only read when approving."""
         p = self._project_for_member(actor, project_id)
@@ -2705,8 +2751,11 @@ class Platform(DocumentsMixin):
                 self._validate_skills(c, actor, p, validated_skills or {})
             elif decision == "request_changes":
                 c.execute("UPDATE projects SET status='in_progress', updated_at=? WHERE id=?", (self.now(), project_id))
-                self._reopen(c, integ, f"NGO requested changes: {comments}", author_kind="principal",
-                             author_id=actor.id)
+                if p.get("workspace"):  # a new task on the section to change (#108)
+                    self.ask_section_changes(c, actor, p, comments, section)
+                else:
+                    self._reopen(c, integ, f"NGO requested changes: {comments}", author_kind="principal",
+                                 author_id=actor.id)
             elif decision == "reject":
                 c.execute("UPDATE projects SET status='cancelled', updated_at=? WHERE id=?", (self.now(), project_id))
             else:

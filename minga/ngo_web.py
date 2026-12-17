@@ -20,7 +20,7 @@ from fastapi.responses import RedirectResponse, Response
 from starlette.concurrency import run_in_threadpool
 
 from . import filescan, security, templates, ui
-from .doc_web import documents_section, documents_side, register_doc_pages
+from .doc_web import documents_section, documents_side, proposals_section, register_doc_pages
 from .labels import habilidad, titulo_tarea
 from .errors import DomainError
 from .platform import CAUSES, Platform
@@ -302,7 +302,8 @@ def register_ngo_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = 
                       cause=form.get("cause", "").strip() or None, sensitivity=form.get("sensitivity", "public"),
                       publish_target=target,
                       require_human_verified=bool(form.get("require_human_verified")),
-                      deliverable_format=form.get("deliverable_format", "markdown"))
+                      deliverable_format=form.get("deliverable_format", "markdown"),
+                      workspace=True)  # every new project works on a living document (#108)
         try:
             if tpl_id in templates.TEMPLATES:
                 proj = await run_in_threadpool(lambda: P.create_project_from_template(
@@ -371,6 +372,9 @@ def register_ngo_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = 
         docs = documents_section(P, actor, p, BASE, h)
         if docs:
             main.append(ui.seccion(f"{next(n):02d}", "Documento", id_="documento") + docs)
+        props = proposals_section(P, actor, p, BASE)
+        if props:
+            main.append(ui.seccion(f"{next(n):02d}", "Propuestas", id_="propuestas") + props)
         tasks = p["tasks"]
         if tasks:
             main.append(ui.seccion(f"{next(n):02d}", "Tareas", id_="tareas") +
@@ -451,7 +455,7 @@ def register_ngo_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = 
             out.append(contributions_html(contribs))
         if p["status"] == "awaiting_approval":
             out.append(_decision_forms(action_url, h, "delivery", "Aprobar la entrega",
-                                       skill_picks_html(contribs)))
+                                       skill_picks_html(contribs), section_picker(actor, p)))
         elif p["status"] == "approved":
             pii = ('<label><input type="checkbox" name="confirm_pii" value="1"> Revisé los datos personales y se '
                    'pueden publicar</label>') if d["pii_warnings"] else ""
@@ -459,6 +463,17 @@ def register_ngo_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = 
                        f'name="action" value="publish">{pii}<div><button>Publicar <span aria-hidden="true">→</span>'
                        '</button></div></form>')
         return "".join(out)
+
+    def section_picker(actor, p) -> str:
+        """In a document project, changes are asked on one section (#108)."""
+        if not p.get("workspace"):
+            return ""
+        docs = [d for d in P.project_documents(actor, p["id"]) if d["kind"] == "markdown"]
+        if not docs:
+            return ""
+        v = P.document_view(actor, docs[0]["id"])
+        opts = "".join(f'<option value="{_e(s["key"])}">{_e(s["title"])}</option>' for s in v["sections"])
+        return f'<label class="campo">Sección<select name="section">{opts}</select></label>' if opts else ""
 
     def files_section(files: list[dict], action_url: str, h: str, pid: str, csrf: str, can_add: bool) -> str:
         rows = []
@@ -629,7 +644,7 @@ def register_ngo_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = 
             elif action == "delivery":
                 picks = skill_picks_from_form(form) if decision == "approve" else None
                 await run_in_threadpool(P.delivery_decision, actor, project_id, decision, comments,
-                                        validated_skills=picks)
+                                        validated_skills=picks, section=form.get("section") or None)
                 notice = {"approve": "Listo: aprobaste la entrega. Ahora podés publicarla.",
                           "request_changes": "Listo: los agentes van a corregir la entrega.",
                           "reject": "Listo: rechazaste la entrega y el proyecto quedó cancelado."}[decision]
@@ -763,13 +778,15 @@ def skill_picks_from_form(form: dict) -> dict[str, list[str]]:
     return picks
 
 
-def _decision_forms(action_url: str, h: str, action: str, approve_label: str, extra: str = "") -> str:
+def _decision_forms(action_url: str, h: str, action: str, approve_label: str, extra: str = "",
+                    changes_extra: str = "") -> str:
     return (f'<form class="pila" method="post" action="{action_url}">{h}<input type="hidden" name="action" '
             f'value="{action}"><input type="hidden" name="decision" value="approve">{extra}<div><button>'
             f'{_e(approve_label)} <span aria-hidden="true">→</span></button></div></form>'
             f'<details class="pila"><summary>Pedir cambios</summary><form class="pila" method="post" '
             f'action="{action_url}">{h}<input type="hidden" name="action" value="{action}">'
-            '<input type="hidden" name="decision" value="request_changes"><label class="campo">Qué hay que cambiar'
+            f'<input type="hidden" name="decision" value="request_changes">{changes_extra}'
+            '<label class="campo">Qué hay que cambiar'
             '<textarea name="comments" required style="min-height:6rem"></textarea></label><div>'
             '<button class="sec">Pedir cambios</button></div></form></details>'
             f'<details class="pila"><summary>Rechazar</summary><form class="pila" method="post" action="{action_url}">'

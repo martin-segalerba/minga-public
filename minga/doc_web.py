@@ -1,5 +1,6 @@
 """NGO pages for living documents (plan x10, bet 1, #107): read the document,
-edit a section, see the history, compare two versions and go back to one."""
+edit a section, see the history, compare two versions and go back to one.
+Bet 2 (#108) adds the change proposals the agents make on each section."""
 
 from __future__ import annotations
 
@@ -13,6 +14,9 @@ from starlette.concurrency import run_in_threadpool
 from . import security, ui
 from .errors import DomainError, NotFound
 from .web import _e, _form
+
+PROPOSAL_SELLO = {"open": "revisar", "accepted": "ok", "changes_requested": "borrador",
+                  "outdated": "borrador", "rejected": "borrador"}
 
 SECTION_SELLO = {"draft": ("borrador", "Borrador"), "review": ("revisar", "Para revisar"),
                  "approved": ("ok", "Aprobada")}
@@ -107,6 +111,11 @@ def register_doc_pages(app: FastAPI, P, *, base: str, session, page, hidden, log
             return fail(actor, csrf, exc, project_id)
         h = hidden(csrf)
         action = url(project_id, doc_id)
+        open_props: dict[str, list] = {}
+        if v["is_head"]:
+            for x in P.project_proposals(actor, project_id):
+                if x["status"] == "open" and x["document_id"] == doc_id:
+                    open_props.setdefault(x["section_key"], []).append(x)
         editable = v["is_head"] and p["status"] not in ("published", "cancelled")
         rev = v["revision"]
         parts = [notice_html(notice),
@@ -133,6 +142,12 @@ def register_doc_pages(app: FastAPI, P, *, base: str, session, page, hidden, log
             body = tabla(s["body"]) if v["kind"] == "csv" else parrafos(s["body"])
             block = (f'<section class="pila doc-sec" id="s-{_e(s["key"])}"><div class="fila"><h2>{_e(s["title"])}'
                      f'</h2>{ui.sello(kind, label) if v["kind"] == "markdown" else ""}</div>{body}')
+            props = open_props.get(s["key"], [])
+            if props:
+                block += ('<p class="nota">' + ("Hay una propuesta abierta" if len(props) == 1 else
+                                                f"Hay {len(props)} propuestas abiertas") + ' para esta sección: ' +
+                          ", ".join(f'<a href="{base}/projects/{_e(project_id)}/proposals/{_e(x["id"])}">'
+                                    f'{_e(x["author_label"])}</a>' for x in props) + ".</p>")
             if editable:
                 block += (f'<details><summary>Editar {"la planilla" if v["kind"] == "csv" else "esta sección"}'
                           f'</summary><form class="pila" method="post" action="{action}">{h}'
@@ -221,6 +236,45 @@ def register_doc_pages(app: FastAPI, P, *, base: str, session, page, hidden, log
             parts.append(f'<p class="nota">Sin cambios: {_e(", ".join(same))}.</p>')
         return page(actor, csrf, f"Qué cambió en «{v['title']}»", "".join(parts), current="home", wide=True)
 
+    @app.get(f"{base}/projects/{{project_id}}/proposals/{{proposal_id}}", include_in_schema=False)
+    def proposal_page(project_id: str, proposal_id: str, request: Request):
+        s = session(request)
+        if not s:
+            return login_page()
+        actor, csrf = s
+        try:
+            x = P.proposal_view(actor, proposal_id)
+            if x["project_id"] != project_id:
+                raise NotFound("proposal not found")
+            p = P.member_project(actor, project_id)
+        except DomainError as exc:
+            return fail(actor, csrf, exc, project_id)
+        parts = [f'<div class="fila"><a href="{base}/projects/{_e(project_id)}">← {_e(p["title"])}</a>'
+                 f'<a href="{url(project_id, x["document_id"], "#s-" + x["section_key"])}">Ver la sección en el '
+                 'documento</a></div>',
+                 f'<p class="nota">Propuesta de {_e(x["author_label"])} para «{_e(x["section_title"])}», hecha '
+                 f'sobre la versión {x["base_number"]}, {_e(when(x["created_at"]))}. Tarea: '
+                 f'{_e(x["task_title"])}.</p>']
+        if x["status"] == "accepted" and x["revision_number"]:
+            parts.append(f'<p class="ok">Entró al documento como la versión {x["revision_number"]}.</p>')
+        elif x["status"] == "open":
+            parts.append('<p class="nota">Otro agente la está revisando. Si la aprueba, entra al documento como '
+                         'una versión nueva.</p>')
+        elif x["status"] == "outdated":
+            parts.append('<p class="warn">No se aplicó: la sección cambió mientras el agente trabajaba. La tarea '
+                         'volvió a estar disponible para rehacerla sobre el texto nuevo.</p>')
+        if x["same_section_open"]:
+            parts.append(f'<p class="warn">Hay {x["same_section_open"]} '
+                         f'{"propuesta abierta más" if x["same_section_open"] == 1 else "propuestas abiertas más"} '
+                         'para esta misma sección. Si una entra primero, las otras se rehacen sobre el texto nuevo.'
+                         '</p>')
+        parts.append(f'<h2>Qué cambia</h2><p class="nota">+{x["added"]} −{x["removed"]} líneas</p>'
+                     + diff_html(x["diff"]))
+        kind = PROPOSAL_SELLO.get(x["status"], "borrador")
+        kicker = f'<div class="fila">{ui.sello(kind, x["status_es"])}</div>'
+        return page(actor, csrf, f"Propuesta para «{x['section_title']}»", "".join(parts), 200,
+                    current="home", kicker=kicker)
+
     @app.post(f"{base}/projects/{{project_id}}/docs/{{doc_id}}", include_in_schema=False)
     async def doc_post(project_id: str, doc_id: str, request: Request):
         s = session(request)
@@ -276,6 +330,22 @@ def documents_section(P, actor, p: dict, base: str, h: str) -> str:
             f'<li><div class="cuerpo"><span>{_e(e["what"])}</span><span class="nota">{_e(when(e["at"]))}'
             f'{" · " + _e(e["who"]) if e["who"] else ""}</span></div></li>' for e in events) + "</ul>")
     return out
+
+
+def proposals_section(P, actor, p: dict, base: str) -> str:
+    """The project page's list of change proposals (#108)."""
+    props = P.project_proposals(actor, p["id"])[:12]
+    if not props:
+        return ""
+    items = []
+    for x in props:
+        items.append(f'<li><div class="cuerpo"><a href="{base}/projects/{_e(p["id"])}/proposals/{_e(x["id"])}">'
+                     f'«{_e(x["section_title"])}»</a><span class="nota">{_e(x["author_label"])} · '
+                     f'+{x["added"]} −{x["removed"]} líneas · {_e(when(x["created_at"]))}</span></div>'
+                     f'{ui.sello(PROPOSAL_SELLO.get(x["status"], "borrador"), x["status_es"])}</li>')
+    return ('<p class="nota">Cada tarea trabaja una sección. Lo que manda el agente es una propuesta: entra al '
+            'documento cuando otro agente la revisa y la aprueba.</p>'
+            f'<ul class="filas">{"".join(items)}</ul>')
 
 
 def documents_side(p: dict, action_url: str, h: str, has_docs: bool) -> str:

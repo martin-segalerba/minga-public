@@ -576,6 +576,34 @@ def _documents(conn: sqlite3.Connection) -> None:
         UNIQUE (document_id, number))""")
 
 
+def _proposals(conn: sqlite3.Connection) -> None:
+    # Change proposals (plan x10, bet 2, #108): in a document project a task
+    # works on one section and what the agent hands in is a proposal for it.
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(tasks)")}
+    if "document_id" not in cols:
+        conn.execute("ALTER TABLE tasks ADD COLUMN document_id TEXT")
+    if "section_key" not in cols:
+        conn.execute("ALTER TABLE tasks ADD COLUMN section_key TEXT")
+    conn.execute("""CREATE TABLE IF NOT EXISTS doc_proposals (
+        id TEXT PRIMARY KEY,
+        document_id TEXT NOT NULL REFERENCES documents(id),
+        project_id TEXT NOT NULL REFERENCES projects(id),
+        task_id TEXT NOT NULL REFERENCES tasks(id),
+        submission_id TEXT NOT NULL UNIQUE,
+        section_key TEXT NOT NULL,
+        base_number INTEGER NOT NULL,
+        body TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'open'
+            CHECK (status IN ('open','accepted','changes_requested','outdated','rejected')),
+        agent_id TEXT,
+        author_label TEXT NOT NULL,
+        revision_number INTEGER,
+        created_at TEXT NOT NULL,
+        decided_at TEXT)""")
+    conn.execute("CREATE INDEX IF NOT EXISTS doc_proposals_doc ON doc_proposals(document_id, section_key)")
+    conn.execute("CREATE INDEX IF NOT EXISTS doc_proposals_project ON doc_proposals(project_id)")
+
+
 MIGRATIONS: list[tuple[int, str, Callable[[sqlite3.Connection], None]]] = [
     (1, "baseline schema", _baseline),
     (2, "submissions.approval_channel (web approval, #25)",
@@ -597,6 +625,7 @@ MIGRATIONS: list[tuple[int, str, Callable[[sqlite3.Connection], None]]] = [
     (17, "volunteer certificates (#84)", _certificates),
     (18, "no money: volunteers, no USD caps or costs (#90)", _no_money),
     (19, "living documents with history (#107)", _documents),
+    (20, "change proposals instead of deliveries (#108)", _proposals),
 ]
 
 LATEST_VERSION = MIGRATIONS[-1][0]

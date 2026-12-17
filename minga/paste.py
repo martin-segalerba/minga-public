@@ -47,10 +47,17 @@ def build_request(ctx: dict, organization: str, feedback: list[str]) -> str:
         _data("Lo que pide la ONG", proj["brief"]),
         _data("Instrucciones de la tarea", u["instructions"]),
     ]
+    if u.get("section"):  # a document project: the agent proposes the new text of one section (#108)
+        parts.append(_data("El documento completo, como está ahora", u["document"]["text"]))
+        parts.append(_data(f"La sección que trabajás: {u['section']['title']}",
+                           u["section"]["body"] or "(todavía vacía)"))
     for i, dep in enumerate(u.get("inputs_from_dependencies") or [], 1):
         parts.append(_data(f"Trabajo previo {i}: {dep['task_title']}", dep["content"]))
     if u.get("review_target"):
         t = u["review_target"]
+        if "section_before" in t:
+            parts.append(_data(f"Lo que decía la sección «{t['section_title']}» antes",
+                               t["section_before"] or "(estaba vacía)"))
         parts.append(_data(f"Trabajo a revisar: {t['task_title']}", t["submission"]))
     for f in u.get("context_files") or []:
         parts.append(_data(f"Archivo de la ONG: {f['filename']}", f["text"]))
