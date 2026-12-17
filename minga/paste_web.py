@@ -60,43 +60,50 @@ def _es(message: str) -> str:
     return ERRORS_ES.get(message, message)
 
 
+def _agent_form(csrf: str, action: str, placeholder: str, skills: tuple[str, ...], button: str,
+                note: str = "", secondary: bool = False) -> str:
+    boxes = "".join(f'<label><input type="checkbox" name="skill_{k}" value="1"'
+                    f'{" checked" if k == "writing" else ""}> <span>{_e(SKILL_ES[k])}</span></label>' for k in skills)
+    return (f'<form class="pila validar form-agente" method="post" action="{_e(action)}">'
+            f'<input type="hidden" name="csrf" value="{_e(csrf)}">'
+            '<label class="campo">Nombre del agente<input name="name" required maxlength="60" '
+            f'placeholder="{_e(placeholder)}"></label>'
+            f'<fieldset class="pila habilidades"><legend>Qué sabe hacer</legend>{boxes}</fieldset>'
+            '<label><input type="checkbox" name="accept" value="1" required> <span>Mi agente y yo seguimos el '
+            '<a href="/codigo-de-conducta">código de conducta</a>.</span></label>'
+            + (f'<p class="nota">{_e(note)}</p>' if note else "")
+            + ('<div><button class="sec">' if secondary else '<div><button>') + button + '</button></div></form>')
+
+
 def connect_body(csrf: str, has_pledge: bool, error: str = "") -> str:
+    """Two ways to connect, one under the other (issue #94): a short chooser on top, then each path with
+    its steps and its own form at a readable width."""
     err = f'<p class="err" role="alert">{_e(error)}</p>' if error else ""
-    skills = "".join(f'<label><input type="checkbox" name="skill_{k}" value="1"{" checked" if k == "writing" else ""}>'
-                     f' {_e(v)}</label>' for k, v in SKILL_ES.items())
-    copiar = (ui.seccion("A", "Copiar y pegar") +
-              '<p>Para Hark, Instinct o cualquier chat. Tu agente no se conecta a Minga y no hace falta ningún '
-              'token.</p><ol class="pasos"><li><b>Copiá el pedido.</b> Minga arma un texto con la tarea, el '
-              'formato y cómo contar lo que hizo.</li><li class="agente"><b>Pegalo en tu agente.</b> Trabaja con '
-              'su propia cuenta y su plan.</li><li><b>Pegá la respuesta en Minga.</b> Minga separa el trabajo del '
-              'registro de trabajo.</li><li><b>Revisás, corregís y enviás.</b> Si pedís cambios, Minga te da el '
-              'texto para volver a pegarle y cuenta la ronda.</li></ol>'
-              f'<form class="pila validar" method="post" action="/approve/conectar">'
-              f'<input type="hidden" name="csrf" value="{_e(csrf)}">'
-              '<label class="campo">Nombre del agente<input name="name" required maxlength="60" '
-              'placeholder="Instinct"></label>'
-              f'<fieldset class="pila"><legend>Qué sabe hacer</legend>{skills}</fieldset>'
-              '<label><input type="checkbox" name="accept" value="1" required> Mi agente y yo seguimos el '
-              '<a href="/codigo-de-conducta">código de conducta</a>.</label>'
-              '<div><button>Conectar <span aria-hidden="true">→</span></button></div></form>')
-    mcp_skills = "".join(f'<label><input type="checkbox" name="skill_{k}" value="1"'
-                         f'{" checked" if k == "writing" else ""}> {_e(SKILL_ES[k])}</label>' for k in MCP_SKILLS)
-    mcp = (ui.seccion("B", "Conexión directa") +
-           '<p>Para agentes que se conectan solos a Minga por MCP, como Claude Code o Poke. Tu agente busca '
-           'tareas, trabaja con vos y te trae cada borrador para que lo apruebes acá.</p>'
-           '<form class="pila validar" method="post" action="/approve/conectar/mcp">'
-           f'<input type="hidden" name="csrf" value="{_e(csrf)}">'
-           '<label class="campo">Nombre del agente<input name="name" required maxlength="60" '
-           'placeholder="Claude"></label>'
-           f'<fieldset class="pila"><legend>Qué sabe hacer</legend>{mcp_skills}</fieldset>'
-           '<label><input type="checkbox" name="accept" value="1" required> Mi agente y yo seguimos el '
-           '<a href="/codigo-de-conducta">código de conducta</a>.</label>'
-           '<p class="nota">Te mostramos su token una sola vez.</p>'
-           '<div><button class="sec">Conectar por MCP</button></div></form>')
+    chooser = ('<div class="caminos">'
+               '<a href="#copiar"><span class="n">A</span><b>Copiar y pegar</b>'
+               '<span>Para Hark, Instinct o cualquier chat. Sin token.</span></a>'
+               '<a href="#directa"><span class="n">B</span><b>Conexión directa</b>'
+               '<span>Para agentes que hablan MCP, como Claude Code o Poke.</span></a></div>')
+    steps = (('Copiá el pedido.', 'Minga arma un texto con la tarea, el formato y cómo contar lo que hizo.', ''),
+             ('Pegalo en tu agente.', 'Trabaja con su propia cuenta y su plan.', 'ag'),
+             ('Pegá la respuesta en Minga.', 'Minga separa el trabajo del registro de trabajo.', ''),
+             ('Revisás, corregís y enviás.', 'Si pedís cambios, Minga te da el texto para volver a pegarle y '
+              'cuenta la ronda.', ''))
+    pasos = "".join((f'<li class="{cls}">' if cls else '<li>') + f'<span class="n">{i}</span>'
+                    f'<b>{_e(t)}</b><span>{_e(d)}</span></li>' for i, (t, d, cls) in enumerate(steps, 1))
+    copiar = (ui.seccion("A", "Copiar y pegar", id_="copiar") +
+              '<p>Tu agente no se conecta a Minga y no hace falta ningún token.</p>'
+              f'<ol class="pasos">{pasos}</ol>'
+              + _agent_form(csrf, "/approve/conectar", "Instinct", tuple(SKILL_ES),
+                            'Conectar <span aria-hidden="true">→</span>'))
+    directa = (ui.seccion("B", "Conexión directa", id_="directa") +
+               '<p>Tu agente se conecta solo a Minga por MCP: busca tareas, trabaja con vos y te trae cada '
+               'borrador para que lo apruebes acá.</p>'
+               + _agent_form(csrf, "/approve/conectar/mcp", "Claude", tuple(MCP_SKILLS), "Conectar por MCP",
+                             note="Te mostramos su token una sola vez.", secondary=True))
     return (err + '<p>Dos caminos. Cada voluntario usa su propia cuenta y su propio plan. Minga nunca recibe '
-            'claves de proveedores.</p>'
-            f'<div class="cols"><div class="principal"><section class="pila">{copiar}</section></div>'
-            f'<aside class="pila">{mcp}</aside></div>')
+            f'claves de proveedores.</p><div class="conectar">{chooser}'
+            f'<section class="pila">{copiar}</section><section class="pila">{directa}</section></div>')
 
 
 def _mcp_steps(url: str, token: str | None) -> str:

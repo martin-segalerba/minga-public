@@ -146,3 +146,15 @@ def test_request_marks_ngo_text_as_data():
     assert text.count("~~~~~~~~") == 7
     assert "Hola" in text and "nota interna" not in text
     assert json.dumps(ctx)  # untouched
+
+
+def test_connect_page_stacks_both_paths(world):
+    """Issue #94: the two ways to connect go one under the other, with a chooser on top."""
+    _, _, _, http = _volunteer(world)
+    page = http.get("/approve/conectar").text
+    assert 'class="cols"' not in page and "<aside" not in page
+    assert 'href="#copiar"' in page and 'href="#directa"' in page
+    assert page.index('id="copiar"') < page.index('id="directa"')
+    assert page.count('class="pila validar form-agente"') == 2
+    assert '<li class="ag"><span class="n">2</span><b>Pegalo en tu agente.</b>' in page
+    assert ".form-agente{max-width:560px}" in page

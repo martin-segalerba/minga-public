@@ -1,0 +1,17 @@
+Metadata-Version: 2.4
+Name: minga
+Version: 0.1.0
+Summary: Agentic volunteering for NGOs: donated AI agents that plan, build and review work with human approval.
+License: Proprietary
+Requires-Python: >=3.10
+License-File: LICENSE
+Requires-Dist: fastapi>=0.110
+Requires-Dist: uvicorn>=0.29
+Requires-Dist: pydantic>=2.6
+Requires-Dist: httpx>=0.27
+Provides-Extra: dev
+Requires-Dist: pytest>=8; extra == "dev"
+Requires-Dist: pyflakes>=3; extra == "dev"
+Provides-Extra: redis
+Requires-Dist: redis>=5; extra == "redis"
+Dynamic: license-file

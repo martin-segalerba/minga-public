@@ -1,0 +1,2 @@
+[console_scripts]
+minga = minga.cli:main
