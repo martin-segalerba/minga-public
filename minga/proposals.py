@@ -149,7 +149,7 @@ class ProposalsMixin:
         sec = next(s for s in sections if s["key"] == key)
         sec["body"] = prop["body"]
         author = {"label": prop["author_label"], "agent_id": prop["agent_id"], "principal_id": None}
-        rev = self._commit(c, doc_id, sections, f"Propuesta de «{target['title']}» en «{sec['title']}»", author,
+        rev = self._commit(c, doc_id, sections, _proposal_message(target['title'], sec['title']), author,
                            verified_by=sub.get("verified_by"), proposal_id=prop["id"])
         c.execute("UPDATE doc_proposals SET status='accepted', revision_number=?, decided_at=?, decided_by=? "
                   "WHERE id=?", (rev["number"], self.now(), decided_by, prop["id"]))
@@ -429,3 +429,10 @@ class ProposalsMixin:
             self._set_section_status(c, doc_id, key, status)
             self._audit(c, actor.label, "section.status", "document", doc_id, {"section": key, "status": status})
         return {"section": key, "status": status}
+
+
+def _proposal_message(task_title: str, section_title: str) -> str:
+    """Version note for an accepted proposal. The task is usually named after its section, so say it once."""
+    if task_title.strip().casefold() == section_title.strip().casefold():
+        return f"Propuesta para «{section_title}»"
+    return f"Propuesta para «{section_title}» (tarea «{task_title}»)"

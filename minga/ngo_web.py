@@ -22,7 +22,7 @@ from fastapi.responses import RedirectResponse, Response
 from starlette.concurrency import run_in_threadpool
 
 from . import filescan, security, templates, ui
-from .doc_web import documents_section, documents_side, proposals_section, register_doc_pages
+from .doc_web import documents_section, documents_side, proposals_section, register_doc_pages, when
 from .labels import habilidad, titulo_tarea
 from .errors import DomainError
 from .platform import CAUSES, Platform
@@ -405,7 +405,7 @@ def register_ngo_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = 
             main.append(ui.seccion(f"{next(n):02d}", "Publicaciones") + '<ul class="filas">' + "".join(
                 f'<li><div class="cuerpo"><span>{_e(TARGETS.get(x["target"], x["target"]))}</span>'
                 f'{_publication_where(x, project_id)}</div>'
-                f'<span class="nota">{_e(x["created_at"][:16].replace("T", " "))}</span></li>' for x in pubs)
+                f'<span class="nota">{_e(when(x["created_at"]))}</span></li>' for x in pubs)
                 + "</ul>")
         side = [ui.seccion("·", "Pedido", small=True) +
                 ui.dato("Tipo", TYPES.get(p.get("deliverable_type"), p.get("deliverable_type") or "")) +
@@ -576,7 +576,7 @@ def register_ngo_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = 
             mark = ui.sello("revisar", "Espera tu respuesta") if m["id"] in waiting else ""
             rows.append(f'<li id="m-{_e(m["id"])}"><div class="cuerpo"><div class="fila">{who}<b>{_e(label)}</b>'
                         f'<span class="nota">{_e(MESSAGE_KIND.get(m["kind"], m["kind"]))}{to} · '
-                        f'{_e(m["created_at"][:16].replace("T", " "))}</span>{mark}</div>'
+                        f'{_e(when(m["created_at"]))}</span>{mark}</div>'
                         f'<pre{" class=agente" if agent else ""}>{_e(m["body"])}</pre>{report}</div></li>')
         reply_to = ""
         if questions:

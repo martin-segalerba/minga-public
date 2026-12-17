@@ -52,6 +52,12 @@ def error_es(message: str) -> str:
     return ERRORS_ES.get(message, message)
 
 
+def _sentence(text: str) -> str:
+    """Close a version note with a period so the next sentence doesn't run into it."""
+    text = (text or "").strip()
+    return text if not text or text[-1] in ".!?…" else text + "."
+
+
 def when(iso: str) -> str:
     return f"{ui.fecha(iso)} {iso[11:16]}" if iso else ""
 
@@ -298,7 +304,7 @@ def register_doc_pages(app: FastAPI, P, *, base: str, session, page, hidden, log
                  f'<a href="{url(project_id, doc_id, "/history")}">Historial ({v["head_number"]} '
                  f'{"versión" if v["head_number"] == 1 else "versiones"})</a></div>',
                  f'<p class="nota">Versión {rev["number"]}, {_e(when(rev["created_at"]))}, por '
-                 f'{_e(rev["author_label"])}: {_e(rev["message"])}'
+                 f'{_e(rev["author_label"])}: {_e(_sentence(rev["message"]))}'
                  + (' Pasá el mouse por un párrafo, o tocalo, para ver quién lo escribió.' if blame else '')
                  + '</p>']
         if not v["is_head"]:

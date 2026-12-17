@@ -125,6 +125,7 @@ CSS = (
     # Progress band.
     ".faja{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));"
     "gap:4px}"
+    ".hilos{list-style:none;padding:0}.hilos li{margin:0}"
     ".faja li{margin:0;display:flex;flex-direction:column;gap:8px;min-width:0;font-size:13px;font-weight:600}"
     ".faja li::before{content:'';height:18px;display:block}"
     f".faja .hecho::before{{background:repeating-linear-gradient(135deg,{MONTE} 0 6px,{MONTE_OSC} 6px 12px);"

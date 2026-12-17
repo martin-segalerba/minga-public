@@ -112,3 +112,28 @@ def test_living_document_example(world):
     assert p.tasks_waiting_answer(ngo) == {proj["id"]: 1}
     assert p.db.conn.execute("SELECT COUNT(*) FROM tasks WHERE status='claimed' AND lease_expires_at<?",
                              (p.now(),)).fetchone()[0] == 0
+
+
+def test_room_and_document_read_well(world):
+    """#122: thread tabs without bullets, room dates like the rest of the
+    site, and a version note that says the section once and ends in a period."""
+    import re
+    from minga.demo_data import WORKSPACE_MARKER
+    from minga.proposals import _proposal_message
+    assert _proposal_message("Qué hicimos", "Qué hicimos") == "Propuesta para «Qué hicimos»"
+    assert _proposal_message("Cifras", "Números del año") == "Propuesta para «Números del año» (tarea «Cifras»)"
+    p = world.p
+    res = seed(p)
+    x = next(v for v in res["logins"] if "Las Acacias" in v["name"])
+    http = TestClient(create_app(p, cookie_secure=False))
+    assert http.post("/ngo/login", data={"login": x["login"], "password": x["password"], "code": ""},
+                     follow_redirects=False).status_code in (302, 303)
+    pid = p._one("SELECT id FROM projects WHERE title=?", (WORKSPACE_MARKER,))["id"]
+    doc = p._one("SELECT id FROM documents WHERE project_id=?", (pid,))["id"]
+    sala = http.get(f"/ngo/projects/{pid}/sala?hilo={doc}:agradecimientos").text
+    assert re.search(r"Pregunta · \d{1,2} [a-z]{3} \d\d:\d\d", sala)
+    assert not re.search(r"Pregunta · \d{4}-\d\d-\d\d", sala)
+    assert 'class="fila hilos"' in sala
+    page = http.get(f"/ngo/projects/{pid}/docs/{doc}").text
+    assert "Propuesta para «Qué hicimos». Pasá el mouse" in page
+    assert "» en «" not in page
