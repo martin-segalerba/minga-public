@@ -12,3 +12,4 @@ data/
 
 # Allowlist local del sandbox del runner (copiala del .example)
 examples/sandbox/allowlist.txt
+*.egg-info/
