@@ -41,12 +41,12 @@ def _volunteer(world):
     _, member = world.org()
     proj = world.manual_project(member, tasks=[{"key": "a", "title": "Escribir la guía", "instructions":
                                                  "Escribila corta", "skills": ["writing"]}])
-    _, vtoken = world.p.register_donor("Voluntaria", "vol@example.org")
+    _, vtoken = world.p.register_volunteer("Voluntaria", "vol@example.org")
     vol = world.p.authenticate(vtoken)
     world.p.enroll_web_approval(vol, PASSWORD)
     http = _browser(world)
     _login(http, "vol@example.org")
-    web = world.p.web_authenticate(http.cookies.get("minga_web"), "donor")[0]
+    web = world.p.web_authenticate(http.cookies.get("minga_web"), "volunteer")[0]
     return proj, vol, web, http
 
 
@@ -54,13 +54,13 @@ def test_whole_round_trip_in_the_browser(world):
     proj, vol, web, http = _volunteer(world)
     page = http.get("/approve/conectar")
     assert page.status_code == 200 and "<script" not in page.text and "Copiar y pegar" in page.text
-    assert 'name="monthly_cap_usd"' in page.text  # no pledge yet
+    assert "monthly_cap_usd" not in page.text and "USD" not in page.text and "donás" not in page.text
     r = http.post("/approve/conectar", data={"csrf": _csrf(page.text), "name": "Instinct", "skill_writing": "1",
-                                             "monthly_cap_usd": "15", "accept": "1"})
+                                             "accept": "1"})
     assert r.status_code == 200 and "Instinct: copiar y pegar" in r.text and "Escribir la guía" in r.text
     agent = world.p.volunteer_agents(web)[0]
     assert agent["connection"] == "paste" and agent["supervision"] == "supervised"
-    assert agent["pledge"]["monthly_cap_usd"] == 15
+    assert agent["pledge"]["status"] == "active"
 
     task_id = world.p.project_view(proj["id"])["tasks"][0]["id"]
     r = http.post(f"/approve/agentes/{agent['id']}", data={"csrf": _csrf(r.text), "task_id": task_id})

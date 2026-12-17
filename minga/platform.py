@@ -1,5 +1,5 @@
-"""Domain core. Every state change goes through this class so that rules,
-budgets and the audit log are enforced in one place, whatever the transport
+"""Domain core. Every state change goes through this class so that rules
+and the audit log are enforced in one place, whatever the transport
 (HTTP API, MCP bridge, CLI).
 """
 from __future__ import annotations
@@ -43,8 +43,8 @@ ROLE_SKILL = {"plan": "planning", "review": "review", "integrate": "integration"
 
 PLAN_FORMAT = (
     'Respond with JSON only: {"tasks": [{"key": "t1", "title": "...", '
-    '"instructions": "...", "skills": ["writing"], "depends_on": [], '
-    '"estimate_usd": 1.0}]}. Keys must be unique; depends_on lists keys of '
+    '"instructions": "...", "skills": ["writing"], "depends_on": []}]}. '
+    'Keys must be unique; depends_on lists keys of '
     "earlier tasks; 1 to 12 tasks; keep each task completable by one agent."
 )
 SUPERVISED_WORKFLOW = (
@@ -54,7 +54,7 @@ SUPERVISED_WORKFLOW = (
     "worked with your volunteer and what they had you correct, and the skills used. You cannot submit: "
     "your volunteer verifies and submits (in MCP, call minga_request_volunteer_approval)."
 )
-AUTONOMOUS_WORKFLOW = "Do the work, report usage, save your work record (save_work_record), then submit."
+AUTONOMOUS_WORKFLOW = "Do the work, save your work record (save_work_record), then submit."
 # Work record and validated skills (#77)
 WORK_RECORD_FIELD_MAX = 2000
 WORK_RECORD_MAX_SKILLS = 8
@@ -149,7 +149,7 @@ def _row(r) -> dict | None:
 
 @dataclass
 class Actor:
-    kind: str  # admin | ngo_member | donor | agent
+    kind: str  # admin | ngo_member | volunteer | agent
     id: str
     org_id: str | None = None
     operator_id: str | None = None
@@ -292,7 +292,7 @@ class Platform:
         p = self._get("principals", actor.id)
         return {"email": p["email"], "status": p["notify_email"], "events": {
             "ngo_member": ["plan_ready", "delivery_ready", "task_escalated", "agent_question"],
-            "donor": ["approval_requested", "agent_connected"], "admin": ["org_pending", "report_filed"]}.get(p["kind"], [])}
+            "volunteer": ["approval_requested", "agent_connected"], "admin": ["org_pending", "report_filed"]}.get(p["kind"], [])}
 
     def set_email_notifications(self, actor: Actor, enabled: bool) -> dict:
         """Turning mail on sends a code to the registered address (double
@@ -571,8 +571,8 @@ class Platform:
             self._audit(c, actor_label, "principal.created", "principal", pid, {"kind": kind})
         return self._get("principals", pid), token
 
-    def register_donor(self, name: str, email: str | None) -> tuple[dict, str]:
-        return self._create_principal("donor", name, email, None, actor_label="self")
+    def register_volunteer(self, name: str, email: str | None) -> tuple[dict, str]:
+        return self._create_principal("volunteer", name, email, None, actor_label="self")
 
     def add_ngo_member(self, actor: Actor, org_id: str, name: str, email: str | None) -> tuple[dict, str]:
         if not (actor.kind == "admin" or (actor.kind == "ngo_member" and actor.org_id == org_id)):
@@ -650,7 +650,7 @@ class Platform:
             security.hash_password(password)
             with self.db.tx() as c:
                 self._enqueue(c, existing, "signup_exists", existing["id"],
-                              link=f"{self.mail.base_url}{'/approve' if kind == 'donor' else '/ngo'}")
+                              link=f"{self.mail.base_url}{'/approve' if kind == 'volunteer' else '/ngo'}")
                 self._audit(c, "self", "signup.duplicate_email", "principal", existing["id"])
             return {"signup": _id(), "email": email}
         with self.db.tx() as c:
@@ -674,11 +674,11 @@ class Platform:
             pid = _id()
             c.execute("INSERT INTO principals(id,kind,name,email,org_id,token_hash,created_at,token_expires_at,"
                       "signup_state,conduct_accepted_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
-                      (pid, "donor", name.strip(), email, None, security.hash_token(security.new_token("mng")),
+                      (pid, "volunteer", name.strip(), email, None, security.hash_token(security.new_token("mng")),
                        self.now(), self._expires(self.token_ttl_days), "pending", self.now()))
-            self._audit(c, "self", "principal.created", "principal", pid, {"kind": "donor", "via": "web"})
+            self._audit(c, "self", "principal.created", "principal", pid, {"kind": "volunteer", "via": "web"})
             return pid
-        return self._signup("donor", email, password, create)
+        return self._signup("volunteer", email, password, create)
 
     def signup_organization(self, *, org_name: str, country: str, legal_id: str | None, website: str | None,
                             contact_name: str, email: str, password: str, ip: str = "unknown") -> dict:
@@ -729,7 +729,7 @@ class Platform:
                                 {"name": org["name"], "country": org["country"], "via": "web"})
         if not ok:
             raise Forbidden("wrong code")
-        return {"login": p["email"], "kind": p["kind"], "path": "/approve" if p["kind"] == "donor" else "/ngo"}
+        return {"login": p["email"], "kind": p["kind"], "path": "/approve" if p["kind"] == "volunteer" else "/ngo"}
 
     def resend_signup_code(self, signup_id: str) -> dict:
         p = self.db.conn.execute("SELECT * FROM principals WHERE id=?", (signup_id or "",)).fetchone()
@@ -829,30 +829,27 @@ class Platform:
         return self._all("SELECT * FROM organizations ORDER BY created_at")
 
     # ---------------------------------------------------------------- pledges
-    def create_pledge(self, actor: Actor, *, provider: str, monthly_cap_usd: float, per_task_cap_usd: float,
-                      causes=None, org_allowlist=None) -> dict:
-        """A pledge is a donor's promise to spend their OWN provider credits,
-        running their own agent on their own machine. Minga never receives,
-        stores or uses a provider API key: donating keys is not allowed."""
-        self._require(actor, "donor")
-        if monthly_cap_usd <= 0 or per_task_cap_usd <= 0 or per_task_cap_usd > monthly_cap_usd:
-            raise Invalid("caps must be > 0 and per-task cap <= monthly cap")
+    def create_pledge(self, actor: Actor, *, provider: str, causes=None, org_allowlist=None) -> dict:
+        """A pledge is a volunteer's commitment to take tasks with their own
+        agent, on their own account and plan, for the causes they choose.
+        Minga handles no money and never receives, stores or uses a provider
+        API key."""
+        self._require(actor, "volunteer")
         leaks = security.scan_for_secrets(" ".join([provider, *(causes or []), *(org_allowlist or [])]))
         if leaks:
             raise Invalid("Minga never accepts API keys: keep yours on your machine")
         pid = _id()
         with self.db.tx() as c:
-            c.execute("INSERT INTO pledges(id,donor_id,provider,monthly_cap_usd,per_task_cap_usd,causes,"
-                      "org_allowlist,created_at) VALUES (?,?,?,?,?,?,?,?)",
-                      (pid, actor.id, provider, monthly_cap_usd, per_task_cap_usd, json.dumps(causes or []),
-                       json.dumps(org_allowlist or []), self.now()))
-            self._audit(c, actor.label, "pledge.created", "pledge", pid,
-                        {"provider": provider, "monthly_cap_usd": monthly_cap_usd})
+            c.execute("INSERT INTO pledges(id,volunteer_id,provider,causes,org_allowlist,created_at) "
+                      "VALUES (?,?,?,?,?,?)",
+                      (pid, actor.id, provider, json.dumps(causes or []), json.dumps(org_allowlist or []),
+                       self.now()))
+            self._audit(c, actor.label, "pledge.created", "pledge", pid, {"provider": provider})
         return self.pledge_view(pid)
 
     def set_pledge_status(self, actor: Actor, pledge_id: str, status: str) -> dict:
         p = self._get("pledges", pledge_id)
-        if actor.kind != "admin" and not (actor.kind == "donor" and p["donor_id"] == actor.id):
+        if actor.kind != "admin" and not (actor.kind == "volunteer" and p["volunteer_id"] == actor.id):
             raise Forbidden("not your pledge")
         if status not in {"active", "paused", "revoked"}:
             raise Invalid("bad status")
@@ -861,40 +858,23 @@ class Platform:
             self._audit(c, actor.label, f"pledge.{status}", "pledge", pledge_id)
         return self.pledge_view(pledge_id)
 
-    def _month_start(self) -> str:
-        n = self.clock()
-        return _iso(n.replace(day=1, hour=0, minute=0, second=0, microsecond=0))
-
-    def pledge_spent_month(self, pledge_id: str) -> float:
-        r = self.db.conn.execute("SELECT COALESCE(SUM(cost_usd),0) s FROM usage WHERE pledge_id=? AND created_at>=?",
-                                 (pledge_id, self._month_start())).fetchone()
-        return float(r["s"])
-
-    def project_spent(self, project_id: str) -> float:
-        r = self.db.conn.execute("SELECT COALESCE(SUM(cost_usd),0) s FROM usage WHERE project_id=?",
-                                 (project_id,)).fetchone()
-        return float(r["s"])
-
     def pledge_view(self, pledge_id: str) -> dict:
-        p = self._get("pledges", pledge_id)
-        p["spent_this_month_usd"] = round(self.pledge_spent_month(pledge_id), 4)
-        p["remaining_this_month_usd"] = round(p["monthly_cap_usd"] - p["spent_this_month_usd"], 4)
-        return p
+        return self._get("pledges", pledge_id)
 
     # ----------------------------------------------------------------- agents
     def register_agent(self, actor: Actor, *, pledge_id: str, name: str, capabilities: list[str],
                        model: str | None = None, max_concurrent: int = 1,
                        accept_code_of_conduct: bool = False, accept_dpa: bool = False,
                        supervision: str = "supervised") -> tuple[dict, str]:
-        self._require(actor, "donor")
+        self._require(actor, "volunteer")
         if supervision not in {"supervised", "autonomous"}:
             raise Invalid("supervision must be supervised or autonomous")
         if supervision == "autonomous" and self.web_approval_enabled(actor.id) and actor.channel != "web":
             raise Forbidden("web approval is on for your account, so an API token cannot register an autonomous "
                             "agent (it could submit without you). Ask an admin to turn web approval off first.")
         p = self._get("pledges", pledge_id)
-        if p["donor_id"] != actor.id:
-            raise Forbidden("pledge belongs to another donor")
+        if p["volunteer_id"] != actor.id:
+            raise Forbidden("pledge belongs to another volunteer")
         if not accept_code_of_conduct:
             raise Invalid("the operator must accept the agent code of conduct (docs/code-of-conduct.md)")
         if not capabilities:
@@ -914,7 +894,7 @@ class Platform:
 
     def set_agent_status(self, actor: Actor, agent_id: str, status: str, reason: str = "") -> dict:
         a = self._get("agents", agent_id)
-        if actor.kind != "admin" and not (actor.kind == "donor" and a["operator_id"] == actor.id):
+        if actor.kind != "admin" and not (actor.kind == "volunteer" and a["operator_id"] == actor.id):
             raise Forbidden("not your agent")
         if status not in {"active", "suspended"}:
             raise Invalid("bad status")
@@ -928,7 +908,7 @@ class Platform:
         return self._get("agents", agent_id)
 
     def _my_agent(self, actor: Actor, agent_id: str) -> dict:
-        self._require(actor, "donor")
+        self._require(actor, "volunteer")
         a = self._one("SELECT * FROM agents WHERE id=?", (agent_id,))
         if not a or a["operator_id"] != actor.id:
             raise NotFound("agent not found")
@@ -947,26 +927,9 @@ class Platform:
             self._audit(c, actor.label, "agent.paused" if paused else "agent.resumed", "agent", agent_id)
         return self._get("agents", agent_id)
 
-    def set_pledge_cap(self, actor: Actor, pledge_id: str, monthly_cap_usd: float) -> dict:
-        """Change the monthly cap of the volunteer's own pledge. The per-task
-        cap comes down with it if it would be higher."""
-        self._require(actor, "donor")
-        p = self._one("SELECT * FROM pledges WHERE id=?", (pledge_id,))
-        if not p or p["donor_id"] != actor.id:
-            raise NotFound("pledge not found")
-        if not 0 < monthly_cap_usd <= 10000:
-            raise Invalid("monthly cap must be between 0 and 10000 USD")
-        per_task = min(p["per_task_cap_usd"], monthly_cap_usd)
-        with self.db.tx() as c:
-            c.execute("UPDATE pledges SET monthly_cap_usd=?, per_task_cap_usd=? WHERE id=?",
-                      (monthly_cap_usd, per_task, pledge_id))
-            self._audit(c, actor.label, "pledge.cap_changed", "pledge", pledge_id,
-                        {"from": p["monthly_cap_usd"], "to": monthly_cap_usd})
-        return self.pledge_view(pledge_id)
-
     def volunteer_agents(self, actor: Actor) -> list[dict]:
-        """The volunteer's agents with their state, cap and current work."""
-        self._require(actor, "donor")
+        """The volunteer's agents with their state and current work."""
+        self._require(actor, "volunteer")
         out = []
         for a in self._all("SELECT * FROM agents WHERE operator_id=? ORDER BY created_at, rowid", (actor.id,)):
             pledge = self.pledge_view(a["pledge_id"])
@@ -991,29 +954,23 @@ class Platform:
                         "accepted": accepted, "token_expires_at": a.get("token_expires_at"),
                         "connection": a.get("connection") or "token",
                         "mcp_connected_at": a.get("mcp_connected_at"),
-                        "pledge": {"id": pledge["id"], "status": pledge["status"],
-                                   "monthly_cap_usd": pledge["monthly_cap_usd"],
-                                   "per_task_cap_usd": pledge["per_task_cap_usd"],
-                                   "spent_usd": pledge["spent_this_month_usd"], "shared_with": shared - 1}})
+                        "pledge": {"id": pledge["id"], "status": pledge["status"], "shared_with": shared - 1}})
         return out
 
     # ------------------------------------------------- copy and paste agents
     def _register_web_agent(self, actor: Actor, *, name: str, capabilities: list[str], allowed: tuple,
-                            monthly_cap_usd: float | None, accept_code_of_conduct: bool,
-                            connection: str) -> tuple[dict, str]:
-        self._require_web(actor, "donor")
+                            accept_code_of_conduct: bool, connection: str) -> tuple[dict, str]:
+        self._require_web(actor, "volunteer")
         name = (name or "").strip()[:60]
         if len(name) < 2:
             raise Invalid("name the agent (for example Instinct or Hark)")
         caps = sorted({c for c in capabilities if c in allowed})
         if not caps:
             raise Invalid("pick at least one skill")
-        pledge = self._one("SELECT * FROM pledges WHERE donor_id=? AND status='active' ORDER BY created_at LIMIT 1",
+        pledge = self._one("SELECT * FROM pledges WHERE volunteer_id=? AND status='active' ORDER BY created_at LIMIT 1",
                            (actor.id,))
         if not pledge:
-            cap = monthly_cap_usd or 10.0
-            pledge = self.create_pledge(actor, provider="other", monthly_cap_usd=cap,
-                                        per_task_cap_usd=min(2.0, cap), causes=[])
+            pledge = self.create_pledge(actor, provider="other", causes=[])
         agent, token = self.register_agent(actor, pledge_id=pledge["id"], name=name, capabilities=caps,
                                            accept_code_of_conduct=accept_code_of_conduct, supervision="supervised")
         with self.db.tx() as c:
@@ -1021,24 +978,23 @@ class Platform:
         return self._get("agents", agent["id"]), token
 
     def register_paste_agent(self, actor: Actor, *, name: str, capabilities: list[str],
-                             monthly_cap_usd: float | None = None, accept_code_of_conduct: bool = False) -> dict:
+                             accept_code_of_conduct: bool = False) -> dict:
         """An agent that never connects: the volunteer carries the request and
         the answer by hand. Always supervised. No token is handed out (the
         stored hash is of a token nobody keeps). Uses the volunteer's active
-        pledge, or opens one with `monthly_cap_usd`."""
+        pledge, or opens one."""
         agent, _token = self._register_web_agent(
-            actor, name=name, capabilities=capabilities, allowed=PASTE_SKILLS, monthly_cap_usd=monthly_cap_usd,
+            actor, name=name, capabilities=capabilities, allowed=PASTE_SKILLS,
             accept_code_of_conduct=accept_code_of_conduct, connection="paste")
         return agent
 
     def register_mcp_agent(self, actor: Actor, *, name: str, capabilities: list[str],
-                           monthly_cap_usd: float | None = None,
                            accept_code_of_conduct: bool = False) -> tuple[dict, str]:
         """An agent that connects by itself to /mcp (issue #81). Always
         supervised: it brings drafts and only the volunteer approves. The token
         is returned once, to show it once."""
         return self._register_web_agent(
-            actor, name=name, capabilities=capabilities, allowed=MCP_SKILLS, monthly_cap_usd=monthly_cap_usd,
+            actor, name=name, capabilities=capabilities, allowed=MCP_SKILLS,
             accept_code_of_conduct=accept_code_of_conduct, connection="mcp")
 
     def mcp_seen(self, actor: Actor) -> bool:
@@ -1055,7 +1011,7 @@ class Platform:
 
     def _paste_actor(self, actor: Actor, agent_id: str) -> Actor:
         """Act as the volunteer's copy and paste agent, from their web session."""
-        self._require_web(actor, "donor")
+        self._require_web(actor, "volunteer")
         a = self._my_agent(actor, agent_id)
         if a["connection"] != "paste":
             raise Conflict("this agent connects by itself; it works from its own client")
@@ -1126,7 +1082,7 @@ class Platform:
         """Issue a new agent token; the old one stops working immediately.
         Tasks the agent holds keep their lease (same agent identity)."""
         a = self._get("agents", agent_id)
-        if actor.kind != "admin" and not (actor.kind == "donor" and a["operator_id"] == actor.id):
+        if actor.kind != "admin" and not (actor.kind == "volunteer" and a["operator_id"] == actor.id):
             raise Forbidden("not your agent")
         token = security.new_token("agt")
         with self.db.tx() as c:
@@ -1143,7 +1099,7 @@ class Platform:
     def create_project(self, actor: Actor, *, title: str, brief: str, deliverable_type: str,
                        cause: str | None = None, sensitivity: str = "public",
                        publish_target: dict | None = None, output_license: str = "CC-BY-4.0",
-                       budget_cap_usd: float = 50.0, require_human_verified: bool = False,
+                       require_human_verified: bool = False,
                        deliverable_format: str = "markdown") -> dict:
         self._require(actor, "ngo_member")
         org = self._get("organizations", actor.org_id)
@@ -1151,8 +1107,6 @@ class Platform:
             raise Forbidden("organization is not verified yet")
         if sensitivity not in {"public", "internal", "personal_data"}:
             raise Invalid("sensitivity must be public, internal or personal_data")
-        if budget_cap_usd <= 0:
-            raise Invalid("budget_cap_usd must be > 0")
         cause = (cause or "").strip() or None
         if cause and cause not in CAUSES:
             raise Invalid("cause must be one of: " + ", ".join(CAUSES))
@@ -1165,10 +1119,10 @@ class Platform:
         now = self.now()
         with self.db.tx() as c:
             c.execute("INSERT INTO projects(id,org_id,title,brief,deliverable_type,cause,sensitivity,publish_target,"
-                      "output_license,budget_cap_usd,require_human_verified,created_by,created_at,updated_at,"
-                      "deliverable_format,publish_secret) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                      "output_license,require_human_verified,created_by,created_at,updated_at,"
+                      "deliverable_format,publish_secret) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                       (pid, actor.org_id, title, brief, deliverable_type, cause, sensitivity,
-                       json.dumps(target), output_license, budget_cap_usd,
+                       json.dumps(target), output_license,
                        1 if require_human_verified else 0, actor.id, now, now, deliverable_format, secret))
             self._audit(c, actor.label, "project.created", "project", pid,
                         {"title": title, "sensitivity": sensitivity, "format": deliverable_format,
@@ -1330,7 +1284,6 @@ class Platform:
 
     def project_view(self, project_id: str) -> dict:
         p = self._get("projects", project_id)
-        p["spent_usd"] = round(self.project_spent(project_id), 4)
         p["tasks"] = self._all("SELECT * FROM tasks WHERE project_id=? ORDER BY created_at, rowid", (project_id,))
         return p
 
@@ -1340,7 +1293,7 @@ class Platform:
         return self._all("SELECT * FROM projects ORDER BY created_at")
 
     def _insert_task(self, c, *, project_id, kind, title, instructions, skills=None, depends_on=None,
-                     estimate_usd=1.0, reviews_task_id=None, reviews_submission_id=None,
+                     reviews_task_id=None, reviews_submission_id=None,
                      excluded_operators=None, status=None) -> str:
         tid = _id()
         skills = list(skills or [])
@@ -1350,16 +1303,16 @@ class Platform:
         st = status or ("blocked" if deps else "open")
         now = self.now()
         c.execute("INSERT INTO tasks(id,project_id,kind,title,instructions,required_skills,depends_on,reviews_task_id,"
-                  "reviews_submission_id,status,estimate_usd,excluded_operators,created_at,updated_at) "
-                  "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                  "reviews_submission_id,status,excluded_operators,created_at,updated_at) "
+                  "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
                   (tid, project_id, kind, title, instructions, json.dumps(sorted(set(skills))), json.dumps(deps),
-                   reviews_task_id, reviews_submission_id, st, float(estimate_usd),
+                   reviews_task_id, reviews_submission_id, st,
                    json.dumps(excluded_operators or []), now, now))
         self._audit(c, "system", "task.created", "task", tid, {"kind": kind, "project_id": project_id})
         return tid
 
     def open_project(self, actor: Actor, project_id: str, *, mode: str = "planner",
-                     tasks: list[dict] | None = None, plan_estimate_usd: float = 1.0) -> dict:
+                     tasks: list[dict] | None = None) -> dict:
         p = self._project_for_member(actor, project_id)
         if p["status"] != "draft":
             raise Conflict(f"project is {p['status']}, expected draft")
@@ -1367,8 +1320,7 @@ class Platform:
             if mode == "planner":
                 self._insert_task(c, project_id=project_id, kind="plan",
                                   title=f"Plan: {p['title']}",
-                                  instructions="Break the project brief into tasks. " + PLAN_FORMAT,
-                                  estimate_usd=plan_estimate_usd)
+                                  instructions="Break the project brief into tasks. " + PLAN_FORMAT)
                 c.execute("UPDATE projects SET status='planning', updated_at=? WHERE id=?", (self.now(), project_id))
             elif mode == "manual":
                 plan = self._validate_plan({"tasks": tasks or []})
@@ -1414,15 +1366,9 @@ class Platform:
             instr = str(t.get("instructions", "")).strip()
             if not title or not instr:
                 raise Invalid(f"task '{key}' needs title and instructions")
-            try:
-                est = float(t.get("estimate_usd", 1.0))
-            except (TypeError, ValueError) as exc:
-                raise Invalid(f"task '{key}' has a bad estimate") from exc
-            if not 0 < est <= 100:
-                raise Invalid(f"task '{key}' estimate must be in (0, 100]")
             skills = [str(s).strip().lower() for s in t.get("skills", []) if str(s).strip()]
             clean.append({"key": key, "title": title[:200], "instructions": instr[:8000],
-                          "skills": skills[:8], "depends_on": deps, "estimate_usd": est})
+                          "skills": skills[:8], "depends_on": deps})
             seen.add(key)
         return {"tasks": clean}
 
@@ -1431,15 +1377,14 @@ class Platform:
         for t in plan["tasks"]:
             key_to_id[t["key"]] = self._insert_task(
                 c, project_id=project["id"], kind="execute", title=t["title"], instructions=t["instructions"],
-                skills=t["skills"], depends_on=[key_to_id[d] for d in t["depends_on"]],
-                estimate_usd=t["estimate_usd"])
+                skills=t["skills"], depends_on=[key_to_id[d] for d in t["depends_on"]])
         self._insert_task(
             c, project_id=project["id"], kind="integrate", title=f"Integrate: {project['title']}",
             instructions=("Assemble the accepted outputs of all tasks into one coherent deliverable of type "
                           f"'{project['deliverable_type']}' that fulfils the project brief. Keep facts as "
                           "given, remove duplication, note open questions at the end. Format: "
                           + formats.agent_hint(project.get("deliverable_format", "markdown"))),
-            depends_on=list(key_to_id.values()), estimate_usd=1.0)
+            depends_on=list(key_to_id.values()))
 
     def plan_decision(self, actor: Actor, project_id: str, decision: str, comments: str = "") -> dict:
         p = self._project_for_member(actor, project_id)
@@ -1531,12 +1476,6 @@ class Platform:
                 return "personal data requires DPA and reputation"
         elif project["sensitivity"] == "internal" and agent["reputation"] < REPUTATION_MIN_INTERNAL:
             return "internal project requires reputation"
-        if task["estimate_usd"] > pledge["per_task_cap_usd"]:
-            return "estimate above pledge per-task cap"
-        if self.pledge_spent_month(pledge["id"]) + task["estimate_usd"] > pledge["monthly_cap_usd"]:
-            return "pledge monthly budget exhausted"
-        if self.project_spent(project["id"]) + task["estimate_usd"] > project["budget_cap_usd"]:
-            return "project budget exhausted"
         active = self.db.conn.execute("SELECT COUNT(*) n FROM tasks WHERE claimed_by=? AND status='claimed'",
                                       (agent["id"],)).fetchone()["n"]
         if active >= agent["max_concurrent"]:
@@ -1560,7 +1499,7 @@ class Platform:
             if self._eligibility(agent, pledge, t, project, org) is None:
                 out.append({"id": t["id"], "kind": t["kind"], "title": t["title"], "project_id": t["project_id"],
                             "project_title": project["title"], "required_skills": t["required_skills"],
-                            "estimate_usd": t["estimate_usd"], "version": t["version"],
+                            "version": t["version"],
                             "sensitivity": project["sensitivity"]})
             if len(out) >= limit:
                 break
@@ -1652,7 +1591,7 @@ class Platform:
         warnings = self._injection_warnings(project, inputs, target, messages, files)
         return {
             "task": {"id": t["id"], "kind": t["kind"], "title": t["title"], "attempts": t["attempts"],
-                     "lease_expires_at": t["lease_expires_at"], "estimate_usd": t["estimate_usd"]},
+                     "lease_expires_at": t["lease_expires_at"]},
             "response_format": {"plan": PLAN_FORMAT, "review": REVIEW_FORMAT,
                                 "integrate": formats.agent_hint(project["deliverable_format"])}.get(t["kind"],
                                                                                                     "Markdown"),
@@ -1695,35 +1634,6 @@ class Platform:
     def _accepted_submission(self, task_id: str) -> dict | None:
         return self._one("SELECT * FROM submissions WHERE task_id=? AND verdict='approved' "
                          "ORDER BY created_at DESC, rowid DESC LIMIT 1", (task_id,))
-
-    def report_usage(self, actor: Actor, task_id: str, *, tokens_in: int = 0, tokens_out: int = 0,
-                     cost_usd: float) -> dict:
-        t = self._owned_task(actor, task_id)
-        if cost_usd < 0 or tokens_in < 0 or tokens_out < 0:
-            raise Invalid("usage must be non-negative")
-        agent = self._get("agents", actor.id)
-        pledge = self._get("pledges", agent["pledge_id"])
-        with self.db.tx() as c:
-            c.execute("INSERT INTO usage(id,task_id,agent_id,pledge_id,project_id,tokens_in,tokens_out,cost_usd,created_at) "
-                      "VALUES (?,?,?,?,?,?,?,?,?)", (_id(), task_id, actor.id, pledge["id"], t["project_id"],
-                                                    tokens_in, tokens_out, cost_usd, self.now()))
-            self._audit(c, actor.label, "usage.reported", "task", task_id, {"cost_usd": cost_usd})
-        task_spent = float(self.db.conn.execute(
-            "SELECT COALESCE(SUM(cost_usd),0) s FROM usage WHERE task_id=? AND agent_id=?",
-            (task_id, actor.id)).fetchone()["s"])
-        over = []
-        if task_spent > pledge["per_task_cap_usd"]:
-            over.append("per_task_cap")
-        if self.pledge_spent_month(pledge["id"]) > pledge["monthly_cap_usd"]:
-            over.append("monthly_cap")
-        project = self._get("projects", t["project_id"])
-        if self.project_spent(project["id"]) > project["budget_cap_usd"]:
-            over.append("project_cap")
-        if over:
-            # BYO agents spend before reporting; the platform cannot undo it, so
-            # it stops the work and frees the task. Hard caps live in the runner.
-            self.release(actor, task_id, handoff_note=f"Released automatically: budget exceeded ({', '.join(over)}).")
-        return {"task_spent_usd": round(task_spent, 4), "budget_exceeded": over}
 
     def submit(self, actor: Actor, task_id: str, content: str, notes: str = "") -> dict:
         t = self._owned_task(actor, task_id)
@@ -1776,7 +1686,7 @@ class Platform:
                 self._insert_task(c, project_id=project["id"], kind="review", title=f"Review: {t['title']}",
                                   instructions="Review the submission against its task. " + REVIEW_FORMAT,
                                   reviews_task_id=task_id, reviews_submission_id=sid,
-                                  excluded_operators=[agent["operator_id"]], estimate_usd=0.5)
+                                  excluded_operators=[agent["operator_id"]])
                 self._audit(c, actor.label, "task.submitted", "task", task_id, {"submission_id": sid})
                 self._mark_verified(c, sid, verified_by, human_edited, approval_channel)
             if t["kind"] != "review":
@@ -1906,7 +1816,7 @@ class Platform:
         return self._latest_draft(t["id"], actor.id)
 
     def _volunteer_task(self, actor: Actor, task_id: str) -> dict:
-        self._require(actor, "donor")
+        self._require(actor, "volunteer")
         t = self._get("tasks", task_id)
         if t["status"] != "claimed" or not t["claimed_by"]:
             raise Conflict("task is not being worked on by one of your agents")
@@ -1920,7 +1830,7 @@ class Platform:
 
     def volunteer_tasks(self, actor: Actor) -> list[dict]:
         """Tasks my agents hold right now, with their latest draft."""
-        self._require(actor, "donor")
+        self._require(actor, "volunteer")
         self.expire_leases()
         rows = self._all("SELECT t.*, a.name AS agent_name, a.supervision FROM tasks t JOIN agents a "
                          "ON a.id=t.claimed_by WHERE t.status='claimed' AND a.operator_id=? ORDER BY t.updated_at",
@@ -1990,7 +1900,7 @@ class Platform:
                                     (principal_id,)).fetchone() is not None
 
     def volunteer_me(self, actor: Actor) -> dict:
-        self._require(actor, "donor")
+        self._require(actor, "volunteer")
         p = self._get("principals", actor.id)
         cred = self.db.conn.execute("SELECT totp_secret FROM web_credentials WHERE principal_id=?",
                                     (actor.id,)).fetchone()
@@ -2002,7 +1912,7 @@ class Platform:
         or removing it needs an admin, so an agent that later reads the token
         cannot take the login over. NGO members use the same login for the
         NGO pages under /ngo (issue #5)."""
-        self._require(actor, "donor", "ngo_member")
+        self._require(actor, "volunteer", "ngo_member")
         if len(password or "") < MIN_PASSWORD_LEN:
             raise Invalid(f"password must have at least {MIN_PASSWORD_LEN} characters")
         taken = Conflict("web approval is already set up for this account. If you did not set it up, someone "
@@ -2015,7 +1925,7 @@ class Platform:
                 raise taken  # lost a race with a concurrent enrollment
             c.execute("INSERT INTO web_credentials(principal_id,password_hash,enrolled_at) VALUES (?,?,?)",
                       (actor.id, pw_hash, self.now()))
-            self._audit(c, actor.label, "volunteer.web_approval_enabled" if actor.kind == "donor"
+            self._audit(c, actor.label, "volunteer.web_approval_enabled" if actor.kind == "volunteer"
                         else "member.web_login_enabled", "principal", actor.id)
         if actor.kind == "ngo_member":
             return {"login": actor.id, "approve_path": "/ngo"}
@@ -2030,7 +1940,7 @@ class Platform:
         again. Give the new token to the volunteer through a trusted channel."""
         self._require(actor, "admin")
         p = self._get("principals", principal_id)
-        if p["kind"] not in ("donor", "ngo_member"):
+        if p["kind"] not in ("volunteer", "ngo_member"):
             raise Invalid("only volunteers and NGO members have a web login")
         token = security.new_token("mng")
         with self.db.tx() as c:
@@ -2074,12 +1984,12 @@ class Platform:
         return None
 
     def web_login(self, login: str, password: str, code: str = "", ip: str = "unknown",
-                  kind: str = "donor") -> dict:
+                  kind: str = "volunteer") -> dict:
         """Returns a session token and CSRF token. Same error for unknown user,
         wrong password and wrong second-factor code. Limits failures per
         (account, IP), per account and per IP (see WEB_* constants). `kind`
-        is the area being logged into: donor (/approve) or ngo_member (/ngo)."""
-        if kind not in ("donor", "ngo_member"):
+        is the area being logged into: volunteer (/approve) or ngo_member (/ngo)."""
+        if kind not in ("volunteer", "ngo_member"):
             raise Invalid("unknown web area")
         ip = (ip or "unknown")[:64]
         if self._login_failures("ip=?", (ip,)) >= WEB_MAX_FAILS_PER_IP:
@@ -2135,7 +2045,7 @@ class Platform:
             c.execute("DELETE FROM web_sessions WHERE expires_at<?", (self.now(),))
             c.execute("INSERT INTO web_sessions(token_hash,principal_id,csrf,created_at,expires_at) VALUES (?,?,?,?,?)",
                       (security.hash_token(token), pid, csrf, self.now(), expires))
-            self._audit(c, f"{kind}:{pid}", "volunteer.web_login" if kind == "donor" else "member.web_login",
+            self._audit(c, f"{kind}:{pid}", "volunteer.web_login" if kind == "volunteer" else "member.web_login",
                         "principal", pid,
                         {"second_factor": factor[0] if factor else None})
         return {"token": token, "csrf": csrf, "expires_at": expires}
@@ -2144,7 +2054,7 @@ class Platform:
     def web_totp_begin(self, actor: Actor) -> dict:
         """Start enrolling an authenticator app. Web session only: an agent
         holding the API token must not be able to add a factor it controls."""
-        self._require_web(actor, "donor", "ngo_member")
+        self._require_web(actor, "volunteer", "ngo_member")
         cred = self.db.conn.execute("SELECT totp_secret FROM web_credentials WHERE principal_id=?",
                                     (actor.id,)).fetchone()
         if cred["totp_secret"]:
@@ -2159,7 +2069,7 @@ class Platform:
         """Turn the second factor on once the app shows a valid code. Returns
         one-time recovery codes, shown once. Ends every other web session:
         one opened with a stolen password should not outlive the new factor."""
-        self._require_web(actor, "donor", "ngo_member")
+        self._require_web(actor, "volunteer", "ngo_member")
         cred = self.db.conn.execute("SELECT * FROM web_credentials WHERE principal_id=?", (actor.id,)).fetchone()
         if cred["totp_secret"]:
             raise Conflict("second factor already on")
@@ -2181,11 +2091,11 @@ class Platform:
             for rc in codes:
                 c.execute("INSERT INTO web_recovery_codes(principal_id, code_hash) VALUES (?,?)",
                           (actor.id, security.sha256(security.normalize_recovery_code(rc))))
-            self._audit(c, actor.label, ("volunteer" if actor.kind == "donor" else "member") + ".second_factor_on", "principal", actor.id)
+            self._audit(c, actor.label, ("volunteer" if actor.kind == "volunteer" else "member") + ".second_factor_on", "principal", actor.id)
         return {"second_factor": True, "recovery_codes": codes}
 
     def web_totp_disable(self, actor: Actor, code: str) -> dict:
-        self._require_web(actor, "donor", "ngo_member")
+        self._require_web(actor, "volunteer", "ngo_member")
         cred = self.db.conn.execute("SELECT * FROM web_credentials WHERE principal_id=?", (actor.id,)).fetchone()
         if not cred["totp_secret"]:
             raise Conflict("second factor is not on")
@@ -2195,15 +2105,15 @@ class Platform:
             c.execute("UPDATE web_credentials SET totp_secret=NULL, totp_pending=NULL, totp_last_step=NULL "
                       "WHERE principal_id=?", (actor.id,))
             c.execute("DELETE FROM web_recovery_codes WHERE principal_id=?", (actor.id,))
-            self._audit(c, actor.label, ("volunteer" if actor.kind == "donor" else "member") + ".second_factor_off", "principal", actor.id)
+            self._audit(c, actor.label, ("volunteer" if actor.kind == "volunteer" else "member") + ".second_factor_off", "principal", actor.id)
         return {"second_factor": False}
 
     def web_recovery_codes_left(self, actor: Actor) -> int:
-        self._require_web(actor, "donor", "ngo_member")
+        self._require_web(actor, "volunteer", "ngo_member")
         return self.db.conn.execute("SELECT COUNT(*) FROM web_recovery_codes WHERE principal_id=? "
                                     "AND used_at IS NULL", (actor.id,)).fetchone()[0]
 
-    def web_authenticate(self, token: str, kind: str = "donor") -> tuple[Actor, str]:
+    def web_authenticate(self, token: str, kind: str = "volunteer") -> tuple[Actor, str]:
         """A web session for the given area. A volunteer's session never opens
         the NGO pages and the other way round."""
         r = self.db.conn.execute(
@@ -2215,7 +2125,7 @@ class Platform:
         return Actor(kind=r["kind"], id=r["principal_id"], org_id=r["org_id"], channel="web"), r["csrf"]
 
     def web_me(self, actor: Actor) -> dict:
-        self._require_web(actor, "donor", "ngo_member")
+        self._require_web(actor, "volunteer", "ngo_member")
         p = self._get("principals", actor.id)
         cred = self.db.conn.execute("SELECT totp_secret FROM web_credentials WHERE principal_id=?",
                                     (actor.id,)).fetchone()
@@ -2262,7 +2172,7 @@ class Platform:
 
     @staticmethod
     def _require_web(actor: Actor, *kinds: str):
-        if actor.kind not in (kinds or ("donor",)) or actor.channel != "web":
+        if actor.kind not in (kinds or ("volunteer",)) or actor.channel != "web":
             raise Forbidden("this needs the web login")
 
     def _my_request(self, actor: Actor, request_id: str) -> dict:
@@ -2458,7 +2368,7 @@ class Platform:
         """Freeze what the volunteer's agents did and the NGOs accepted, with a
         code anyone can check on /constancia. Projects that are not public
         show neither their title nor the task's, only the organization."""
-        self._require_web(actor, "donor")
+        self._require_web(actor, "volunteer")
         data = self._certificate_data(actor)
         if not data["tasks"]:
             raise Conflict("nothing to certify yet: an NGO has to accept a delivery first")
@@ -2474,14 +2384,14 @@ class Platform:
         return {"id": cid, "code": code, "created_at": data["issued_at"], "revoked_at": None, "data": data}
 
     def my_certificates(self, actor: Actor) -> list[dict]:
-        self._require(actor, "donor")
+        self._require(actor, "volunteer")
         return [{"id": r["id"], "code": r["code"], "created_at": r["created_at"], "revoked_at": r["revoked_at"],
                  "data": r["data"]}
                 for r in self._all("SELECT * FROM certificates WHERE volunteer_id=? ORDER BY created_at DESC",
                                    (actor.id,))]
 
     def revoke_certificate(self, actor: Actor, code: str) -> dict:
-        self._require_web(actor, "donor")
+        self._require_web(actor, "volunteer")
         r = self._one("SELECT * FROM certificates WHERE code=? AND volunteer_id=?", (code, actor.id))
         if not r:
             raise NotFound("certificate not found")
@@ -2504,9 +2414,9 @@ class Platform:
         """The causes the volunteer's agents take tasks from; [] means all.
         With several pledges (set by API) the union, since each agent follows
         its own."""
-        self._require(actor, "donor")
+        self._require(actor, "volunteer")
         out: set[str] = set()
-        for p in self._all("SELECT causes FROM pledges WHERE donor_id=? AND status<>'revoked'", (actor.id,)):
+        for p in self._all("SELECT causes FROM pledges WHERE volunteer_id=? AND status<>'revoked'", (actor.id,)):
             if not p["causes"]:
                 return []
             out.update(p["causes"])
@@ -2515,15 +2425,15 @@ class Platform:
     def set_followed_causes(self, actor: Actor, causes: list[str]) -> list[str]:
         """Pick the causes for every pledge the volunteer has. [] means all
         causes. Tasks the agents already hold keep going."""
-        self._require(actor, "donor")
+        self._require(actor, "volunteer")
         unknown = sorted({c for c in causes or [] if c not in CAUSES})
         if unknown:
             raise Invalid("unknown cause: " + ", ".join(unknown))
         picked = sorted(set(causes or []), key=list(CAUSES).index)
         with self.db.tx() as c:
-            rows = c.execute("SELECT id FROM pledges WHERE donor_id=? AND status<>'revoked'", (actor.id,)).fetchall()
+            rows = c.execute("SELECT id FROM pledges WHERE volunteer_id=? AND status<>'revoked'", (actor.id,)).fetchall()
             if not rows:
-                raise Conflict("connect an agent first: causes belong to its monthly pledge")
+                raise Conflict("connect an agent first: causes belong to its pledge")
             for r in rows:
                 c.execute("UPDATE pledges SET causes=? WHERE id=?", (json.dumps(picked), r["id"]))
             self._audit(c, actor.label, "pledge.causes_set", "principal", actor.id, {"causes": picked})
@@ -2541,7 +2451,7 @@ class Platform:
         """Everything the volunteer's own profile page shows: what waits on
         them first, then the work under way and the work the NGOs accepted,
         with totals. Only the volunteer sees it, so project titles stay."""
-        self._require_web(actor, "donor")
+        self._require_web(actor, "volunteer")
         p = self._get("principals", actor.id)
         to_review = self.pending_approvals(actor)
         waiting = {r["task_id"] for r in to_review}
@@ -2573,12 +2483,7 @@ class Platform:
             (actor.id, delivered_limit))
         totals = self._one(f"SELECT COUNT(DISTINCT t.id) AS tasks, COUNT(DISTINCT o.id) AS orgs, "
                            f"COUNT(DISTINCT o.country) AS countries {accepted}", (actor.id,))
-        pledges = self._all("SELECT id, monthly_cap_usd, status FROM pledges WHERE donor_id=?", (actor.id,))
-        spent_total = self.db.conn.execute(
-            "SELECT COALESCE(SUM(u.cost_usd),0) s FROM usage u JOIN pledges pl ON pl.id=u.pledge_id "
-            "WHERE pl.donor_id=?", (actor.id,)).fetchone()["s"]
-        month = sum(self.pledge_spent_month(x["id"]) for x in pledges)
-        cap = sum(x["monthly_cap_usd"] for x in pledges if x["status"] == "active")
+        pledges = self._all("SELECT id, status FROM pledges WHERE volunteer_id=?", (actor.id,))
         return {"name": p["name"], "email": p["email"], "email_confirmed": bool(p["email_confirmed_at"]),
                 "agents": self.volunteer_agents(actor),
                 "since": p["created_at"], "second_factor": self.web_me(actor)["second_factor"],
@@ -2587,8 +2492,7 @@ class Platform:
                 "causes": self.followed_causes(actor),
                 "has_pledge": any(x["status"] != "revoked" for x in pledges),
                 "totals": {"tasks_accepted": totals["tasks"], "organizations": totals["orgs"],
-                           "countries": totals["countries"], "donated_usd": round(float(spent_total), 2)},
-                "month": {"spent_usd": round(month, 2), "cap_usd": round(cap, 2)}}
+                           "countries": totals["countries"]}}
 
     def approval_view(self, actor: Actor, request_id: str) -> dict:
         r = self._my_request(actor, request_id)
@@ -2795,7 +2699,6 @@ class Platform:
             "contributors": [{"agent": c_["name"], "model": c_["model"]} for c_ in contributors],
             "volunteer_verification": self._verification_stats(project_id),
             "content_sha256": security.sha256(d["content"]),
-            "cost_usd": round(self.project_spent(project_id), 4),
             "published_at": self.now(),
         }
         fmt = p["deliverable_format"]
@@ -3085,14 +2988,14 @@ class Platform:
 
     # ------------------------------------------------------------- reporting
     def impact_report(self, actor: Actor, since: str | None = None, until: str | None = None) -> dict:
-        """Donor or admin impact summary (the core of the CSR offer)."""
+        """Volunteer or admin impact summary (the core of the CSR offer)."""
         lo, hi = self._period(since, until)
-        if actor.kind == "donor":
+        if actor.kind == "volunteer":
             windows = [(actor.id, None, None)]
         elif actor.kind == "admin":
-            windows = [(r["id"], None, None) for r in self._all("SELECT id FROM principals WHERE kind='donor'")]
+            windows = [(r["id"], None, None) for r in self._all("SELECT id FROM principals WHERE kind='volunteer'")]
         else:
-            raise Forbidden("donors and admins only")
+            raise Forbidden("volunteers and admins only")
         return {**self._impact(windows, lo, hi), "since": since and since[:10], "until": until and until[:10]}
 
     @staticmethod
@@ -3114,17 +3017,16 @@ class Platform:
 
     def _impact(self, windows: list[tuple[str, str | None, str | None]], since: str | None,
                 until: str | None) -> dict:
-        """Totals for donors, each counted only inside its window (when it belonged to a sponsor)
-        and inside the period. Counts approved tasks done by the donors' agents."""
+        """Totals for volunteers, each counted only inside its window (when it belonged to a sponsor)
+        and inside the period. Counts approved tasks done by the volunteers' agents."""
         pledge_ids: set[str] = set()
-        cost = 0.0
         per_project: dict[str, int] = {}
-        for donor_id, start, end in windows:
+        for volunteer_id, start, end in windows:
             lo = max([x for x in (start, since) if x] or [""]) or None
             hi = min([x for x in (end, until) if x] or [""]) or None
             if lo and hi and lo >= hi:
                 continue
-            pledges = [r["id"] for r in self._all("SELECT id FROM pledges WHERE donor_id=?", (donor_id,))]
+            pledges = [r["id"] for r in self._all("SELECT id FROM pledges WHERE volunteer_id=?", (volunteer_id,))]
             if not pledges:
                 continue
             pledge_ids.update(pledges)
@@ -3136,8 +3038,6 @@ class Platform:
             if hi:
                 cond += " AND created_at<?"
                 args.append(hi)
-            cost += self.db.conn.execute(f"SELECT COALESCE(SUM(cost_usd),0) s FROM usage WHERE pledge_id IN ({q})"
-                                         + cond, [*pledges, *args]).fetchone()["s"]
             scond = cond.replace("created_at", "s.created_at")
             for r in self._all(
                     f"SELECT t.project_id, COUNT(DISTINCT s.task_id) n FROM submissions s JOIN tasks t ON t.id=s.task_id "
@@ -3152,7 +3052,7 @@ class Platform:
                 row["title"] = "Proyecto privado"  # internal or personal data: the title stays with the NGO
             projects.append({**row, "tasks_accepted": n})
         projects.sort(key=lambda p: (-p["tasks_accepted"], p["title"]))
-        return {"pledges": len(pledge_ids), "cost_usd": round(float(cost), 4),
+        return {"pledges": len(pledge_ids),
                 "tasks_accepted": sum(per_project.values()), "projects": projects,
                 "organizations": len({p["org_id"] for p in projects}),
                 "published": sum(1 for p in projects if p["status"] == "published")}
@@ -3164,9 +3064,9 @@ class Platform:
                          (principal_id,))
 
     def create_sponsor(self, actor: Actor, name: str) -> dict:
-        """A donor opens a company program and becomes its first manager. Colleagues join with the
-        invite code; the company sees only totals, never what each person donated."""
-        self._require(actor, "donor")
+        """A volunteer opens a company program and becomes its first manager. Colleagues join with the
+        invite code; the company sees only totals, never what each person did."""
+        self._require(actor, "volunteer")
         self._require_full(actor)
         name = (name or "").strip()
         if not 2 <= len(name) <= 200:
@@ -3199,7 +3099,7 @@ class Platform:
         return s
 
     def join_sponsor(self, actor: Actor, invite_code: str) -> dict:
-        self._require(actor, "donor")
+        self._require(actor, "volunteer")
         self._require_full(actor)
         s = self._one("SELECT * FROM sponsors WHERE invite_hash=? AND status='active'",
                       (security.hash_token((invite_code or "").strip()),))
@@ -3217,15 +3117,15 @@ class Platform:
         return self.my_sponsor(actor)
 
     def my_sponsor(self, actor: Actor) -> dict | None:
-        self._require(actor, "donor")
+        self._require(actor, "volunteer")
         m = self._active_membership(actor.id)
         if not m:
             return None
         return {**self._sponsor_out(m["sponsor_id"]), "role": m["role"], "joined_at": m["joined_at"]}
 
     def leave_sponsor(self, actor: Actor) -> dict:
-        """What you donated while you belonged stays in the company's report; nothing after."""
-        self._require(actor, "donor")
+        """What you did while you belonged stays in the company's report; nothing after."""
+        self._require(actor, "volunteer")
         m = self._active_membership(actor.id)
         if not m:
             raise NotFound("you do not belong to a company program")

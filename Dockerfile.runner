@@ -13,4 +13,4 @@ USER runner
 ENTRYPOINT ["python", "-m", "minga", "agent"]
 CMD ["--brain", "scripted"]
 # docker run --read-only --tmpfs /tmp -e MINGA_URL -e MINGA_AGENT_TOKEN -e ANTHROPIC_API_KEY \
-#   -e MINGA_MODEL minga-runner --brain anthropic --local-cap-usd 5
+#   -e MINGA_MODEL minga-runner --brain anthropic --max-tasks 5

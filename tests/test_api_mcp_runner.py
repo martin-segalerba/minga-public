@@ -37,9 +37,9 @@ def test_api_domain_errors_are_json(platform):
 
 def test_api_rejects_api_key_in_pledge(platform):
     http = TestClient(create_app(platform))
-    token = http.post("/donors/register", json={"name": "D"}).json()["token"]
+    token = http.post("/volunteers/register", json={"name": "D"}).json()["token"]
     r = http.post("/pledges", headers={"Authorization": f"Bearer {token}"},
-                  json={"provider": "anthropic", "monthly_cap_usd": 5, "per_task_cap_usd": 1,
+                  json={"provider": "anthropic",
                         "api_key": "sk-ant-xxxxxxxxxxxxxxxxxxxxxxxx"})
     assert r.status_code == 422
 
@@ -78,7 +78,7 @@ def test_command_brain_plugs_external_agent(world, tmp_path):
     script.write_text(
         "import json,sys\n"
         "ctx=json.load(sys.stdin)\n"
-        "print(json.dumps({'content':'Instinct output for '+ctx['task']['title'],'cost_usd':0.03}))\n")
+        "print(json.dumps({'content':'Instinct output for '+ctx['task']['title'],'notes':'ok'}))\n")
     _, token = world.agent(["writing"])
     runner = Runner(MingaClient(token, http=TestClient(create_app(world.p))),
                     CommandBrain(f"{sys.executable} {script}"), heartbeat_every=3600)
@@ -102,17 +102,17 @@ def test_runner_releases_task_when_brain_crashes(world):
     assert any(m["kind"] == "handoff" for m in world.p._all("SELECT * FROM messages"))
 
 
-def test_runner_respects_local_cap(world):
+def test_runner_stops_after_max_tasks(world):
     _setup(world)
     _, token = world.agent(["writing"])
     from minga.runner import ScriptedBrain
     runner = Runner(MingaClient(token, http=TestClient(create_app(world.p))), ScriptedBrain(),
-                    local_cap_usd=0.5, heartbeat_every=3600)
-    assert runner.run_once() is None  # estimate 1.0 > local cap 0.5
+                    max_tasks=0, heartbeat_every=3600)
+    assert runner.run_once() is None  # the volunteer's own limit, counted in tasks, not money
 
 
 def test_protocol_version_header(platform):
     http = TestClient(create_app(platform))
     r = http.get("/health")
-    assert r.headers["X-Minga-Protocol"] == "0.1" and r.json()["protocol"] == "0.1"
-    assert http.get("/agent/tasks").headers["X-Minga-Protocol"] == "0.1"
+    assert r.headers["X-Minga-Protocol"] == "0.2" and r.json()["protocol"] == "0.2"
+    assert http.get("/agent/tasks").headers["X-Minga-Protocol"] == "0.2"

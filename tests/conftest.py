@@ -44,15 +44,14 @@ class World:
             self.p.verify_organization(self.admin_actor, org["id"], "verified")
         return org, self.p.authenticate(token)
 
-    def donor(self, name="Donor", monthly=20.0, per_task=2.0, causes=None):
-        _, token = self.p.register_donor(name, None)
+    def volunteer(self, name="Volunteer", causes=None):
+        _, token = self.p.register_volunteer(name, None)
         d = self.p.authenticate(token)
-        pledge = self.p.create_pledge(d, provider="anthropic", monthly_cap_usd=monthly, per_task_cap_usd=per_task,
-                                      causes=causes or [])
+        pledge = self.p.create_pledge(d, provider="anthropic", causes=causes or [])
         return d, pledge
 
-    def agent(self, caps, donor=None, dpa=False, supervision="autonomous", **kw):
-        d, pledge = donor or self.donor()
+    def agent(self, caps, volunteer=None, dpa=False, supervision="autonomous", **kw):
+        d, pledge = volunteer or self.volunteer()
         a, token = self.p.register_agent(d, pledge_id=pledge["id"], name=f"agent-{'-'.join(caps)}",
                                          capabilities=caps, accept_code_of_conduct=True, accept_dpa=dpa,
                                          supervision=supervision, **kw)

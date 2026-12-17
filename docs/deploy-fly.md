@@ -71,7 +71,7 @@ Con `--no-public-ips` la app no tiene dirección en internet: solo responde por 
 Si la abrís (por ejemplo para una demo con una ONG), queda accesible para cualquiera:
 
 - La API entera (todo pide token, salvo `/health` y los registros).
-- `/organizations/register` y `/donors/register`: cualquiera puede registrarse. Las ONGs igual necesitan verificación del admin antes de publicar.
+- `/organizations/register` y `/volunteers/register`: cualquiera puede registrarse. Las ONGs igual necesitan verificación del admin antes de publicar.
 - `/ngo` y `/approve`: pantallas de login, con los límites de intentos y el segundo factor.
 
 Abrir: `fly ips allocate-v6 -a <nombre>` y `fly ips allocate-v4 --shared -a <nombre>`.

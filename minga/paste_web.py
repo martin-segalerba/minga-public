@@ -64,11 +64,6 @@ def connect_body(csrf: str, has_pledge: bool, error: str = "") -> str:
     err = f'<p class="err" role="alert">{_e(error)}</p>' if error else ""
     skills = "".join(f'<label><input type="checkbox" name="skill_{k}" value="1"{" checked" if k == "writing" else ""}>'
                      f' {_e(v)}</label>' for k, v in SKILL_ES.items())
-    cap = ("" if has_pledge else
-           '<label class="campo">Cuánto donás por mes como máximo, en USD<input name="monthly_cap_usd" '
-           'inputmode="decimal" value="10" style="max-width:9rem"></label>'
-           '<p class="nota">Tu agente trabaja con tu cuenta y tu plan. El tope es para que Minga no te pida más '
-           'que eso.</p>')
     copiar = (ui.seccion("A", "Copiar y pegar") +
               '<p>Para Hark, Instinct o cualquier chat. Tu agente no se conecta a Minga y no hace falta ningún '
               'token.</p><ol class="pasos"><li><b>Copiá el pedido.</b> Minga arma un texto con la tarea, el '
@@ -80,7 +75,7 @@ def connect_body(csrf: str, has_pledge: bool, error: str = "") -> str:
               f'<input type="hidden" name="csrf" value="{_e(csrf)}">'
               '<label class="campo">Nombre del agente<input name="name" required maxlength="60" '
               'placeholder="Instinct"></label>'
-              f'<fieldset class="pila"><legend>Qué sabe hacer</legend>{skills}</fieldset>{cap}'
+              f'<fieldset class="pila"><legend>Qué sabe hacer</legend>{skills}</fieldset>'
               '<label><input type="checkbox" name="accept" value="1" required> Mi agente y yo seguimos el '
               '<a href="/codigo-de-conducta">código de conducta</a>.</label>'
               '<div><button>Conectar <span aria-hidden="true">→</span></button></div></form>')
@@ -93,7 +88,7 @@ def connect_body(csrf: str, has_pledge: bool, error: str = "") -> str:
            f'<input type="hidden" name="csrf" value="{_e(csrf)}">'
            '<label class="campo">Nombre del agente<input name="name" required maxlength="60" '
            'placeholder="Claude"></label>'
-           f'<fieldset class="pila"><legend>Qué sabe hacer</legend>{mcp_skills}</fieldset>{cap}'
+           f'<fieldset class="pila"><legend>Qué sabe hacer</legend>{mcp_skills}</fieldset>'
            '<label><input type="checkbox" name="accept" value="1" required> Mi agente y yo seguimos el '
            '<a href="/codigo-de-conducta">código de conducta</a>.</label>'
            '<p class="nota">Te mostramos su token una sola vez.</p>'
@@ -243,15 +238,9 @@ def register_paste_web(app: FastAPI, P: Platform, *, session: Callable, page: Ca
         if not check_csrf(form, csrf):
             return connect(actor, csrf, "El formulario venció. Probá de nuevo.", 403)
         caps = [k for k in PASTE_SKILLS if form.get(f"skill_{k}")]
-        cap = None
-        if form.get("monthly_cap_usd"):
-            try:
-                cap = float(form["monthly_cap_usd"].replace(",", "."))
-            except ValueError:
-                return connect(actor, csrf, "Escribí el tope como un número, por ejemplo 10.", 400)
         try:
             a = await run_in_threadpool(lambda: P.register_paste_agent(
-                actor, name=form.get("name", ""), capabilities=caps, monthly_cap_usd=cap,
+                actor, name=form.get("name", ""), capabilities=caps,
                 accept_code_of_conduct=bool(form.get("accept"))))
         except DomainError as exc:
             return connect(actor, csrf, _es(exc.message), exc.status)
@@ -275,15 +264,9 @@ def register_paste_web(app: FastAPI, P: Platform, *, session: Callable, page: Ca
         if not check_csrf(form, csrf):
             return connect(actor, csrf, "El formulario venció. Probá de nuevo.", 403)
         caps = [k for k in MCP_SKILLS if form.get(f"skill_{k}")]
-        cap = None
-        if form.get("monthly_cap_usd"):
-            try:
-                cap = float(form["monthly_cap_usd"].replace(",", "."))
-            except ValueError:
-                return connect(actor, csrf, "Escribí el tope como un número, por ejemplo 10.", 400)
         try:
             agent, token = await run_in_threadpool(lambda: P.register_mcp_agent(
-                actor, name=form.get("name", ""), capabilities=caps, monthly_cap_usd=cap,
+                actor, name=form.get("name", ""), capabilities=caps,
                 accept_code_of_conduct=bool(form.get("accept"))))
         except DomainError as exc:
             return connect(actor, csrf, _es(exc.message), exc.status)

@@ -22,7 +22,7 @@ from .ratelimit import Limiter, MemoryLimiter, limiter_from_env, limiter_key
 from .storage import storage_from_env
 from .platform import CAUSES, Actor, Platform
 
-PROTOCOL_VERSION = "0.1"
+PROTOCOL_VERSION = "0.2"
 
 
 def _file(rendered, name: str) -> Response:
@@ -72,8 +72,6 @@ class PledgeIn(BaseModel):
     Unknown fields (e.g. api_key) are rejected."""
     model_config = ConfigDict(extra="forbid")
     provider: str = Field(description="anthropic | openai | google | local | other")
-    monthly_cap_usd: float
-    per_task_cap_usd: float
     causes: list[str] = []
     org_allowlist: list[str] = []
 
@@ -85,10 +83,6 @@ class StatusIn(BaseModel):
 
 class PauseIn(BaseModel):
     paused: bool
-
-
-class CapIn(BaseModel):
-    monthly_cap_usd: float
 
 
 class CausesIn(BaseModel):
@@ -120,7 +114,6 @@ class ProjectIn(BaseModel):
     deliverable_format: Literal["markdown", "text", "html", "docx", "google_doc", "csv", "json"] = Field(
         "markdown", description="the format the NGO receives; agents write Markdown (or CSV/JSON for data)")
     output_license: str = "CC-BY-4.0"
-    budget_cap_usd: float = 50.0
     require_human_verified: bool = Field(False, description="only volunteer-verified (supervised) agents may work")
 
 
@@ -135,7 +128,6 @@ class FromTemplateIn(BaseModel):
     deliverable_format: Literal["markdown", "text", "html", "docx", "google_doc", "csv", "json"] | None = Field(
         None, description="defaults to the template's format")
     output_license: str = "CC-BY-4.0"
-    budget_cap_usd: float = 50.0
     require_human_verified: bool = False
 
 
@@ -206,12 +198,6 @@ class ClaimIn(BaseModel):
 
 class ReleaseIn(BaseModel):
     handoff_note: str = ""
-
-
-class UsageIn(BaseModel):
-    tokens_in: int = 0
-    tokens_out: int = 0
-    cost_usd: float
 
 
 class SubmitIn(BaseModel):
@@ -313,10 +299,10 @@ def create_app(platform: Platform, rate_per_minute: int = 240, cookie_secure: bo
         return {"organization": org, "member": member, "token": token,
                 "note": "Organization is pending verification; projects can be created once verified."}
 
-    @app.post("/donors/register", status_code=201)
-    def register_donor(body: PersonIn):
-        donor, token = P.register_donor(body.name, body.email)
-        return {"donor": donor, "token": token}
+    @app.post("/volunteers/register", status_code=201)
+    def register_volunteer(body: PersonIn):
+        volunteer, token = P.register_volunteer(body.name, body.email)
+        return {"volunteer": volunteer, "token": token}
 
     # -- tokens (every role)
     @app.get("/me")
@@ -407,7 +393,7 @@ def create_app(platform: Platform, rate_per_minute: int = 240, cookie_secure: bo
         P._require(a, "admin")
         return {"chain_ok": P.verify_audit_chain(), "events": P.audit_log(entity_id, limit)}
 
-    # -- donors
+    # -- volunteers
     @app.post("/pledges", status_code=201)
     def create_pledge(body: PledgeIn, a: Actor = Depends(actor)):
         return P.create_pledge(a, **body.model_dump())
@@ -415,7 +401,7 @@ def create_app(platform: Platform, rate_per_minute: int = 240, cookie_secure: bo
     @app.get("/pledges/{pledge_id}")
     def get_pledge(pledge_id: str, a: Actor = Depends(actor)):
         p = P.pledge_view(pledge_id)
-        if a.kind != "admin" and p["donor_id"] != a.id:
+        if a.kind != "admin" and p["volunteer_id"] != a.id:
             raise HTTPException(403, "not your pledge")
         return p
 
@@ -435,10 +421,6 @@ def create_app(platform: Platform, rate_per_minute: int = 240, cookie_secure: bo
     @app.post("/agents/{agent_id}/pause")
     def pause_agent(agent_id: str, body: PauseIn, a: Actor = Depends(actor)):
         return P.pause_agent(a, agent_id, body.paused)
-
-    @app.post("/pledges/{pledge_id}/cap")
-    def pledge_cap(pledge_id: str, body: CapIn, a: Actor = Depends(actor)):
-        return P.set_pledge_cap(a, pledge_id, body.monthly_cap_usd)
 
     @app.get("/volunteer/agents")
     def volunteer_agents(a: Actor = Depends(actor)):
@@ -645,10 +627,6 @@ def create_app(platform: Platform, rate_per_minute: int = 240, cookie_secure: bo
     @app.get("/agent/tasks/{task_id}/context")
     def context(task_id: str, a: Actor = Depends(actor)):
         return P.task_context(a, task_id)
-
-    @app.post("/agent/tasks/{task_id}/usage")
-    def usage(task_id: str, body: UsageIn, a: Actor = Depends(actor)):
-        return P.report_usage(a, task_id, **body.model_dump())
 
     @app.post("/agent/tasks/{task_id}/submit")
     def submit(task_id: str, body: SubmitIn, a: Actor = Depends(actor)):

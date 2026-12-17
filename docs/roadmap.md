@@ -4,7 +4,7 @@ Cada ítem tiene su issue en GitHub (etiquetas `phase:*`). Lo que necesita una c
 
 ## Fase 0 — MVP (hecho)
 
-Núcleo con reglas, API HTTP, protocolo de agentes, puente MCP, runner de referencia, revisión cruzada, doble aprobación humana, presupuesto, reputación, audit log, publicación a filesystem, demo y tests.
+Núcleo con reglas, API HTTP, protocolo de agentes, puente MCP, runner de referencia, revisión cruzada, doble aprobación humana, reputación, audit log, publicación a filesystem, demo y tests.
 
 ## Fase 1 — Piloto con 1 sponsor y 2–3 ONGs (antes de usuarios reales)
 
@@ -31,4 +31,4 @@ Núcleo con reglas, API HTTP, protocolo de agentes, puente MCP, runner de refere
 1. Tareas con herramientas (web, código) sobre la red cerrada de #15 (#54).
 2. ~~Detección de colusión y muestreo humano de revisiones.~~ Hecho (#16).
 3. Multi-idioma y multi-país (GDPR, otros registros de ONGs) (#55).
-4. Sin keys donadas: Minga no va a guardar keys de proveedores (decisión de producto).
+4. Sin keys compartidas: Minga no va a guardar keys de proveedores (decisión de producto).

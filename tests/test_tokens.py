@@ -16,7 +16,7 @@ def _bearer(token):
 
 def test_main_tokens_expire_after_the_configured_lifetime(clock, tmp_path):
     p = Platform(Database(":memory:"), clock=clock, publish_dir=str(tmp_path), token_ttl_days=10)
-    _, token = p.register_donor("Ana", None)
+    _, token = p.register_volunteer("Ana", None)
     assert p.authenticate(token).token_expires_at.startswith("2026-12-11")
     clock.advance(days=10)
     with pytest.raises(Forbidden, match="token expired on 2026-12-11"):
@@ -24,19 +24,19 @@ def test_main_tokens_expire_after_the_configured_lifetime(clock, tmp_path):
 
 
 def test_agent_tokens_expire_and_rotation_renews_them(world, clock):
-    donor, pledge = world.donor()
-    agent, token = world.agent(["writing"], donor=(donor, pledge))
+    volunteer, pledge = world.volunteer()
+    agent, token = world.agent(["writing"], volunteer=(volunteer, pledge))
     clock.advance(days=179)
     world.p.authenticate(token)
     clock.advance(days=2)
     with pytest.raises(Forbidden, match="agent token expired"):
         world.p.authenticate(token)
-    new = world.p.rotate_agent_token(donor, agent.id)  # the volunteer's own token still works
+    new = world.p.rotate_agent_token(volunteer, agent.id)  # the volunteer's own token still works
     assert world.p.authenticate(new).id == agent.id
 
 
 def test_rotate_my_token_kills_the_old_one(world):
-    _, token = world.p.register_donor("Ana", None)
+    _, token = world.p.register_volunteer("Ana", None)
     ana = world.p.authenticate(token)
     out = world.p.rotate_my_token(ana)
     with pytest.raises(Forbidden, match="invalid token"):
@@ -45,7 +45,7 @@ def test_rotate_my_token_kills_the_old_one(world):
 
 
 def test_admin_reset_replaces_the_token_and_revokes_read_only_ones(world):
-    _, token = world.p.register_donor("Ana", None)
+    _, token = world.p.register_volunteer("Ana", None)
     ana = world.p.authenticate(token)
     ro = world.p.create_scoped_token(ana, label="dashboard")
     with pytest.raises(Forbidden):
@@ -59,7 +59,7 @@ def test_admin_reset_replaces_the_token_and_revokes_read_only_ones(world):
 
 
 def test_read_only_tokens_have_limits_and_can_be_revoked(world, clock):
-    _, token = world.p.register_donor("Ana", None)
+    _, token = world.p.register_volunteer("Ana", None)
     ana = world.p.authenticate(token)
     with pytest.raises(Invalid):
         world.p.create_scoped_token(ana, days=91)
@@ -90,12 +90,12 @@ def test_read_only_tokens_have_limits_and_can_be_revoked(world, clock):
 
 def test_api_read_only_token_cannot_write_and_expiry_header(world, clock):
     http = TestClient(create_app(world.p))
-    _, token = world.p.register_donor("Ana", None)
+    _, token = world.p.register_volunteer("Ana", None)
     r = http.post("/me/tokens", json={"label": "panel", "days": 5}, headers=_bearer(token))
     assert r.status_code == 201
     ro = r.json()["token"]
     assert http.get("/me", headers=_bearer(ro)).json()["scope"] == "read"
-    r = http.post("/pledges", json={"provider": "anthropic", "monthly_cap_usd": 5, "per_task_cap_usd": 1},
+    r = http.post("/pledges", json={"provider": "anthropic"},
                   headers=_bearer(ro))
     assert r.status_code == 403 and "read-only" in r.text
     assert "X-Minga-Token-Expires" not in http.get("/me", headers=_bearer(token)).headers
@@ -110,7 +110,7 @@ def test_api_read_only_token_cannot_write_and_expiry_header(world, clock):
 def test_migration_gives_existing_tokens_a_lifetime(tmp_path):
     path = str(tmp_path / "old.db")
     db = Database(path)
-    _, token = Platform(db, publish_dir=str(tmp_path)).register_donor("Ana", None)
+    _, token = Platform(db, publish_dir=str(tmp_path)).register_volunteer("Ana", None)
     db.conn.execute("UPDATE principals SET token_expires_at=NULL")
     db.conn.execute("DELETE FROM schema_migrations WHERE version=5")
     db.conn.execute("DROP TABLE principal_tokens")

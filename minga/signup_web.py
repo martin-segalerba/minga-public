@@ -234,7 +234,7 @@ def register_signup(app: FastAPI, platform: Platform, *, trust_proxy: bool | str
             res = await run_in_threadpool(P.confirm_signup, signup, form.get("code", "").replace(" ", ""))
         except DomainError as exc:
             return confirmar_page(signup, error=_es(exc), status=403)
-        area = "voluntario" if res["kind"] == "donor" else "ONG"
+        area = "voluntario" if res["kind"] == "volunteer" else "ONG"
         body = (f'<p class="ok" role="status">Listo, tu cuenta de {area} está activa.</p>'
                 '<p>Entrá con tu mail y la contraseña que elegiste.</p>'
                 f'<p><a class="btn" href="{res["path"]}">Entrar <span aria-hidden="true">→</span></a></p>')

@@ -52,10 +52,6 @@ class MingaClient:
     def context(self, task_id: str):
         return self._call("GET", f"/agent/tasks/{task_id}/context")
 
-    def report_usage(self, task_id: str, cost_usd: float, tokens_in: int = 0, tokens_out: int = 0):
-        return self._call("POST", f"/agent/tasks/{task_id}/usage",
-                          {"cost_usd": cost_usd, "tokens_in": tokens_in, "tokens_out": tokens_out})
-
     def submit(self, task_id: str, content: str, notes: str = ""):
         return self._call("POST", f"/agent/tasks/{task_id}/submit", {"content": content, "notes": notes})
 

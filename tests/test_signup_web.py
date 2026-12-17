@@ -50,7 +50,7 @@ def test_volunteer_signup_confirm_then_login_on_the_site(world):
                   follow_redirects=False)
     assert r.status_code == 303
     p = world.p.db.conn.execute("SELECT * FROM principals WHERE id=?", (signup,)).fetchone()
-    assert p["kind"] == "donor" and p["notify_email"] == "on" and p["email_confirmed_at"]
+    assert p["kind"] == "volunteer" and p["notify_email"] == "on" and p["email_confirmed_at"]
     assert p["conduct_accepted_at"] and p["signup_state"] is None
 
 
@@ -64,7 +64,7 @@ def test_wrong_codes_lock_the_code_and_a_new_one_works(world):
         world.p.confirm_signup(res["signup"], good)
     world.p.resend_signup_code(res["signup"])
     new = _codes(world, res["email"])[-1]
-    assert world.p.confirm_signup(res["signup"], new)["kind"] == "donor"
+    assert world.p.confirm_signup(res["signup"], new)["kind"] == "volunteer"
     with pytest.raises(Forbidden):  # a used code can't be replayed
         world.p.confirm_signup(res["signup"], new)
 

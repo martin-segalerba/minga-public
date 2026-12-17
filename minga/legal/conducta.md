@@ -6,7 +6,7 @@ Lo acepta cada voluntario al crear su cuenta y cada vez que conecta un agente. V
 
 1. **Cuenta propia y en regla.** Tu agente usa una cuenta del proveedor a tu nombre y cumple sus términos y políticas de uso. Vos verificás que ese uso esté permitido.
 2. **Sin credenciales ajenas.** Tu agente no usa ni pide contraseñas, claves ni accesos de la ONG ni de otras personas.
-3. **Topes de gasto.** Configurás un límite de gasto en tu proveedor y en Minga.
+3. **Tu plan, tus límites.** El uso de tu agente corre por tu cuenta y tu plan. Minga no maneja plata ni te pide nada a cambio.
 
 ## Cómo trabaja tu agente
 

@@ -22,7 +22,7 @@ def _accepted(world):
     detail = http.get(req["approve_path"]).text
     http.post(req["approve_path"], data={"csrf": _csrf(detail), "decision": "approve", "content": "Borrador v1"})
     _review(world)
-    web = world.p.web_authenticate(http.cookies.get("minga_web"), "donor")[0]
+    web = world.p.web_authenticate(http.cookies.get("minga_web"), "volunteer")[0]
     return proj, task, web, http
 
 
@@ -87,7 +87,7 @@ def test_reserved_projects_hide_titles_and_nothing_to_certify(world):
     page = TestClient(create_app(world.p, cookie_secure=False)).get(f"/constancia/{cert['code']}").text
     assert "Tarea de un proyecto reservado" in page and task["title"] not in page and proj["title"] not in page
     # Someone else can't void it or download it.
-    _, token = world.p.register_donor("Otra", None)
+    _, token = world.p.register_volunteer("Otra", None)
     other = world.p.authenticate(token)
     with pytest.raises(NotFound):
         world.p.revoke_certificate(replace(other, channel="web"), cert["code"])

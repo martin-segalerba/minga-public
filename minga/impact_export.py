@@ -27,9 +27,8 @@ def _summary_rows(report: dict) -> list[tuple[str, str]]:
     rows = [("Período", _period(report))]
     if report.get("sponsor"):
         rows.insert(0, ("Empresa", report["sponsor"]["name"]))
-        rows.append(("Personas que donan", str(report.get("members", 0))))
-    rows += [("Créditos donados usados (USD)", f"{report['cost_usd']:.2f}"),
-             ("Tareas aprobadas", str(report["tasks_accepted"])),
+        rows.append(("Personas voluntarias", str(report.get("members", 0))))
+    rows += [("Tareas aprobadas", str(report["tasks_accepted"])),
              ("Proyectos apoyados", str(len(report["projects"]))),
              ("Organizaciones apoyadas", str(report.get("organizations", 0))),
              ("Entregas publicadas", str(report.get("published", 0)))]
@@ -86,8 +85,7 @@ def to_pdf(report: dict, *, generated_at: str = "") -> bytes:
         text = (f"- {p['title']} ({p['organization']}). {STATUS_ES.get(p['status'], p['status'])}. "
                 f"Tareas aprobadas: {p.get('tasks_accepted', 0)}.")
         lines += [(10, part) for part in _wrap(text, 95)]
-    lines += [(10, ""), (8, "Contenido producido con agentes de IA y revisado por personas. Los montos son los "
-                         "créditos que los donantes reportaron."), (8, f"Generado {generated_at[:16]} UTC")]
+    lines += [(10, ""), (8, "Contenido producido con agentes de IA de voluntarios y revisado por personas."), (8, f"Generado {generated_at[:16]} UTC")]
 
     pages, current, y = [], [], 800
     for size, text in lines:

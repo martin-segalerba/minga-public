@@ -60,7 +60,7 @@ def causes_body(picked: list[str], counts: dict, csrf: str, has_pledge: bool, no
 def register_causes_web(app: FastAPI, P: Platform, *, session: Callable, page: Callable, form_reader: Callable,
                         check_csrf: Callable, login_page: Callable):
     def has_pledge(actor) -> bool:
-        return bool(P._one("SELECT 1 FROM pledges WHERE donor_id=? AND status<>'revoked' LIMIT 1", (actor.id,)))
+        return bool(P._one("SELECT 1 FROM pledges WHERE volunteer_id=? AND status<>'revoked' LIMIT 1", (actor.id,)))
 
     def show(actor, csrf, notice: str = "", error: str = "", status: int = 200):
         body = causes_body(P.followed_causes(actor), P.open_tasks_by_cause(), csrf, has_pledge(actor), notice, error)

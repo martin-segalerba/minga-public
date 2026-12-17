@@ -24,15 +24,14 @@ TEMPLATES: dict[str, dict] = {
         "plan": [
             {"key": "outline", "title": "Estructura del informe",
              "instructions": "Proponé la estructura del informe (secciones y qué va en cada una) a partir del "
-                             "brief. Solo usá datos que estén en el brief.", "skills": ["writing"],
-             "estimate_usd": 0.5},
+                             "brief. Solo usá datos que estén en el brief.", "skills": ["writing"]},
             {"key": "draft", "title": "Redactar el informe",
              "instructions": "Redactá el informe completo siguiendo la estructura aceptada. No inventes cifras: "
                              "si falta un dato, dejalo marcado como [FALTA: ...].", "skills": ["writing"],
-             "depends_on": ["outline"], "estimate_usd": 1.5},
+             "depends_on": ["outline"]},
             {"key": "summary", "title": "Resumen de una página",
              "instructions": "Escribí un resumen de una página para mandar por mail, a partir del informe.",
-             "skills": ["writing"], "depends_on": ["draft"], "estimate_usd": 0.5},
+             "skills": ["writing"], "depends_on": ["draft"]},
         ],
     },
     "translation": {
@@ -49,11 +48,11 @@ TEMPLATES: dict[str, dict] = {
         "plan": [
             {"key": "translate", "title": "Traducir",
              "instructions": "Traducí el texto del brief al idioma pedido, respetando el glosario. "
-                             "Mantené formato, títulos y listas.", "skills": ["translation"], "estimate_usd": 1.5},
+                             "Mantené formato, títulos y listas.", "skills": ["translation"]},
             {"key": "proofread", "title": "Corregir la traducción",
              "instructions": "Revisá la traducción contra el original: sentido, terminología del glosario y "
                              "naturalidad. Entregá el texto final corregido.", "skills": ["translation"],
-             "depends_on": ["translate"], "estimate_usd": 0.8},
+             "depends_on": ["translate"]},
         ],
     },
     "guide": {
@@ -70,15 +69,14 @@ TEMPLATES: dict[str, dict] = {
         "plan": [
             {"key": "outline", "title": "Índice de la guía",
              "instructions": "Proponé el índice de la guía pensando en quién la va a leer.",
-             "skills": ["writing"], "estimate_usd": 0.5},
+             "skills": ["writing"]},
             {"key": "write", "title": "Escribir la guía",
              "instructions": "Escribí la guía completa en lenguaje claro, con pasos numerados donde haga falta. "
                              "No inventes requisitos, horarios ni direcciones: si faltan, marcalos como "
-                             "[FALTA: ...].", "skills": ["writing"], "depends_on": ["outline"],
-             "estimate_usd": 1.5},
+                             "[FALTA: ...].", "skills": ["writing"], "depends_on": ["outline"]},
             {"key": "faq", "title": "Preguntas frecuentes",
              "instructions": "Agregá una sección de preguntas frecuentes a partir de la guía.",
-             "skills": ["writing"], "depends_on": ["write"], "estimate_usd": 0.5},
+             "skills": ["writing"], "depends_on": ["write"]},
         ],
     },
     "landing": {
@@ -95,10 +93,10 @@ TEMPLATES: dict[str, dict] = {
         "plan": [
             {"key": "copy", "title": "Textos de la página",
              "instructions": "Escribí título, bajada, secciones y llamado a la acción. Solo con los datos del "
-                             "brief.", "skills": ["writing"], "estimate_usd": 1.0},
+                             "brief.", "skills": ["writing"]},
             {"key": "variants", "title": "Variantes del título y del botón",
              "instructions": "Proponé 3 variantes del título y 3 del texto del botón, explicando cada una en "
-                             "una línea.", "skills": ["writing"], "depends_on": ["copy"], "estimate_usd": 0.3},
+                             "una línea.", "skills": ["writing"], "depends_on": ["copy"]},
         ],
     },
     "dataset": {
@@ -115,15 +113,15 @@ TEMPLATES: dict[str, dict] = {
         "plan": [
             {"key": "schema", "title": "Definir columnas y reglas",
              "instructions": "Definí las columnas, el formato de cada una y cómo marcar datos faltantes.",
-             "skills": ["research"], "estimate_usd": 0.3},
+             "skills": ["research"]},
             {"key": "collect", "title": "Reunir los datos",
              "instructions": "Armá la base con las fuentes del brief. Cada fila con su fuente. No completes "
                              "datos que no estén en una fuente.", "skills": ["research"],
-             "depends_on": ["schema"], "estimate_usd": 2.0},
+             "depends_on": ["schema"]},
             {"key": "check", "title": "Revisar duplicados y faltantes",
              "instructions": "Revisá la base: duplicados, formatos, faltantes. Entregá la base limpia y una "
                              "lista de lo que no se pudo confirmar.", "skills": ["research"],
-             "depends_on": ["collect"], "estimate_usd": 0.7},
+             "depends_on": ["collect"]},
         ],
     },
 }

@@ -1,4 +1,4 @@
-# Runner de un donante con la red cerrada (issue #15).
+# Runner de un voluntario con la red cerrada (issue #15).
 #
 # El runner vive en la red `sandbox`, que es interna: no tiene salida a
 # internet. Lo único que ve es el proxy `egress`, que está en las dos redes y
@@ -23,7 +23,7 @@ services:
       context: ../..
       dockerfile: Dockerfile.runner
     # --require-sandbox: si la red no está cerrada, el runner no arranca.
-    command: ["--brain", "anthropic", "--local-cap-usd", "5", "--require-sandbox"]
+    command: ["--brain", "anthropic", "--max-tasks", "5", "--require-sandbox"]
     environment:
       MINGA_URL: ${MINGA_URL}
       MINGA_AGENT_TOKEN: ${MINGA_AGENT_TOKEN}

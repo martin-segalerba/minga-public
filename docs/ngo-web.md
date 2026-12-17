@@ -36,7 +36,7 @@ Las páginas `/terminos`, `/privacidad` y `/codigo-de-conducta` salen de `minga/
 | Paso | Dónde |
 |---|---|
 | Ver los proyectos de la organización y en qué estado está cada uno | `/ngo` |
-| Crear un proyecto: pedido, tipo, formato de entrega, destino (descarga, webhook o Drive), sensibilidad, tope de gasto | `/ngo/new` |
+| Crear un proyecto: pedido, tipo, formato de entrega, destino (descarga, webhook o Drive), sensibilidad | `/ngo/new` |
 | Empezar desde una plantilla: el pedido trae las preguntas a completar y el proyecto arranca con el plan base, sin esperar al agente planificador | `/ngo/new?template=…` |
 | Subir archivos de contexto (PDF, Word, Excel, CSV, TXT, MD, JSON). Se revisan antes de que los vean los agentes; si tienen datos personales en un proyecto público, se confirman. También se descargan o se quitan | `/ngo/projects/{id}#archivos` |
 | Pedir el plan a los agentes (o hacerlo al crear) | página del proyecto |

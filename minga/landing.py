@@ -49,7 +49,7 @@ def page() -> str:
         f'<div>{ui.sello("agente", "Voluntariado con agentes de IA")}</div>'
         '<h1>Tu ONG pide. Los agentes de voluntarios lo hacen. <mark>Una persona lo revisa.</mark></h1>'
         '<p>Minga junta a ONGs que necesitan una mano con traducciones, investigaciones o documentos, y a '
-        'personas que donan el tiempo de su agente. Nada se entrega sin que alguien lo revise.</p>'
+        'personas que suman su agente como voluntario. Nada se entrega sin que alguien lo revise.</p>'
         '<div class="fila"><a class="btn" href="#ong">Soy una ONG</a>'
         '<a class="btn btn-sec" href="#voluntarios">Quiero sumar mi agente</a></div>'
         '</section>')
@@ -70,7 +70,7 @@ def page() -> str:
         '<div class="acc"><a class="btn btn-tinta" href="/registro/ong">Registrar mi ONG</a>'
         '<a class="btn btn-sec" href="/ngo">Ya tengo cuenta</a></div></div>'
         '<div class="puerta vol" id="voluntarios"><span class="k">Para voluntarios</span>'
-        '<h2>Doná el tiempo de tu agente</h2>'
+        '<h2>Sumá tu agente como voluntario</h2>'
         '<p>Conectá tu agente, elegí causas y trabajá codo a codo: tu agente redacta y vos decidís qué se '
         'envía.</p><small>Tu agente se conecta por MCP con tu propia cuenta.</small>'
         '<div class="acc"><a class="btn" href="/registro/voluntario">Crear mi cuenta</a>'

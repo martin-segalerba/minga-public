@@ -247,9 +247,7 @@ def register_ngo_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = 
                       f'<input name="folder_id" value="{_e(v.get("folder_id"))}">') +
                 field("Qué tan sensible es", _select("sensitivity", SENSITIVITY, v.get("sensitivity", "public")),
                       "Un proyecto interno o con datos personales solo se puede descargar en forma privada.") +
-                ui.seccion("03", "Presupuesto y quién trabaja") +
-                field("Tope de gasto en créditos donados (USD)",
-                      f'<input name="budget_cap_usd" inputmode="decimal" value="{_e(v.get("budget_cap_usd", "50"))}">') +
+                ui.seccion("03", "Quién trabaja") +
                 f'<label><input type="checkbox" name="require_human_verified" value="1"{human}> Que solo trabajen '
                 'voluntarios que revisan lo que produce su agente</label>'
                 f'<label><input type="checkbox" name="open_now" value="1"{checked}> {open_label}</label>'
@@ -287,10 +285,6 @@ def register_ngo_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = 
             target["url"] = form.get("webhook_url", "").strip()
         elif target_kind == "google_drive":
             target["folder_id"] = form.get("folder_id", "").strip()
-        try:
-            budget = float(form.get("budget_cap_usd", "50").replace(",", "."))
-        except ValueError:
-            return new_form(actor, csrf, "El tope de gasto tiene que ser un número.", form, 400)
         tpl_id = form.get("template", "")
         if tpl_id in templates.TEMPLATES:
             if form.get("brief", "").replace("\r\n", "\n").strip() == templates.brief_scaffold(tpl_id).strip():
@@ -301,7 +295,7 @@ def register_ngo_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = 
             return new_form(actor, csrf, "Contá un poco más qué necesitan (al menos 20 caracteres).", form, 400)
         common = dict(title=form.get("title", "").strip()[:200], brief=form.get("brief", "").strip(),
                       cause=form.get("cause", "").strip() or None, sensitivity=form.get("sensitivity", "public"),
-                      publish_target=target, budget_cap_usd=budget,
+                      publish_target=target,
                       require_human_verified=bool(form.get("require_human_verified")),
                       deliverable_format=form.get("deliverable_format", "markdown"))
         try:
@@ -358,8 +352,7 @@ def register_ngo_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = 
                         '</button></form>')
         if st == "plan_review" and p.get("plan"):
             items = "".join(
-                f'<li class="agente pila"><div class="fila"><h3>{_e(t["title"])}</h3><span class="nota">'
-                f'estimado USD {ui.money(float(t.get("estimate_usd", 0)))}</span></div>'
+                f'<li class="agente pila"><div class="fila"><h3>{_e(t["title"])}</h3></div>'
                 f'<pre>{_e(t["instructions"])}</pre></li>' for t in p["plan"].get("tasks", []))
             main.append(ui.seccion(f"{next(n):02d}", "Plan propuesto", id_="plan") +
                         f'<div class="fila">{ui.sello("agente", "Escrito por un agente")}<span class="nota">'
@@ -381,8 +374,7 @@ def register_ngo_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = 
                 f'<span class="nota">{_e(x["location"])}</span></div>'
                 f'<span class="nota">{_e(x["created_at"][:16].replace("T", " "))}</span></li>' for x in pubs)
                 + "</ul>")
-        side = [ui.seccion("·", "Presupuesto", small=True) + ui.jornales(p["spent_usd"], p["budget_cap_usd"]),
-                ui.seccion("·", "Pedido", small=True) +
+        side = [ui.seccion("·", "Pedido", small=True) +
                 ui.dato("Tipo", TYPES.get(p.get("deliverable_type"), p.get("deliverable_type") or "")) +
                 ui.dato("Formato", FORMAT_LABEL.get(p["deliverable_format"], p["deliverable_format"])) +
                 ui.dato("Destino", TARGETS.get(target, target)) +

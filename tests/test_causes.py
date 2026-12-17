@@ -18,8 +18,8 @@ def test_followed_causes_filter_tasks_and_causeless_projects_stay_open(world):
     world.manual_project(member, title="Escuela", cause="education")
     world.manual_project(member, title="Hospital", cause="health")
     world.manual_project(member, title="General", cause=None)
-    d, pledge = world.donor()
-    a, _ = world.agent(["writing"], donor=(d, pledge))
+    d, pledge = world.volunteer()
+    a, _ = world.agent(["writing"], volunteer=(d, pledge))
     assert len(world.p.available_tasks(a)) == 3
     assert world.p.set_followed_causes(d, ["health", "health"]) == ["health"]
     assert world.p.followed_causes(d) == ["health"]
@@ -30,7 +30,7 @@ def test_followed_causes_filter_tasks_and_causeless_projects_stay_open(world):
     assert len(world.p.available_tasks(a)) == 3
     with pytest.raises(Invalid):
         world.p.set_followed_causes(d, ["astrologia"])
-    _, token = world.p.register_donor("Sin agente", None)
+    _, token = world.p.register_volunteer("Sin agente", None)
     with pytest.raises(Conflict):
         world.p.set_followed_causes(world.p.authenticate(token), ["health"])
     with pytest.raises(Invalid):
@@ -42,14 +42,14 @@ def test_followed_causes_filter_tasks_and_causeless_projects_stay_open(world):
 def test_volunteer_picks_causes_on_the_web(world):
     _, member = world.org()
     world.manual_project(member, cause="health")
-    _, vtoken = world.p.register_donor("Voluntaria", "vol@example.org")
+    _, vtoken = world.p.register_volunteer("Voluntaria", "vol@example.org")
     vol = world.p.authenticate(vtoken)
     world.p.enroll_web_approval(vol, PASSWORD)
     http = _browser(world)
     _login(http, "vol@example.org")
     assert "Cuando conectes un agente" in http.get("/approve/perfil").text
     assert "Conectá uno primero" in http.get("/approve/causas").text
-    world.p.create_pledge(vol, provider="other", monthly_cap_usd=10, per_task_cap_usd=2)
+    world.p.create_pledge(vol, provider="other")
     prof = http.get("/approve/perfil").text
     assert "Causas que seguís" in prof and "Todas. Tu agente toma tareas de cualquier causa." in prof
     page = http.get("/approve/causas").text
@@ -67,9 +67,9 @@ def test_api_and_ngo_form(world):
     api = TestClient(create_app(world.p, cookie_secure=False))
     catalog = api.get("/causes").json()
     assert {"id": "health", "label": "Salud"} in catalog
-    d, _ = world.donor()
-    _, token = world.p.register_donor("Por API", None)
-    world.p.create_pledge(world.p.authenticate(token), provider="other", monthly_cap_usd=5, per_task_cap_usd=1)
+    d, _ = world.volunteer()
+    _, token = world.p.register_volunteer("Por API", None)
+    world.p.create_pledge(world.p.authenticate(token), provider="other")
     h = {"Authorization": f"Bearer {token}"}
     assert api.put("/volunteer/causes", json={"causes": ["gender"]}, headers=h).json() == {"causes": ["gender"]}
     assert api.get("/volunteer/causes", headers=h).json() == {"causes": ["gender"]}

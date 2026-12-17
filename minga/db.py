@@ -500,6 +500,38 @@ def _agent_connection(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE agents ADD COLUMN connection TEXT NOT NULL DEFAULT 'token'")
 
 
+def _no_money(conn: sqlite3.Connection) -> None:
+    # Issue #90: Minga does not handle money. Each volunteer uses their own
+    # account and plan, so there are no USD caps, budgets, estimates or costs,
+    # and the person who connects an agent is a volunteer, not a donor.
+    #
+    # The principals.kind CHECK can't be changed with ALTER TABLE and the table
+    # is referenced by many others, so the constraint text is rewritten in
+    # place (the documented writable_schema procedure: the on-disk format of
+    # the rows doesn't change), then the rows are updated.
+    row = conn.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='principals'").fetchone()
+    old_sql = row[0]
+    if "'donor'" in old_sql:
+        new_sql = old_sql.replace("'donor'", "'volunteer'")
+        version = conn.execute("PRAGMA schema_version").fetchone()[0]
+        conn.execute("PRAGMA writable_schema=ON")
+        try:
+            conn.execute("UPDATE sqlite_master SET sql=? WHERE type='table' AND name='principals'", (new_sql,))
+            conn.execute(f"PRAGMA schema_version={version + 1}")
+        finally:
+            conn.execute("PRAGMA writable_schema=OFF")
+    conn.execute("UPDATE principals SET kind='volunteer' WHERE kind='donor'")
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(pledges)")}
+    if "donor_id" in cols:
+        conn.execute("ALTER TABLE pledges RENAME COLUMN donor_id TO volunteer_id")
+    for table, column in (("pledges", "monthly_cap_usd"), ("pledges", "per_task_cap_usd"),
+                          ("projects", "budget_cap_usd"), ("tasks", "estimate_usd")):
+        if column in {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}:
+            conn.execute(f"ALTER TABLE {table} DROP COLUMN {column}")
+    # Spend reports only fed the caps and the cost totals; both are gone.
+    conn.execute("DROP TABLE IF EXISTS usage")
+
+
 MIGRATIONS: list[tuple[int, str, Callable[[sqlite3.Connection], None]]] = [
     (1, "baseline schema", _baseline),
     (2, "submissions.approval_channel (web approval, #25)",
@@ -519,6 +551,7 @@ MIGRATIONS: list[tuple[int, str, Callable[[sqlite3.Connection], None]]] = [
     (15, "copy and paste agents (#80)", _agent_connection),
     (16, "remote MCP agents (#81)", _agent_mcp),
     (17, "volunteer certificates (#84)", _certificates),
+    (18, "no money: volunteers, no USD caps or costs (#90)", _no_money),
 ]
 
 LATEST_VERSION = MIGRATIONS[-1][0]

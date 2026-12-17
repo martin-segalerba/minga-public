@@ -1,5 +1,5 @@
 """Mis agentes (issue #79): the volunteer sees their agents, pauses or
-resumes them and changes the monthly cap of their donation, from the web.
+resumes them, from the web.
 
 A pause only stops new tasks: what the agent already holds stays with it.
 An agent an admin suspended stays suspended; the volunteer can't lift it."""
@@ -39,16 +39,14 @@ def agents_summary(agents: list[dict]) -> str:
     rows = []
     for a in agents:
         kind, label = STATE.get(a["state"], ("borrador", a["state"]))
-        p = a["pledge"]
         rows.append(f'<li><div class="cuerpo"><b>{_e(a["name"])}</b><span class="nota">'
-                    f'Tope USD {ui.money(p["monthly_cap_usd"])}/mes, usado {ui.money(p["spent_usd"])} · '
-                    f'{_e(_tasks(a["holding"]))}</span></div>{ui.sello(kind, label)}</li>')
+                    f'{_e(_tasks(a["holding"]))} · {a["accepted"]} entregas aceptadas</span></div>'
+                    f'{ui.sello(kind, label)}</li>')
     return f'<ul class="filas">{"".join(rows)}</ul><p><a href="/approve/agentes">Ver y pausar tus agentes</a></p>'
 
 
 def _agent_card(a: dict, csrf: str) -> str:
     kind, label = STATE.get(a["state"], ("borrador", a["state"]))
-    p = a["pledge"]
     h = f'<input type="hidden" name="csrf" value="{_e(csrf)}"><input type="hidden" name="agent_id" value="{_e(a["id"])}">'
     if a["state"] == "active":
         toggle = (f'<form method="post" action="/approve/agentes">{h}<input type="hidden" name="action" '
@@ -67,12 +65,6 @@ def _agent_card(a: dict, csrf: str) -> str:
     shared = (f' Lo comparte con {a["pledge"]["shared_with"]} '
               f'{"agente más" if a["pledge"]["shared_with"] == 1 else "agentes más"}.'
               if a["pledge"]["shared_with"] else "")
-    cap = (f'<form class="fila" method="post" action="/approve/agentes"><input type="hidden" name="csrf" '
-           f'value="{_e(csrf)}"><input type="hidden" name="action" value="cap"><input type="hidden" '
-           f'name="pledge_id" value="{_e(p["id"])}"><label class="campo">Tope mensual en USD'
-           f'<input name="monthly_cap_usd" inputmode="decimal" value="{_e(ui.money(p["monthly_cap_usd"]))}" '
-           'required style="max-width:9rem"></label><button class="sec btn-chico">Guardar tope</button></form>'
-           if a["state"] != "suspended" and p["status"] != "revoked" else "")
     if a.get("connection") == "paste":
         seen = "Copiar y pegar"
         work = (f'<p><a class="btn btn-sec btn-chico" href="/approve/agentes/{_e(a["id"])}">Ver sus tareas y '
@@ -90,9 +82,8 @@ def _agent_card(a: dict, csrf: str) -> str:
             + ui.dato("Entregas aceptadas", str(a["accepted"]))
             + ui.dato("Habilidades", ", ".join(a["capabilities"]) or "ninguna")
             + ui.dato("Conexión", seen)
-            + ui.jornales(p["spent_usd"], p["monthly_cap_usd"])
             + (f'<p class="nota">{_e(shared.strip())}</p>' if shared else "")
-            + work + cap + "</article>")
+            + work + "</article>")
 
 
 def agents_body(agents: list[dict], csrf: str, notice: str = "", error: str = "") -> str:
@@ -101,9 +92,8 @@ def agents_body(agents: list[dict], csrf: str, notice: str = "", error: str = ""
         out.append(f'<p class="ok" role="status">{_e(notice)}</p>')
     if error:
         out.append(f'<p class="err" role="alert">{_e(error)}</p>')
-    out.append('<p>Cada agente usa tu propia cuenta y tu plan. Minga nunca recibe claves de proveedores. El tope es '
-               'lo máximo que donás por mes: cuando se llega, tu agente deja de tomar tareas hasta el mes que '
-               'viene.</p>')
+    out.append('<p>Cada agente usa tu propia cuenta y tu plan. Minga nunca recibe claves de proveedores ni '
+               'maneja plata: vos decidís qué tareas toma tu agente y podés pausarlo cuando quieras.</p>')
     out.append('<p><a class="btn" href="/approve/conectar">Conectar un agente <span aria-hidden="true">→</span>'
                '</a></p>')
     if agents:
@@ -116,18 +106,7 @@ def agents_body(agents: list[dict], csrf: str, notice: str = "", error: str = ""
 ERRORS_ES = {"agent not found": "Ese agente no es tuyo o ya no existe.",
              "pledge not found": "Ese aporte no es tuyo o ya no existe.",
              "an admin suspended this agent; only an admin can reactivate it":
-                 "Minga suspendió este agente. Solo un admin puede reactivarlo.",
-             "monthly cap must be between 0 and 10000 USD": "El tope tiene que ser de más de 0 y hasta 10.000 USD."}
-
-
-def _money_in(raw: str) -> float:
-    raw = (raw or "").strip().replace("USD", "").replace(" ", "")
-    if "," in raw:  # 1.234,50 -> 1234.50
-        raw = raw.replace(".", "").replace(",", ".")
-    try:
-        return float(raw)
-    except ValueError:
-        raise DomainError("Escribí el tope como un número, por ejemplo 20.") from None
+                 "Minga suspendió este agente. Solo un admin puede reactivarlo."}
 
 
 def register_agents_web(app: FastAPI, P: Platform, *, session: Callable, page: Callable, form_reader: Callable,
@@ -161,10 +140,6 @@ def register_agents_web(app: FastAPI, P: Platform, *, session: Callable, page: C
                 a = await run_in_threadpool(P.pause_agent, actor, form.get("agent_id", ""), action == "pause")
                 notice = (f"Listo: {a['name']} está en pausa." if action == "pause"
                           else f"Listo: {a['name']} vuelve a tomar tareas.")
-            elif action == "cap":
-                cap = _money_in(form.get("monthly_cap_usd", ""))
-                p = await run_in_threadpool(P.set_pledge_cap, actor, form.get("pledge_id", ""), cap)
-                notice = f"Listo: el tope quedó en USD {ui.money(p['monthly_cap_usd'])} por mes."
             else:
                 return show(actor, csrf, error="No entendí qué querías hacer.", status=400)
         except DomainError as exc:

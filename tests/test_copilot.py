@@ -14,10 +14,10 @@ from minga.mcp_server import handle, serve_stdio
 
 
 def _pair(world, supervision="supervised"):
-    """A donor (volunteer) with their raw token, plus an agent they operate."""
-    _, vtoken = world.p.register_donor("Voluntaria", None)
+    """A volunteer (volunteer) with their raw token, plus an agent they operate."""
+    _, vtoken = world.p.register_volunteer("Voluntaria", None)
     vol = world.p.authenticate(vtoken)
-    pledge = world.p.create_pledge(vol, provider="anthropic", monthly_cap_usd=20, per_task_cap_usd=2, causes=[])
+    pledge = world.p.create_pledge(vol, provider="anthropic", causes=[])
     _, atoken = world.p.register_agent(vol, pledge_id=pledge["id"], name="copiloto", capabilities=["writing"],
                                        accept_code_of_conduct=True, supervision=supervision)
     return vol, vtoken, world.p.authenticate(atoken), atoken
@@ -58,7 +58,7 @@ def test_volunteer_corrects_and_submits_exactly_the_version_they_read(world):
     assert sub["content"] == "el agente cambió algo después"
 
 
-def test_other_donor_cannot_verify_someone_elses_agent(world):
+def test_other_volunteer_cannot_verify_someone_elses_agent(world):
     _, task, _, _, agent, _ = _claimed(world)
     world.p.save_draft(agent, task["id"], "borrador")
     other, _, _, _ = _pair(world)

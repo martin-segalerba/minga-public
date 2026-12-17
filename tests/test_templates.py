@@ -63,12 +63,12 @@ def test_ngo_web_template_picker_prefills_and_creates(world):
     assert "Página web de campaña" in page and "¿Con qué tono?" in page and 'name="deliverable_type"' not in page
     scaffold = templates.brief_scaffold("landing")
     r = _post(http, "/ngo/new?template=landing", template="landing", title="Campaña", brief=scaffold,
-              deliverable_format="html", target="filesystem", sensitivity="public", budget_cap_usd="10",
+              deliverable_format="html", target="filesystem", sensitivity="public",
               open_now="1")
     assert r.status_code == 400 and "Completá al menos una" in r.text
     r = _post(http, "/ngo/new?template=landing", template="landing", title="Campaña de invierno",
               brief=scaffold.replace("¿Con qué tono?\n", "¿Con qué tono?\nUrgente pero esperanzador"),
-              deliverable_format="html", target="filesystem", sensitivity="public", budget_cap_usd="10",
+              deliverable_format="html", target="filesystem", sensitivity="public",
               open_now="1")
     assert r.status_code == 200, r.text
     proj = world.p.list_projects(member)[0]

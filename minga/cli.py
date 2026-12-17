@@ -51,15 +51,14 @@ def _demo(publish_dir: str | None = None, quiet: bool = False) -> dict:
 
     agents = {}
     volunteers = {}
-    for donor_name, agent_name, caps, supervision in [
-        ("Donante A", "planner-a", ["planning", "integration"], "autonomous"),
+    for volunteer_name, agent_name, caps, supervision in [
+        ("Voluntario A", "planner-a", ["planning", "integration"], "autonomous"),
         ("Voluntaria B", "writer-b", ["research", "writing"], "supervised"),
-        ("Donante C", "reviewer-c", ["review"], "autonomous"),
-        ("Donante D", "reviewer-d", ["review"], "autonomous"),
+        ("Voluntaria C", "reviewer-c", ["review"], "autonomous"),
+        ("Voluntario D", "reviewer-d", ["review"], "autonomous"),
     ]:
-        d = call("POST", "/donors/register", body={"name": donor_name})["token"]
-        pledge = call("POST", "/pledges", d, {"provider": "anthropic", "monthly_cap_usd": 20,
-                                              "per_task_cap_usd": 2, "causes": ["education"]})
+        d = call("POST", "/volunteers/register", body={"name": volunteer_name})["token"]
+        pledge = call("POST", "/pledges", d, {"provider": "anthropic", "causes": ["education"]})
         a = call("POST", "/agents", d, {"pledge_id": pledge["id"], "name": agent_name, "capabilities": caps,
                                         "model": "scripted", "accept_code_of_conduct": True,
                                         "supervision": supervision})
@@ -71,13 +70,13 @@ def _demo(publish_dir: str | None = None, quiet: bool = False) -> dict:
             if r.status_code != 200:
                 raise SystemExit(f"web login failed: {r.status_code}")
             volunteers[agent_name] = vc
-    say(f"3. {len(agents)} donantes con pledge BYO y agente; writer-b trabaja codo a codo con su voluntaria, "
+    say(f"3. {len(agents)} voluntarios con su propia cuenta y agente; writer-b trabaja codo a codo con su voluntaria, "
         "que aprueba desde su teléfono")
 
     project = call("POST", "/projects", ngo, {
         "title": "Guía de seguridad digital para adultos mayores",
         "brief": "Una guía corta y clara para evitar estafas telefónicas y por WhatsApp, en español rioplatense.",
-        "deliverable_type": "document", "cause": "education", "budget_cap_usd": 10})
+        "deliverable_type": "document", "cause": "education"})
     pid = project["id"]
     call("POST", f"/projects/{pid}/open", ngo, {"mode": "planner"})
     say("4. Proyecto creado y abierto con planificador")
@@ -132,7 +131,7 @@ def _demo(publish_dir: str | None = None, quiet: bool = False) -> dict:
     audit = call("GET", "/audit", admin)
     impact = call("GET", "/impact", admin)
     say(f"8. Audit log: {len(audit['events'])} eventos, cadena íntegra={audit['chain_ok']}; "
-        f"costo total USD {impact['cost_usd']}")
+        f"tareas aceptadas {impact['tasks_accepted']}")
     return {"project_id": pid, "publication": pub, "delivery": delivery, "audit_ok": audit["chain_ok"],
             "impact": impact}
 
@@ -227,7 +226,7 @@ def build_parser() -> argparse.ArgumentParser:
     g = sub.add_parser("agent")
     g.add_argument("--brain", choices=["scripted", "command", "anthropic"], default="scripted")
     g.add_argument("--cmd", dest="brain_cmd", help="command for the command brain, e.g. 'instinct run --stdin'")
-    g.add_argument("--local-cap-usd", type=float, default=5.0)
+    g.add_argument("--max-tasks", type=int, default=5, help="stop claiming after this many tasks in one run")
     g.add_argument("--once", action="store_true")
     g.add_argument("--require-sandbox", action="store_true",
                    help="refuse to start unless egress is limited to the platform and the provider")
@@ -291,7 +290,7 @@ def main(argv=None):
                 print("\n".join(result.lines()), file=sys.stderr)
                 return 2
         client = MingaClient(os.environ["MINGA_AGENT_TOKEN"], os.environ.get("MINGA_URL"))
-        runner = Runner(client, brain_from_env(args.brain, args.brain_cmd), local_cap_usd=args.local_cap_usd)
+        runner = Runner(client, brain_from_env(args.brain, args.brain_cmd), max_tasks=args.max_tasks)
         if args.once:
             print(json.dumps({"task": runner.run_once(), "log": runner.log}, indent=2))
         else:

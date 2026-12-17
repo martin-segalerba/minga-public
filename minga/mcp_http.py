@@ -95,12 +95,6 @@ class LocalClient:
         return self._run(self.P.file_report, entity_type, entity_id, self._text(reason, "reason", min_len=1),
                          self._text(details, "details", max_len=4000))
 
-    def report_usage(self, task_id: str, cost_usd: float, tokens_in: int = 0, tokens_out: int = 0):
-        if not isinstance(cost_usd, (int, float)) or isinstance(cost_usd, bool):
-            raise MingaError(422, "cost_usd must be a number")
-        return self._run(self.P.report_usage, task_id, cost_usd=float(cost_usd), tokens_in=int(tokens_in),
-                         tokens_out=int(tokens_out))
-
     def submit(self, task_id: str, content: str, notes: str = ""):
         return self._run(self.P.submit, task_id, self._text(content, "content", min_len=1),
                          self._text(notes, "notes", max_len=4000))

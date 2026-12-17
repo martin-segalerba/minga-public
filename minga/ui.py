@@ -133,11 +133,6 @@ CSS = (
     f"border:2px solid {TIERRA}}}"
     f".faja .falta{{color:{SECUNDARIO}}}.faja .falta::before{{background:#fff;border:2px dashed {SECUNDARIO}}}"
     f".faja .n{{color:{SECUNDARIO};font-variant-numeric:tabular-nums}}"
-    # Budget shown as cells.
-    ".jornales{display:flex;flex-direction:column;gap:8px}"
-    f".jornales .celdas{{display:grid;border:2px solid {TIERRA};background:#fff}}"
-    f".jornales .celdas span{{height:14px;border-right:1px solid {TIERRA}}}"
-    f".jornales .celdas span:last-child{{border-right:0}}.jornales .celdas .g{{background:{MONTE}}}"
     # Label ........ value rows.
     ".dato{display:flex;align-items:baseline;gap:8px;font-size:14px}"
     f".dato .k{{color:{SECUNDARIO}}}.dato .v{{font-weight:600;text-align:right}}"
@@ -254,28 +249,6 @@ def faja(steps: list[tuple[str, str]], label: str = "Avance") -> str:
         items.append(f'<li class="{_e(state)}"{extra}><span><span class="n">{i:02d}</span> {_e(text)}'
                      f'<span class="sr"> ({hidden})</span></span></li>')
     return f'<ol class="faja" aria-label="{_e(label)}">{"".join(items)}</ol>'
-
-
-def jornales(spent: float, cap: float) -> str:
-    """Budget as a strip of cells. Up to 60 dollars each cell is one dollar;
-    above that the strip has 40 cells and each one is cap/40."""
-    cap = max(float(cap), 0.01)
-    spent = max(float(spent), 0.0)
-    cells = int(round(cap)) if cap <= 60 else 40
-    cells = max(cells, 1)
-    per = cap / cells
-    filled = min(cells, int(spent / per + 1e-9)) if spent < cap else cells
-    unit = "un dólar" if abs(per - 1) < 0.01 else f"USD {per:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
-    strip = "".join(f'<span{" class=g" if i < filled else ""}></span>' for i in range(cells))
-    return (f'<div class="jornales"><div class="dato"><span class="k">Gastado</span><span class="p"></span>'
-            f'<span class="v">USD {money(spent)} / {money(cap)}</span></div>'
-            f'<div class="celdas" role="img" aria-label="Gastado USD {money(spent)} de {money(cap)}" '
-            f'style="grid-template-columns:repeat({cells},minmax(0,1fr))">{strip}</div>'
-            f'<small>Cada casilla es {unit} del presupuesto. Lo ponen voluntarios con su propia cuenta.</small></div>')
-
-
-def money(value: float) -> str:
-    return f"{float(value):,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
 
 
 MESES = ("enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre",

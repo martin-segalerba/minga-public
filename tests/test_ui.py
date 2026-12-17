@@ -45,12 +45,3 @@ def test_components_escape_and_mark_state():
     f = ui.faja([("Pedido", "hecho"), ("Revisión", "ahora"), ("Publicado", "falta")])
     assert f.count("<li") == 3 and 'aria-current="step"' in f and "(en curso)" in f
 
-
-def test_budget_cells():
-    small = ui.jornales(12.4, 40)
-    assert small.count("<span class=g>") == 12 and "repeat(40," in small and "un dólar" in small
-    assert "USD 12,40 / 40,00" in small
-    big = ui.jornales(250, 500)
-    assert "repeat(40," in big and big.count("<span class=g>") == 20 and "USD 12,50" in big
-    over = ui.jornales(45, 40)
-    assert over.count("<span class=g>") == 40

@@ -1,5 +1,4 @@
-"""Mis agentes (#79): the volunteer pauses and resumes their agents and
-changes the monthly cap of their donation from the web."""
+"""Mis agentes (#79): the volunteer pauses and resumes their agents from the web."""
 import pytest
 from fastapi.testclient import TestClient
 
@@ -33,22 +32,13 @@ def test_volunteer_cannot_lift_an_admin_suspension_or_touch_others(world):
     world.p.set_agent_status(world.admin_actor, agent.id, "suspended", "denuncia")
     with pytest.raises(Conflict):
         world.p.pause_agent(vol, agent.id, False)
-    other, _ = world.donor("Otra")
+    other, _ = world.volunteer("Otra")
     with pytest.raises(NotFound):
         world.p.pause_agent(other, agent.id, True)
-    with pytest.raises(NotFound):
-        world.p.set_pledge_cap(other, pledge["id"], 50)
 
 
-def test_cap_change_lowers_the_per_task_cap_when_needed(world):
-    _, _, vol, _, _, _, pledge = _setup(world)
-    p = world.p.set_pledge_cap(vol, pledge["id"], 1.5)
-    assert p["monthly_cap_usd"] == 1.5 and p["per_task_cap_usd"] == 1.5
-    p = world.p.set_pledge_cap(vol, pledge["id"], 40)
-    assert p["monthly_cap_usd"] == 40 and p["per_task_cap_usd"] == 1.5
 
-
-def test_web_page_pauses_resumes_and_sets_the_cap(world):
+def test_web_page_pauses_and_resumes(world):
     _, task, vol, _, agent, _, pledge = _setup(world)
     http = _browser(world)
     _login(http, "vol@example.org")
@@ -61,13 +51,10 @@ def test_web_page_pauses_resumes_and_sets_the_cap(world):
     assert "copiloto está en pausa" in r.text and "Reanudar" in r.text
     r = http.post("/approve/agentes", data={"csrf": _csrf(r.text), "action": "resume", "agent_id": agent.id})
     assert "vuelve a tomar tareas" in r.text
+    assert "USD" not in r.text and "Tope" not in r.text and "donás" not in r.text
     r = http.post("/approve/agentes", data={"csrf": _csrf(r.text), "action": "cap", "pledge_id": pledge["id"],
-                                            "monthly_cap_usd": "35,50"})
-    assert "USD 35,50 por mes" in r.text
-    assert world.p.pledge_view(pledge["id"])["monthly_cap_usd"] == 35.5
-    r = http.post("/approve/agentes", data={"csrf": _csrf(r.text), "action": "cap", "pledge_id": pledge["id"],
-                                            "monthly_cap_usd": "mucho"})
-    assert r.status_code == 400 and "como un número" in r.text
+                                            "monthly_cap_usd": "35"})
+    assert r.status_code == 400
     r = http.post("/approve/agentes", data={"csrf": "x", "action": "pause", "agent_id": agent.id})
     assert r.status_code == 403
     assert world.p.volunteer_agents(vol)[0]["state"] == "active"
@@ -85,7 +72,8 @@ def test_profile_lists_agents_and_needs_login(world):
     assert "Contraseña" in http.get("/approve/agentes").text
     _login(http, "vol@example.org")
     text = http.get("/approve/perfil").text
-    assert "Tus agentes" in text and "copiloto" in text and "Tope USD 20,00/mes" in text
+    assert "Tus agentes" in text and "copiloto" in text and "1 tarea en curso" in text
+    assert "USD" not in text and "donación" not in text
 
 
 def test_api_endpoints(world):
@@ -94,6 +82,5 @@ def test_api_endpoints(world):
     h = {"Authorization": f"Bearer {vtoken}"}
     assert api.post(f"/agents/{agent.id}/pause", headers=h, json={"paused": True}).json()["paused_at"]
     agents = api.get("/volunteer/agents", headers=h).json()
-    assert agents[0]["state"] == "paused" and agents[0]["pledge"]["monthly_cap_usd"] == 20
-    assert api.post(f"/pledges/{pledge['id']}/cap", headers=h, json={"monthly_cap_usd": 10}).json()[
-        "monthly_cap_usd"] == 10
+    assert agents[0]["state"] == "paused" and "monthly_cap_usd" not in agents[0]["pledge"]
+    assert api.post(f"/pledges/{pledge['id']}/cap", headers=h, json={"monthly_cap_usd": 10}).status_code in (404, 405)

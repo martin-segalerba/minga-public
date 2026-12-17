@@ -41,7 +41,41 @@ def test_pre_migration_database_is_adopted(tmp_path):
     assert database.schema_version() == LATEST_VERSION
     cols = {r["name"] for r in database.conn.execute("PRAGMA table_info(submissions)")}
     assert "approval_channel" in cols
-    assert database.conn.execute("SELECT name FROM principals WHERE id='p1'").fetchone()["name"] == "Ana"
+    row = database.conn.execute("SELECT name, kind FROM principals WHERE id='p1'").fetchone()
+    assert row["name"] == "Ana" and row["kind"] == "volunteer"
+
+
+def test_no_money_migration_keeps_data_and_drops_usd(tmp_path, monkeypatch):
+    """Issue #90: a database with donors, caps, estimates and spend reports
+    comes out with volunteers and no money columns, and nothing else lost."""
+    path = str(tmp_path / "v17.db")
+    monkeypatch.setattr(dbmod, "MIGRATIONS", [m for m in dbmod.MIGRATIONS if m[0] < 18])
+    monkeypatch.setattr(dbmod, "LATEST_VERSION", 17)
+    old = Database(path)
+    c = old.conn
+    c.execute("INSERT INTO principals(id,kind,name,token_hash,created_at) VALUES ('v1','donor','Ana','h1','t')")
+    c.execute("INSERT INTO principals(id,kind,name,token_hash,created_at) VALUES ('m1','ngo_member','Coord','h2','t')")
+    c.execute("INSERT INTO pledges(id,donor_id,provider,monthly_cap_usd,per_task_cap_usd,created_at) "
+              "VALUES ('pl1','v1','anthropic',20,2,'t')")
+    c.execute("INSERT INTO usage(id,task_id,agent_id,pledge_id,project_id,cost_usd,created_at) "
+              "VALUES ('u1','t1','a1','pl1','p1',0.5,'t')")
+    old.conn.close()
+    monkeypatch.undo()
+
+    database = Database(path)
+    conn = database.conn
+    assert database.schema_version() == LATEST_VERSION
+    assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+    assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
+    assert conn.execute("SELECT kind FROM principals WHERE id='v1'").fetchone()["kind"] == "volunteer"
+    pledge = dict(conn.execute("SELECT * FROM pledges WHERE id='pl1'").fetchone())
+    assert pledge["volunteer_id"] == "v1" and not [k for k in pledge if "usd" in k]
+    for table in ("projects", "tasks"):
+        assert not [r["name"] for r in conn.execute(f"PRAGMA table_info({table})") if "usd" in r["name"]]
+    assert conn.execute("SELECT 1 FROM sqlite_master WHERE name='usage'").fetchone() is None
+    with pytest.raises(sqlite3.IntegrityError):
+        conn.execute("INSERT INTO principals(id,kind,name,token_hash,created_at) VALUES ('x','donor','X','h3','t')")
+    conn.execute("INSERT INTO principals(id,kind,name,token_hash,created_at) VALUES ('y','volunteer','Y','h4','t')")
 
 
 def test_migrate_false_reports_pending_and_migrate_applies(tmp_path):

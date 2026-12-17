@@ -21,8 +21,8 @@ def _reviewed(world, member, writer, reviewer, n, verdict="approve"):
 
 
 def _agents(world):
-    writer, _ = world.agent(["writing"], donor=world.donor("Autora", monthly=100))
-    reviewer, _ = world.agent(["review"], donor=world.donor("Revisora", monthly=100))
+    writer, _ = world.agent(["writing"], volunteer=world.volunteer("Autora"))
+    reviewer, _ = world.agent(["review"], volunteer=world.volunteer("Revisora"))
     return writer, reviewer
 
 

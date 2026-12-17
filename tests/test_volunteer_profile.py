@@ -36,7 +36,7 @@ def test_profile_puts_pending_review_first_then_work_and_totals(world):
     assert "Te toca" not in text and "En revisión cruzada" in text
 
     _review(world)
-    prof = world.p.volunteer_profile(world.p.web_authenticate(http.cookies.get("minga_web"), "donor")[0])
+    prof = world.p.volunteer_profile(world.p.web_authenticate(http.cookies.get("minga_web"), "volunteer")[0])
     assert prof["totals"]["tasks_accepted"] == 1 and prof["totals"]["organizations"] == 1
     assert [d["title"] for d in prof["delivered"]] == [task["title"]]
     assert prof["in_progress"] == [] and prof["to_review"] == []
@@ -44,12 +44,13 @@ def test_profile_puts_pending_review_first_then_work_and_totals(world):
     assert "Aceptada" in text and "ONGs ayudadas" in text and "en 1 país" in text
 
 
-def test_profile_shows_account_and_month_budget(world):
+def test_profile_shows_account_and_no_money(world):
     _, _, vol, _, _, _, pledge = _setup(world)
     http = _browser(world)
     _login(http, vol.id)
     text = http.get("/approve/perfil").text
-    assert "USD 0,00 / 20,00" in text and "vol@example.org" in text
+    assert "vol@example.org" in text and "Tu cuenta" in text
+    assert "USD" not in text and "donación" not in text and "donados" not in text and "Tope" not in text
     assert "Sin activar" in text and 'href="/approve/2fa"' in text
     assert re.search(r"Voluntario desde.*diciembre de 2026", text, re.S)
 

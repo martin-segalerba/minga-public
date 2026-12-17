@@ -24,7 +24,7 @@ def _connect(world):
     _, member = world.org()
     proj = world.manual_project(member, tasks=[{"key": "a", "title": "Escribir la guía", "instructions": "Corta",
                                                  "skills": ["writing"]}])
-    _, vtoken = world.p.register_donor("Voluntaria", "vol@example.org")
+    _, vtoken = world.p.register_volunteer("Voluntaria", "vol@example.org")
     vol = world.p.authenticate(vtoken)
     world.p.enroll_web_approval(vol, PASSWORD)
     world.p.db.conn.execute("UPDATE principals SET notify_email='on' WHERE id=?", (vol.id,))
@@ -33,11 +33,11 @@ def _connect(world):
     page = http.get("/approve/conectar")
     assert 'action="/approve/conectar/mcp"' in page.text
     r = http.post("/approve/conectar/mcp", data={"csrf": _csrf(page.text), "name": "Claude", "skill_writing": "1",
-                                                 "skill_planning": "1", "monthly_cap_usd": "12", "accept": "1"})
+                                                 "skill_planning": "1", "accept": "1"})
     assert r.status_code == 201 and "no lo vas a volver a ver" in r.text
     token = re.search(r"(agt_[A-Za-z0-9_\-]+)", r.text).group(1)
     assert f"claude mcp add --transport http minga {URL}" in r.text
-    agent = world.p.volunteer_agents(world.p.web_authenticate(http.cookies.get("minga_web"), "donor")[0])[0]
+    agent = world.p.volunteer_agents(world.p.web_authenticate(http.cookies.get("minga_web"), "volunteer")[0])[0]
     assert agent["connection"] == "mcp" and agent["supervision"] == "supervised"
     assert sorted(agent["capabilities"]) == ["planning", "writing"]
     return proj, vol, agent, token, http
@@ -85,7 +85,7 @@ def test_endpoint_rejects_what_it_should(world):
     r = http.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "ping"})
     assert r.status_code == 401 and "Bearer" in r.headers["www-authenticate"]
     assert _rpc(http, "agt_nope", "ping").status_code == 401
-    _, vtoken = world.p.register_donor("Otra", "otra@example.org")
+    _, vtoken = world.p.register_volunteer("Otra", "otra@example.org")
     assert _rpc(http, vtoken, "ping").status_code == 403  # a person's token
     assert _rpc(http, token, "ping", Origin="https://malo.example").status_code == 403
     assert _rpc(http, token, "ping", Origin="http://127.0.0.1:8000").status_code == 200
@@ -97,7 +97,7 @@ def test_endpoint_rejects_what_it_should(world):
     bad = http.post("/mcp", content=b"{no", headers={"Authorization": f"Bearer {token}"})
     assert bad.status_code == 400 and bad.json()["error"]["code"] == -32700
     # Paused: still connects, finds nothing new.
-    world.p.pause_agent(world.p.web_authenticate(http.cookies.get("minga_web"), "donor")[0], agent["id"], True)
+    world.p.pause_agent(world.p.web_authenticate(http.cookies.get("minga_web"), "volunteer")[0], agent["id"], True)
     assert _call(http, token, "minga_list_tasks")[1] == []
 
 

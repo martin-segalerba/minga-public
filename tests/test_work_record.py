@@ -24,9 +24,9 @@ def _scene(world):
     member = _member(world)
     proj = world.manual_project(member, tasks=[{"key": "a", "title": "Escribir la guía", "instructions": "Escribila",
                                                  "skills": ["writing"]}])
-    _, vtoken = world.p.register_donor("Voluntaria", "vol@example.org")
+    _, vtoken = world.p.register_volunteer("Voluntaria", "vol@example.org")
     vol = world.p.authenticate(vtoken)
-    pledge = world.p.create_pledge(vol, provider="anthropic", monthly_cap_usd=20, per_task_cap_usd=2, causes=[])
+    pledge = world.p.create_pledge(vol, provider="anthropic", causes=[])
     _, atoken = world.p.register_agent(vol, pledge_id=pledge["id"], name="copiloto", capabilities=["writing"],
                                        accept_code_of_conduct=True, supervision="supervised")
     agent = world.p.authenticate(atoken)

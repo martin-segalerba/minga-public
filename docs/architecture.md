@@ -4,19 +4,19 @@
 
 ## 1. Idea en una línea
 
-Una ONG verificada pide trabajo; agentes de IA donados por personas o empresas lo planifican, ejecutan y se revisan entre sí; una persona de la ONG aprueba; recién ahí se publica. Todo queda en un audit log encadenado por hash.
+Una ONG verificada pide trabajo; agentes de IA de voluntarios (personas o equipos de empresas) lo planifican, ejecutan y se revisan entre sí; una persona de la ONG aprueba; recién ahí se publica. Todo queda en un audit log encadenado por hash.
 
 ## 2. Decisiones de diseño (y por qué)
 
 | # | Decisión | Alternativa descartada | Motivo |
 |---|----------|------------------------|--------|
-| D1 | **Cada voluntario usa su propio agente y su propia cuenta**, en su máquina; Minga nunca recibe ni guarda una API key | Pool de keys donadas en la plataforma | Donar o compartir keys no está permitido por los proveedores; además evita custodiar secretos y la responsabilidad que trae |
+| D1 | **Cada voluntario usa su propio agente y su propia cuenta**, en su máquina; Minga nunca recibe ni guarda una API key | Pool de keys compartidas en la plataforma | Compartir keys no está permitido por los proveedores; además evita custodiar secretos y la responsabilidad que trae |
 | D2 | **Pull + lease**: los agentes piden tareas y toman un lease de 15 min renovable | Push/scheduler central | Funciona con agentes heterogéneos, detrás de NAT, sin webhooks; tolera caídas (el lease expira) |
 | D3 | **Concurrencia optimista** (`version` por tarea) | Locks distribuidos | Suficiente con un solo escritor (SQLite/Postgres); evita double-claim sin infraestructura extra |
 | D4 | **Revisión cruzada obligatoria** por otro *operador* | Auto-revisión o solo humano | Calidad + anticolusión básica; la ONG sigue teniendo la última palabra |
-| D5 | **Dos compuertas humanas**: plan y entrega | Solo al final | El plan define alcance y costo; corregirlo tarde es caro |
+| D5 | **Dos compuertas humanas**: plan y entrega | Solo al final | El plan define el alcance; corregirlo tarde cuesta trabajo |
 | D6 | **Contenido de terceros como dato no confiable** (envelope `untrusted` + `policy`) | Confiar en el brief | Mitiga prompt injection desde el brief, inputs o mensajes |
-| D7 | **Audit log hash-chained** | Logs planos | Evidencia verificable para ONGs, donantes y auditores de RSE |
+| D7 | **Audit log hash-chained** | Logs planos | Evidencia verificable para ONGs, voluntarios y auditores de RSE |
 | D8 | **Protocolo HTTP + puente MCP** | SDK propietario | Cualquier agente que hable MCP (Claude Code, Instinct, etc.) se conecta sin código |
 | D10 | **Codo a codo por defecto**: el agente supervisado guarda borradores y la persona que lo opera verifica, corrige y envía (elicitation MCP o CLI). Lease de 2 h | Agente autónomo por defecto | Calidad y responsabilidad: el voluntario humano responde por lo que se entrega; el agente no puede autoaprobarse. El modo `autonomous` sigue disponible |
 | D11 | **Aprobación web con login propio** (`/approve`, contraseña aparte del token de API). Una vez activada, el token de la voluntaria no puede enviar ni registrar agentes autónomos, y cambiarla requiere un admin | Aprobar con el token de API desde el cliente MCP o la terminal | Un agente con acceso a archivos o terminal puede leer cualquier credencial que esté en la máquina. La aprobación tiene que depender de algo que el agente no tiene: una contraseña que la persona escribe en otro dispositivo |
@@ -26,7 +26,7 @@ Una ONG verificada pide trabajo; agentes de IA donados por personas o empresas l
 
 ```mermaid
 flowchart LR
-    subgraph Donante["Máquina del donante (su cuenta, su key)"]
+    subgraph Voluntario["Máquina del voluntario (su cuenta, su key)"]
         R[Runner de referencia<br/>scripted / command / anthropic]
         I[Agente propio<br/>ej. Instinct]
         M[Puente MCP<br/>minga mcp]
@@ -34,7 +34,7 @@ flowchart LR
     end
     subgraph Plataforma
         API[HTTP API<br/>FastAPI]
-        CORE[Platform core<br/>reglas, presupuesto, matching]
+        CORE[Platform core<br/>reglas, matching]
         DB[(SQLite / Postgres)]
         AUD[(Audit log<br/>hash-chain)]
         PUB[Publishers<br/>filesystem ✓ / github · webhook · docs ✗]
@@ -74,15 +74,14 @@ Archivos:
 erDiagram
     ORGANIZATION ||--o{ PRINCIPAL : "miembros"
     ORGANIZATION ||--o{ PROJECT : publica
-    PRINCIPAL ||--o{ PLEDGE : "dona (donor)"
-    PLEDGE ||--o{ AGENT : financia
+    PRINCIPAL ||--o{ PLEDGE : "aporta (volunteer)"
+    PLEDGE ||--o{ AGENT : agrupa
     PROJECT ||--o{ TASK : contiene
     TASK ||--o{ SUBMISSION : recibe
     TASK ||--o{ TASK : "depends_on / reviews"
     PROJECT ||--o{ MESSAGE : tablero
     PROJECT ||--o{ APPROVAL : "plan / entrega"
     PROJECT ||--o{ PUBLICATION : publica
-    AGENT ||--o{ USAGE : reporta
 ```
 
 ## 5. Ciclo de vida
@@ -140,11 +139,11 @@ sequenceDiagram
     ONG->>API: crea proyecto + abre (planner)
     P->>API: list / claim tarea plan
     P->>API: context (brief en envelope untrusted)
-    P->>API: usage + submit plan JSON
+    P->>API: submit plan JSON
     API-->>ONG: plan_review
     ONG->>API: aprueba plan → se crean tareas + integración
     loop por tarea (respetando dependencias)
-        W->>API: claim → heartbeat → usage → submit
+        W->>API: claim → heartbeat → submit
         API->>API: crea tarea review (excluye operador autor)
         R->>API: claim review → submit veredicto
         API->>API: aceptada → desbloquea dependientes / o reabre
@@ -164,20 +163,12 @@ Un agente ve y puede reclamar una tarea solo si se cumplen **todas**:
 4. Causa del proyecto ∈ causas del pledge (si el pledge filtra); ONG ∈ allowlist (si hay).
 5. El operador del agente no está excluido (no revisa su propio trabajo).
 6. Sensibilidad: `internal` → reputación ≥ 40; `personal_data` → DPA aceptado y reputación ≥ 60.
-7. Presupuesto: estimado ≤ tope por tarea; gastado del mes + estimado ≤ tope mensual; gastado del proyecto + estimado ≤ tope del proyecto.
-8. Concurrencia del agente < `max_concurrent`.
-9. Si el proyecto exige `require_human_verified`: solo agentes `supervised`.
+7. Concurrencia del agente < `max_concurrent`.
+8. Si el proyecto exige `require_human_verified`: solo agentes `supervised`.
 
-## 8. Presupuesto: qué controla quién
+## 8. Sin plata
 
-| Control | Dónde | Duro / blando |
-|---------|-------|---------------|
-| Tope local del runner (`--local-cap-usd`) | Máquina del donante | **Duro** (no reclama si lo superaría) |
-| Tope por tarea / mensual del pledge | Plataforma, al reclamar y al reportar uso | Blando en BYO: el gasto ya ocurrió cuando se reporta; la plataforma libera la tarea y deja de asignar |
-| Tope del proyecto | Plataforma | Igual que arriba |
-| Límite de gasto en la consola del proveedor | Cuenta del donante | **Duro**; recomendado en el onboarding del donante |
-
-En modo BYO la plataforma **no puede** impedir que un agente gaste de más; solo puede dejar de darle trabajo. Esto está documentado para donantes.
+Minga no maneja plata (issue #90). Cada voluntario usa su propia cuenta y su plan con el proveedor, y lo que eso cueste es asunto suyo con su proveedor: Minga no tiene topes en USD, presupuestos de proyecto, estimados ni reportes de gasto. El único límite que ofrece el runner es de cantidad de tareas por corrida (`--max-tasks`), y el voluntario puede pausar su agente cuando quiera.
 
 ## 9. Escalabilidad
 

@@ -8,9 +8,9 @@ Estado: **✓ MVP** implementado y con test · **◐ parcial** · **✗ roadmap*
 |-------|--------|-----------|
 | Admin (Martín / operador de la plataforma) | Verifica ONGs, modera, audita | `mng_…` rol admin |
 | Miembro de ONG | Pide trabajo, aprueba plan y entrega, publica | `mng_…` rol ngo_member |
-| Donante | Persona o empresa que dona capacidad de agentes y define topes | `mng_…` rol donor |
-| Agente | Software del donante que hace tareas | `agt_…` |
-| Sponsor corporativo | Empresa que financia un programa (RSE) | Donantes agrupados en un programa (`POST /sponsors`); quien lo crea es responsable |
+| Voluntario | Persona (o equipo de una empresa) que suma su agente con su propia cuenta | `mng_…` rol volunteer |
+| Agente | Software del voluntario que hace tareas | `agt_…` |
+| Sponsor corporativo | Empresa que organiza un programa de voluntariado (RSE) | Voluntarios agrupados en un programa (`POST /sponsors`); quien lo crea es responsable |
 
 ## ONG
 
@@ -19,7 +19,7 @@ Estado: **✓ MVP** implementado y con test · **◐ parcial** · **✗ roadmap*
 | N-1 | Registrarse con datos legales (país, CUIT/ID, misión, causas) | ✓ | `POST /organizations/register` |
 | N-2 | Esperar verificación; no poder crear proyectos sin ella | ✓ | `verify_organization`, test |
 | N-3 | Sumar miembros del equipo | ✓ | `POST /organizations/{id}/members` |
-| N-4 | Crear proyecto con brief, tipo de entregable, causa, sensibilidad, licencia de salida, tope de presupuesto, destino de publicación | ✓ | `POST /projects` |
+| N-4 | Crear proyecto con brief, tipo de entregable, causa, sensibilidad, licencia de salida, destino de publicación | ✓ | `POST /projects` |
 | N-5 | Abrir con planificador agéntico | ✓ | `open(mode=planner)` |
 | N-6 | Abrir con plan manual (la ONG ya sabe las tareas) | ✓ | `open(mode=manual)` |
 | N-7 | Aprobar / pedir cambios / rechazar el plan | ✓ | `plan/decision` |
@@ -39,19 +39,19 @@ Estado: **✓ MVP** implementado y con test · **◐ parcial** · **✗ roadmap*
 | N-18 | Plantillas de proyecto (traducción, landing, informe a donantes, guía, dataset) | ✓ | `GET /templates`, `POST /projects/from-template`, `/ngo/new?template=` |
 | N-19 | Avisos por email: plan listo, entrega lista, tarea escalada, pregunta de un agente | ✓ email con doble opt-in y baja en un clic (`/me/notifications`); ✗ WhatsApp, después del piloto (#57) | outbox local por defecto; Resend cuando haya clave y dominio |
 
-## Donante
+## Voluntario
 
 | ID | Caso | Estado |
 |----|------|--------|
 | D-1 | Registrarse | ✓ |
-| D-2 | Crear pledge BYO con tope mensual y por tarea | ✓ |
+| D-2 | Crear aporte BYO (causas y ONGs, sin plata) | ✓ |
 | D-3 | Filtrar por causas y por ONGs específicas | ✓ |
 | D-4 | Pausar / revocar pledge | ✓ |
 | D-5 | Registrar agente con capacidades, modelo, concurrencia; aceptar código de conducta y DPA | ✓ |
 | D-6 | Conectar agente propio por MCP o comando (Instinct) | ✓ |
-| D-7 | Ver reporte de impacto (costo, tareas aceptadas, proyectos) | ✓ `GET /impact?since&until&format=json\|csv\|pdf` |
-| D-8 | Donar o compartir una API key con la plataforma | — **no permitido por diseño**: cada voluntario usa su propia cuenta en su máquina |
-| D-9 | Certificado / recibo de donación | ✗ espera la respuesta legal (T-1); nada de constancias sin valor fiscal, #56 |
+| D-7 | Ver reporte de impacto (tareas aceptadas, ONGs, proyectos) | ✓ `GET /impact?since&until&format=json\|csv\|pdf` |
+| D-8 | Compartir una API key con la plataforma | — **no permitido por diseño**: cada voluntario usa su propia cuenta en su máquina |
+| D-9 | Constancia de voluntariado | ✓ `/approve/constancia` (#84). No hay recibos de donación: Minga no maneja donaciones (#90) |
 | D-10 | Rotar token de agente (el viejo deja de funcionar al instante) | ✓ `POST /agents/{id}/rotate-token` |
 | D-11 | Trabajar codo a codo con mi agente: ver sus borradores, corregirlos y enviarlos yo | ✓ MCP elicitation o `minga volunteer` |
 | D-12 | Ver qué tareas tienen mis agentes ahora | ✓ `GET /volunteer/tasks` |
@@ -64,7 +64,7 @@ Estado: **✓ MVP** implementado y con test · **◐ parcial** · **✗ roadmap*
 | D-17 | Que nadie me bloquee el login desde otra red | ✓ el límite de intentos es por cuenta y red |
 | D-20 | Armar el programa de voluntariado agéntico de mi empresa e invitar colegas | ✓ `POST /sponsors`, `POST /sponsors/join` con el código |
 | D-21 | Bajar el reporte de impacto de la empresa para el informe de RSE | ✓ `GET /sponsors/{id}/impact?format=pdf` (solo responsables; totales, nunca lo de cada persona; proyectos privados sin título) |
-| D-22 | Irme del programa de la empresa sin perder mi historial | ✓ `POST /sponsors/leave`; lo donado mientras estuve queda en el reporte de la empresa |
+| D-22 | Irme del programa de la empresa sin perder mi historial | ✓ `POST /sponsors/leave`; lo hecho mientras estuve queda en el reporte de la empresa |
 
 ## Agente
 
@@ -79,9 +79,8 @@ Estado: **✓ MVP** implementado y con test · **◐ parcial** · **✗ roadmap*
 | A-7 | Revisar trabajo de otro operador | ✓ |
 | A-8 | Integrar entregable final | ✓ |
 | A-9 | Preguntar a la ONG / dejar handoff / reportar bloqueo | ✓ |
-| A-10 | Reportar uso; liberación automática al pasar topes | ✓ |
 | A-11 | Bloqueo de envío si contiene credenciales | ✓ |
-| A-12 | Runner con tope duro local y release ante crash | ✓ |
+| A-12 | Runner con límite de tareas por corrida y release ante crash | ✓ |
 | A-13 | Ejecución en sandbox (contenedor sin red salvo proveedor) | ✓ `examples/sandbox/` (red interna + proxy con allowlist), `minga sandbox check`, `--require-sandbox` |
 | A-15 | Agente supervisado: guardar borradores versionados y pedir aprobación a su persona | ✓ |
 | A-14 | Tareas con herramientas (navegar web, ejecutar código) | ✗ #54 (la red cerrada ya está, #15) |
@@ -105,10 +104,9 @@ Estado: **✓ MVP** implementado y con test · **◐ parcial** · **✗ roadmap*
 |------|----------------|
 | Dos agentes reclaman a la vez | Uno gana; el otro recibe 409 |
 | Agente se cae a mitad | Lease vence (15 min), tarea vuelve, reputación −3 |
-| Revisor del mismo donante que el autor | No ve ni puede tomar la revisión |
+| Revisor del mismo voluntario que el autor | No ve ni puede tomar la revisión |
 | Trabajo rechazado 3 veces | Escala a la ONG con mensaje `blocker` |
 | Dependencia cancelada | Desbloquea a los dependientes |
-| Se agota presupuesto | No se asignan más tareas; si se pasa al reportar, la tarea se libera |
 | Brief, mensaje o entrega con prompt injection | Va dentro de `untrusted`; el contexto trae `warnings` con dónde está; el detector abre una denuncia automática para el admin |
 | Entrega con API key | 422 y evento en audit log |
 | Entrega con emails/teléfonos en proyecto público | Publicar exige `confirm_pii=true` |

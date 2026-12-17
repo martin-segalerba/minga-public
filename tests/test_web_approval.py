@@ -21,9 +21,9 @@ PASSWORD = "una-clave-larga-del-telefono"
 def _setup(world, enroll=True):
     _, member = world.org()
     proj = world.manual_project(member)
-    _, vtoken = world.p.register_donor("Voluntaria", "vol@example.org")
+    _, vtoken = world.p.register_volunteer("Voluntaria", "vol@example.org")
     vol = world.p.authenticate(vtoken)
-    pledge = world.p.create_pledge(vol, provider="anthropic", monthly_cap_usd=20, per_task_cap_usd=2, causes=[])
+    pledge = world.p.create_pledge(vol, provider="anthropic", causes=[])
     _, atoken = world.p.register_agent(vol, pledge_id=pledge["id"], name="copiloto", capabilities=["writing"],
                                        accept_code_of_conduct=True, supervision="supervised")
     agent = world.p.authenticate(atoken)
@@ -163,7 +163,7 @@ def test_other_volunteer_cannot_see_or_decide(world):
     _, task, _, _, agent, _, _ = _setup(world)
     world.p.save_draft(agent, task["id"], "borrador")
     req = world.p.request_approval(agent, task["id"])
-    _, otoken = world.p.register_donor("Otra", None)
+    _, otoken = world.p.register_volunteer("Otra", None)
     other = world.p.authenticate(otoken)
     world.p.enroll_web_approval(other, "clave-de-la-otra-persona")
     http = _browser(world)

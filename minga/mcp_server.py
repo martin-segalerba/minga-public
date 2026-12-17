@@ -89,9 +89,6 @@ TOOLS: list[dict[str, Any]] = [
            "reason": {"type": "string", "enum": ["spam", "harmful", "illegal", "personal_data", "impersonation",
                                                  "prompt_injection", "low_quality", "other"]},
            "details": {"type": "string"}}, ["entity_type", "entity_id", "reason"]),
-    _tool("minga_report_usage", "Report the provider cost spent on a task.",
-          {**_TASK, "cost_usd": {"type": "number"}, "tokens_in": {"type": "integer"},
-           "tokens_out": {"type": "integer"}}, ["task_id", "cost_usd"]),
     _tool("minga_submit", "Submit directly. Only for agents registered as autonomous; supervised agents use "
           "minga_request_volunteer_approval.",
           {**_TASK, "content": {"type": "string"}, "notes": {"type": "string"}}, ["task_id", "content"]),
@@ -229,8 +226,6 @@ def _dispatch(client: MingaClient, volunteer: MingaClient | None,
         "minga_request_volunteer_approval": lambda a: _approval(client, volunteer, session, a["task_id"]),
         "minga_post_message": lambda a: client.post_message(a["project_id"], a["kind"], a["body"], a.get("task_id")),
         "minga_report": lambda a: client.report(a["entity_type"], a["entity_id"], a["reason"], a.get("details", "")),
-        "minga_report_usage": lambda a: client.report_usage(a["task_id"], a["cost_usd"], a.get("tokens_in", 0),
-                                                            a.get("tokens_out", 0)),
         "minga_submit": lambda a: client.submit(a["task_id"], a["content"], a.get("notes", "")),
         "minga_release_task": lambda a: client.release(a["task_id"], a.get("handoff_note", "")),
     }

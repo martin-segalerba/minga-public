@@ -1,6 +1,6 @@
 # Sandbox del runner: red cerrada
 
-El runner corre en la máquina del donante con su propia cuenta del proveedor. Lo que hace el agente adentro no lo controla Minga, así que la red tiene que estar cerrada desde afuera: el contenedor llega a Minga y al proveedor del modelo, y a nada más. Si un pedido trae texto malicioso que convence al agente de mandar datos a otro lado, no tiene por dónde.
+El runner corre en la máquina del voluntario con su propia cuenta del proveedor. Lo que hace el agente adentro no lo controla Minga, así que la red tiene que estar cerrada desde afuera: el contenedor llega a Minga y al proveedor del modelo, y a nada más. Si un pedido trae texto malicioso que convence al agente de mandar datos a otro lado, no tiene por dónde.
 
 ## Cómo queda armado
 

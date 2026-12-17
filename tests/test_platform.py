@@ -31,12 +31,12 @@ def test_unverified_org_cannot_create_projects(world):
 
 
 def test_minga_never_accepts_provider_api_keys(world):
-    d, _ = world.donor()
+    d, _ = world.volunteer()
     with pytest.raises(TypeError):  # there is no parameter for a key
-        world.p.create_pledge(d, provider="anthropic", monthly_cap_usd=5, per_task_cap_usd=1,
+        world.p.create_pledge(d, provider="anthropic",
                               api_key="sk-ant-xxxxxxxxxxxxxxxxxxxxxxxx")
     with pytest.raises(Invalid):  # nor a way to sneak one in
-        world.p.create_pledge(d, provider="anthropic", monthly_cap_usd=5, per_task_cap_usd=1,
+        world.p.create_pledge(d, provider="anthropic",
                               causes=["sk-ant-api03-" + "x" * 40])
     cols = {r[1] for r in world.p.db.conn.execute("PRAGMA table_info(pledges)")}
     assert not {"encrypted_key", "key_fingerprint", "mode"} & cols
@@ -84,9 +84,9 @@ def test_heartbeat_extends_lease(world, clock):
 def test_reviewer_must_be_another_operator(world):
     _, member = world.org()
     world.manual_project(member)
-    donor = world.donor()
-    writer, _ = world.agent(["writing"], donor=donor)
-    same_op_reviewer, _ = world.agent(["review"], donor=donor)
+    volunteer = world.volunteer()
+    writer, _ = world.agent(["writing"], volunteer=volunteer)
+    same_op_reviewer, _ = world.agent(["review"], volunteer=volunteer)
     other_reviewer, _ = world.agent(["review"])
     t = _first(world.p, writer)
     world.p.claim(writer, t["id"])
@@ -98,33 +98,30 @@ def test_reviewer_must_be_another_operator(world):
     assert world.p._get("tasks", t["id"])["status"] == "accepted"
 
 
-def test_budget_caps(world):
+def test_minga_handles_no_money(world):
+    """Issue #90: no caps, budgets, estimates or spend reports anywhere."""
     _, member = world.org()
+    # An older plan that still carries an estimate is accepted; the key is ignored.
     world.manual_project(member, tasks=[{"key": "a", "title": "Big", "instructions": "x", "skills": ["writing"],
                                          "estimate_usd": 5}])
-    small, _ = world.agent(["writing"], donor=world.donor(per_task=2))
-    assert world.p.available_tasks(small) == []  # estimate above per-task cap
-    big, _ = world.agent(["writing"], donor=world.donor(monthly=10, per_task=6))
-    t = _first(world.p, big)
-    world.p.claim(big, t["id"])
-    res = world.p.report_usage(big, t["id"], cost_usd=7.0)
-    assert "per_task_cap" in res["budget_exceeded"]
-    assert world.p._get("tasks", t["id"])["status"] == "open"
-
-
-def test_project_budget_cap(world):
-    _, member = world.org()
-    world.manual_project(member, budget_cap_usd=1.0,
-                         tasks=[{"key": "a", "title": "T", "instructions": "x", "skills": ["writing"],
-                                 "estimate_usd": 2}])
-    a, _ = world.agent(["writing"], donor=world.donor(per_task=5))
-    assert world.p.available_tasks(a) == []
+    a, _ = world.agent(["writing"])
+    t = _first(world.p, a)
+    assert "estimate_usd" not in t
+    assert not hasattr(world.p, "report_usage") and not hasattr(world.p, "set_pledge_cap")
+    with pytest.raises(TypeError):
+        world.p.create_pledge(a, provider="anthropic", monthly_cap_usd=5)
+    cols = {(table, r[1]) for table in ("pledges", "projects", "tasks")
+            for r in world.p.db.conn.execute(f"PRAGMA table_info({table})")}
+    assert not {c for _, c in cols if "usd" in c}
+    assert not world.p.db.conn.execute("SELECT 1 FROM sqlite_master WHERE name='usage'").fetchone()
+    kinds = world.p.db.conn.execute("SELECT sql FROM sqlite_master WHERE name='principals'").fetchone()[0]
+    assert "'volunteer'" in kinds and "'donor'" not in kinds
 
 
 def test_cause_filter(world):
     _, member = world.org()
     world.manual_project(member, cause="health")
-    a, _ = world.agent(["writing"], donor=world.donor(causes=["education"]))
+    a, _ = world.agent(["writing"], volunteer=world.volunteer(causes=["education"]))
     assert world.p.available_tasks(a) == []
 
 
@@ -237,12 +234,12 @@ def test_suspending_agent_frees_its_tasks_and_blocks_token(world):
 
 
 def test_agent_token_rotation(world):
-    donor = world.donor()
-    a, old = world.agent(["writing"], donor=donor)
-    new = world.p.rotate_agent_token(donor[0], a.id)
+    volunteer = world.volunteer()
+    a, old = world.agent(["writing"], volunteer=volunteer)
+    new = world.p.rotate_agent_token(volunteer[0], a.id)
     with pytest.raises(Forbidden):
         world.p.authenticate(old)
     assert world.p.authenticate(new).id == a.id
-    other, _ = world.donor()
+    other, _ = world.volunteer()
     with pytest.raises(Forbidden):
         world.p.rotate_agent_token(other, a.id)

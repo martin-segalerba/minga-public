@@ -251,7 +251,7 @@ def _grupo(title: str, count: int, rows: list[str], empty: str) -> str:
 
 def profile_body(prof: dict) -> str:
     """The volunteer's profile: what waits on them first, then their work."""
-    t, m = prof["totals"], prof["month"]
+    t = prof["totals"]
     parts = []
     n = len(prof["to_review"])
     if n:
@@ -263,7 +263,6 @@ def profile_body(prof: dict) -> str:
     parts.append('<div class="cifras">'
                  + ui.cifra(str(t["tasks_accepted"]), "tareas entregadas", "aceptadas por las ONGs")
                  + ui.cifra(str(t["organizations"]), "ONGs ayudadas", countries)
-                 + ui.cifra(f"USD {ui.money(t['donated_usd'])}", "donados en créditos", "de tu propia cuenta")
                  + "</div>")
     review = [_fila(r["title"], f"{r['project_title']} · {r['agent_name']} · borrador v{r['draft_version']}",
                     ui.sello("revisar", "Te toca"), f"/approve/{r['id']}", "Revisar") for r in prof["to_review"]]
@@ -302,10 +301,7 @@ def profile_body(prof: dict) -> str:
     has_pledge = prof.get("has_pledge", False)
     cuenta = (ui.seccion("03", "Tus agentes", small=True) + agents_summary(prof.get("agents", []))
               + ui.seccion("04", "Causas que seguís", small=True) + causes_summary(prof.get("causes", []), has_pledge)
-              + ui.seccion("05", "Tu donación este mes", small=True)
-              + (ui.jornales(m["spent_usd"], m["cap_usd"]) if m["cap_usd"] else
-                 '<p class="nota">No tenés un tope activo. Tu agente no toma tareas hasta que lo configures.</p>')
-              + ui.seccion("06", "Tu cuenta", small=True)
+              + ui.seccion("05", "Tu cuenta", small=True)
               + ui.dato("Mail", (prof["email"] or "sin mail") + (" · confirmado" if prof["email_confirmed"] else ""))
               + ui.dato("Voluntario desde", ui.mes(prof["since"]))
               + ui.dato("Segundo factor", "Activado" if prof["second_factor"] else "Sin activar")
@@ -321,7 +317,7 @@ def register_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = True
 
     def session(request: Request):
         try:
-            return P.web_authenticate(request.cookies.get(COOKIE, ""), "donor")
+            return P.web_authenticate(request.cookies.get(COOKIE, ""), "volunteer")
         except DomainError:
             return None
 

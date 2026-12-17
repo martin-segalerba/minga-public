@@ -85,7 +85,7 @@ def test_dismiss_and_rules_for_reporters(world):
 def test_daily_limit(world, clock):
     _, member = world.org()
     proj = world.manual_project(member)
-    d, _ = world.donor()
+    d, _ = world.volunteer()
     for i in range(REPORTS_PER_DAY):
         world.p.db.conn.execute("INSERT INTO reports(id,reporter,reporter_id,entity_type,entity_id,reason,"
                                 "created_at) VALUES (?,?,?,?,?,?,?)",
@@ -101,8 +101,8 @@ def test_admins_get_one_mail_per_reported_entity(world):
     world.p.db.conn.execute("UPDATE principals SET email='admin@minga.org' WHERE id=?", (world.admin_actor.id,))
     _opt_in(world, world.admin_actor)
     proj = world.manual_project(member)
-    d1, _ = world.donor("A")
-    d2, _ = world.donor("B")
+    d1, _ = world.volunteer("A")
+    d2, _ = world.volunteer("B")
     world.p.file_report(d1, "project", proj["id"], "harmful", "detalle que no debe ir en el mail")
     world.p.file_report(d2, "project", proj["id"], "harmful")
     world.p.deliver_notifications()

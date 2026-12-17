@@ -1,4 +1,4 @@
-"""Egress check for a donor's runner sandbox (issue #15).
+"""Egress check for a volunteer's runner sandbox (issue #15).
 
 `minga sandbox check` answers one question before the runner takes work:
 can this container reach only what it needs? Allowed hosts (the platform and

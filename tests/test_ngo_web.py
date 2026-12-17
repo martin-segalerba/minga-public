@@ -58,7 +58,7 @@ def test_member_runs_a_project_end_to_end_in_the_browser(world):
     assert "Todavía no hay proyectos" in http.get("/ngo").text
     r = _post(http, "/ngo/new", title="Guía de reciclaje", brief="Una guía corta para vecinos sobre reciclaje.",
               deliverable_type="document", deliverable_format="docx", target="filesystem", sensitivity="public",
-              budget_cap_usd="20", open_now="1")
+              open_now="1")
     assert r.status_code == 200 and "Un agente está armando el plan" in r.text
     proj = world.p.list_projects(member)[0]
     path = f"/ngo/projects/{proj['id']}"
@@ -147,7 +147,7 @@ def test_webhook_secret_is_shown_once_on_creation(world):
     world.p.webhook_resolve = lambda host: ["203.0.113.10"]
     r = _post(http, "/ngo/new", title="Datos", brief="Una base de datos de comedores del barrio.",
               deliverable_type="dataset", deliverable_format="csv", target="webhook",
-              webhook_url="https://ong.example.org/minga", sensitivity="public", budget_cap_usd="10")
+              webhook_url="https://ong.example.org/minga", sensitivity="public")
     secret = re.search(r"<pre>(whsec_[^<]+)</pre>", r.text)
     assert secret, r.text
     proj = world.p.list_projects(member)[0]
@@ -158,11 +158,11 @@ def test_form_errors_keep_what_was_typed(world):
     member = _member(world)
     http = _browser(world, member)
     r = _post(http, "/ngo/new", title="Mi título", brief="corto", deliverable_type="document",
-              deliverable_format="markdown", target="filesystem", sensitivity="public", budget_cap_usd="5")
+              deliverable_format="markdown", target="filesystem", sensitivity="public")
     assert r.status_code == 400 and 'value="Mi título"' in r.text
     r = _post(http, "/ngo/new", title="Privado", brief="Una lista de familias con sus direcciones.",
               deliverable_type="dataset", deliverable_format="csv", target="webhook",
-              webhook_url="https://ong.example.org/x", sensitivity="personal_data", budget_cap_usd="5")
+              webhook_url="https://ong.example.org/x", sensitivity="personal_data")
     assert r.status_code == 422 and "only be exported privately" in r.text
     assert world.p.list_projects(member) == []
 
@@ -188,7 +188,7 @@ def test_areas_are_separate_and_other_orgs_are_out(world):
     mhttp = _browser(world, member)
     token = mhttp.cookies.get("minga_ngo")
     with pytest.raises(Exception):
-        world.p.web_authenticate(token, "donor")
+        world.p.web_authenticate(token, "volunteer")
     # a member of another organization cannot see the project
     other = _member(world)
     ohttp = _browser(world, other)
@@ -246,13 +246,13 @@ def test_project_page_shows_progress_turn_and_who_wrote_what(world):
     http = _browser(world, member)
     _post(http, "/ngo/new", title="Folleto", brief="Un folleto corto para la feria del barrio.",
           deliverable_type="document", deliverable_format="markdown", target="filesystem", sensitivity="public",
-          budget_cap_usd="20", open_now="1")
+          open_now="1")
     proj = world.p.list_projects(member)[0]
     path = f"/ngo/projects/{proj['id']}"
     page = http.get(path).text
     assert _turn(page) == ""  # an agent is planning: nothing for the NGO to do
     assert re.search(r'<li class="ahora" aria-current="step"><span><span class="n">02</span> Plan aprobado', page)
-    assert "USD 0,00 / 20,00" in page and page.count("<span class=g>") == 0
+    assert "USD" not in page and "Presupuesto" not in page
 
     planner, _ = world.agent(["planning"])
     t = [x for x in world.p.available_tasks(planner) if x["kind"] == "plan"][0]
