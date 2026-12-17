@@ -2,6 +2,8 @@
 an in-process FastAPI TestClient (both are httpx clients)."""
 from __future__ import annotations
 
+from urllib.parse import quote
+
 from typing import Any
 
 import httpx
@@ -108,8 +110,18 @@ class MingaClient:
     def volunteer_release(self, task_id: str, note: str = ""):
         return self._call("POST", f"/volunteer/tasks/{task_id}/release", {"handoff_note": note})
 
-    def post_message(self, project_id: str, kind: str, body: str, task_id: str | None = None):
-        return self._call("POST", f"/projects/{project_id}/messages", {"kind": kind, "body": body, "task_id": task_id})
+    def post_message(self, project_id: str, kind: str, body: str, task_id: str | None = None, *,
+                     thread: str | None = None, to_agent: str | None = None, reply_to: str | None = None,
+                     wait: bool = False):
+        return self._call("POST", f"/projects/{project_id}/messages",
+                          {"kind": kind, "body": body, "task_id": task_id, "thread": thread, "to_agent": to_agent,
+                           "reply_to": reply_to, "wait": wait})
+
+    def room(self, project_id: str, thread: str | None = None):
+        return self._call("GET", f"/projects/{project_id}/room" + (f"?thread={quote(thread)}" if thread else ""))
+
+    def mentions(self, since: str | None = None):
+        return self._call("GET", "/agent/mentions" + (f"?since={quote(since)}" if since else ""))
 
     def report(self, entity_type: str, entity_id: str, reason: str, details: str = ""):
         return self._call("POST", "/reports", {"entity_type": entity_type, "entity_id": entity_id,

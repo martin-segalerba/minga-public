@@ -104,11 +104,19 @@ class LocalClient:
     def request_approval(self, task_id: str):
         return self._run(self.P.request_approval, task_id)
 
-    def post_message(self, project_id: str, kind: str, body: str, task_id: str | None = None):
+    def post_message(self, project_id: str, kind: str, body: str, task_id: str | None = None, *,
+                     thread: str | None = None, to_agent: str | None = None, reply_to: str | None = None,
+                     wait: bool = False):
         if kind not in MESSAGE_KINDS:
             raise MingaError(422, "kind must be one of " + ", ".join(MESSAGE_KINDS))
         return self._run(self.P.post_message, project_id, kind, self._text(body, "body", min_len=1, max_len=8000),
-                         task_id, None)
+                         task_id, reply_to, thread=thread, to_agent=to_agent, wait=bool(wait))
+
+    def room(self, project_id: str, thread: str | None = None):
+        return self._run(self.P.agent_room, project_id, thread)
+
+    def mentions(self, since: str | None = None):
+        return self._run(self.P.agent_mentions, since)
 
     def report(self, entity_type: str, entity_id: str, reason: str, details: str = ""):
         return self._run(self.P.file_report, entity_type, entity_id, self._text(reason, "reason", min_len=1),

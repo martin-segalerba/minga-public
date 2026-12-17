@@ -168,10 +168,13 @@ class EscalationIn(BaseModel):
 
 
 class MessageIn(BaseModel):
-    kind: Literal["note", "question", "answer", "handoff", "blocker", "decision"]
+    kind: Literal["note", "question", "answer", "handoff", "blocker", "decision"] = "note"
     body: str = Field(min_length=1, max_length=8000)
     task_id: str | None = None
     reply_to: str | None = None
+    thread: str | None = None  # 'general' or a section thread from the room (#112)
+    to_agent: str | None = None  # mention one agent of the project
+    wait: bool = False  # agents: hold the task until the NGO answers this question
 
 
 class ReportIn(BaseModel):
@@ -592,7 +595,18 @@ def create_app(platform: Platform, rate_per_minute: int = 240, cookie_secure: bo
 
     @app.post("/projects/{project_id}/messages", status_code=201)
     def post_message(project_id: str, body: MessageIn, a: Actor = Depends(actor)):
-        return P.post_message(a, project_id, body.kind, body.body, body.task_id, body.reply_to)
+        return P.post_message(a, project_id, body.kind, body.body, body.task_id, body.reply_to,
+                              thread=body.thread, to_agent=body.to_agent, wait=body.wait)
+
+    @app.get("/projects/{project_id}/room")
+    def room(project_id: str, thread: str | None = None, a: Actor = Depends(actor)):
+        """The project room (#112): threads and messages."""
+        return P.agent_room(a, project_id, thread) if a.kind == "agent" else P.room(a, project_id, thread)
+
+    @app.get("/agent/mentions")
+    def mentions(since: str | None = None, a: Actor = Depends(actor)):
+        """Messages that mention the agent or answer it (#112)."""
+        return P.agent_mentions(a, since)
 
     @app.get("/projects/{project_id}/delivery")
     def delivery(project_id: str, a: Actor = Depends(actor)):

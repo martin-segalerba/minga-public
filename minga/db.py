@@ -665,6 +665,23 @@ def _ngo_review(conn: sqlite3.Connection) -> None:
             conn.execute(f"ALTER TABLE doc_comments ADD COLUMN {col} TEXT")
 
 
+def _room(conn: sqlite3.Connection) -> None:
+    # The project room (plan x10, bet 6, #112): threads (general and one per
+    # section), a message can mention one agent, and an agent can hold its
+    # task while it waits for the NGO's answer to a question.
+    for table, col, decl in (("messages", "thread", "TEXT NOT NULL DEFAULT 'general'"),
+                             ("messages", "to_agent_id", "TEXT"), ("tasks", "waiting_on", "TEXT")):
+        if col not in {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {decl}")
+    conn.execute("CREATE INDEX IF NOT EXISTS messages_thread ON messages(project_id, thread)")
+    conn.execute("CREATE INDEX IF NOT EXISTS messages_to_agent ON messages(to_agent_id)")
+    # Whatever moves a task out of the agent's hands (hand-in, release, reopen,
+    # cancel) ends the wait, so no path can leave a stale one behind.
+    conn.execute("""CREATE TRIGGER IF NOT EXISTS tasks_end_wait AFTER UPDATE OF status, claimed_by ON tasks
+        WHEN NEW.waiting_on IS NOT NULL AND (NEW.status <> 'claimed' OR NEW.claimed_by IS NOT OLD.claimed_by)
+        BEGIN UPDATE tasks SET waiting_on=NULL WHERE id=NEW.id; END""")
+
+
 MIGRATIONS: list[tuple[int, str, Callable[[sqlite3.Connection], None]]] = [
     (1, "baseline schema", _baseline),
     (2, "submissions.approval_channel (web approval, #25)",
@@ -689,6 +706,7 @@ MIGRATIONS: list[tuple[int, str, Callable[[sqlite3.Connection], None]]] = [
     (20, "change proposals instead of deliveries (#108)", _proposals),
     (21, "comments on documents (#109)", _doc_comments),
     (22, "the NGO reviews proposals line by line (#110)", _ngo_review),
+    (23, "the project room: threads, mentions, tasks waiting for an answer (#112)", _room),
 ]
 
 LATEST_VERSION = MIGRATIONS[-1][0]

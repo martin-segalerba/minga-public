@@ -21,6 +21,7 @@ from .labels import titulo_tarea
 from .documents import DocumentsMixin, line_diff, render as render_document
 from .proposals import ProposalsMixin
 from .comments import CommentsMixin
+from .room import RoomMixin
 from .storage import LocalStorage, Storage
 from .publishers import AI_DISCLOSURE, Bundle, _slug, check_target, drive_from_env, get_publisher, manifest_hash
 
@@ -166,7 +167,7 @@ class Actor:
         return f"{self.kind}:{self.id}"
 
 
-class Platform(DocumentsMixin, ProposalsMixin, CommentsMixin):
+class Platform(DocumentsMixin, ProposalsMixin, CommentsMixin, RoomMixin):
     def __init__(self, db: Database, *, publish_dir: str = "./published",
                  clock: Callable[[], datetime] = utcnow, lease_seconds: int = LEASE_SECONDS,
                  registries: dict | None = None, token_ttl_days: int = TOKEN_TTL_DAYS,
@@ -1465,12 +1466,13 @@ class Platform(DocumentsMixin, ProposalsMixin, CommentsMixin):
                 # heartbeated or submitted since the read above (the sweeper
                 # runs in its own thread or process).
                 cur = c.execute("UPDATE tasks SET status='open', claimed_by=NULL, lease_expires_at=NULL, "
-                                "version=version+1, updated_at=? WHERE id=? AND status='claimed' "
+                                "waiting_on=NULL, version=version+1, updated_at=? WHERE id=? AND status='claimed' "
                                 "AND claimed_by=? AND lease_expires_at < ?", (now, t["id"], t["claimed_by"], now))
                 if cur.rowcount != 1:
                     continue
                 released += 1
-                self._bump_reputation(c, t["claimed_by"], -3, "lease expired")
+                if not t.get("waiting_on"):  # nobody answered its question: not the agent's fault (#112)
+                    self._bump_reputation(c, t["claimed_by"], -3, "lease expired")
                 self._audit(c, "system", "task.lease_expired", "task", t["id"], {"agent_id": t["claimed_by"]})
         return released
 
@@ -1591,8 +1593,10 @@ class Platform(DocumentsMixin, ProposalsMixin, CommentsMixin):
         return t
 
     def heartbeat(self, actor: Actor, task_id: str) -> dict:
-        self._owned_task(actor, task_id)
+        t = self._owned_task(actor, task_id)
         lease = self._lease_for(actor.id)
+        if t.get("waiting_on") and t["lease_expires_at"] > lease:
+            lease = t["lease_expires_at"]  # waiting for the NGO's answer (#112): don't cut the wait short
         with self.db.tx() as c:
             c.execute("UPDATE tasks SET lease_expires_at=?, updated_at=? WHERE id=?", (lease, self.now(), task_id))
         self._touch(actor.id)
@@ -1601,8 +1605,8 @@ class Platform(DocumentsMixin, ProposalsMixin, CommentsMixin):
     def release(self, actor: Actor, task_id: str, handoff_note: str = "") -> dict:
         t = self._owned_task(actor, task_id)
         with self.db.tx() as c:
-            c.execute("UPDATE tasks SET status='open', claimed_by=NULL, lease_expires_at=NULL, version=version+1, "
-                      "updated_at=? WHERE id=?", (self.now(), task_id))
+            c.execute("UPDATE tasks SET status='open', claimed_by=NULL, lease_expires_at=NULL, waiting_on=NULL, "
+                      "version=version+1, updated_at=? WHERE id=?", (self.now(), task_id))
             if handoff_note:
                 self._insert_message(c, t["project_id"], task_id, "agent", actor.id, "handoff", handoff_note)
             self._audit(c, actor.label, "task.released", "task", task_id, {"handoff": bool(handoff_note)})
@@ -1632,8 +1636,10 @@ class Platform(DocumentsMixin, ProposalsMixin, CommentsMixin):
                 target["section_title"] = before["title"] if before else prop["section_key"]
                 target["section_before"] = before["body"] if before else ""
         doc = self._doc_context(t) if self._is_doc_task(t) else None
-        messages = self._all("SELECT kind, body, author_kind, task_id, created_at FROM messages WHERE project_id=? "
-                             "ORDER BY created_at, rowid", (t["project_id"],))
+        messages = [{k: m[k] for k in ("id", "kind", "body", "author_kind", "author_label", "task_id", "thread",
+                                       "reply_to", "created_at")}
+                    for m in (self._message_out(x) for x in self._all(
+                        "SELECT * FROM messages WHERE project_id=? ORDER BY created_at, rowid", (t["project_id"],)))]
         files = self._agent_context_files(t["project_id"])
         warnings = self._injection_warnings(project, inputs, target, messages, files)
         response_format = {"plan": PLAN_FORMAT, "review": REVIEW_FORMAT,
@@ -2664,23 +2670,28 @@ class Platform(DocumentsMixin, ProposalsMixin, CommentsMixin):
                 "corrected_by_volunteer": r["edited"] or 0, "approved_on_web_login": web}
 
     # --------------------------------------------------------------- messages
-    def _insert_message(self, c, project_id, task_id, author_kind, author_id, kind, body, reply_to=None) -> str:
+    def _insert_message(self, c, project_id, task_id, author_kind, author_id, kind, body, reply_to=None, *,
+                        thread: str | None = None, to_agent_id: str | None = None) -> str:
         mid = _id()
-        c.execute("INSERT INTO messages(id,project_id,task_id,author_kind,author_id,kind,body,reply_to,created_at) "
-                  "VALUES (?,?,?,?,?,?,?,?,?)", (mid, project_id, task_id, author_kind, author_id, kind,
-                                                 body[:8000], reply_to, self.now()))
+        thread = thread or self._task_thread(task_id, c)
+        c.execute("INSERT INTO messages(id,project_id,task_id,author_kind,author_id,kind,body,reply_to,created_at,"
+                  "thread,to_agent_id) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                  (mid, project_id, task_id, author_kind, author_id, kind, body[:8000], reply_to, self.now(),
+                   thread, to_agent_id))
         return mid
 
     def post_message(self, actor: Actor, project_id: str, kind: str, body: str,
-                     task_id: str | None = None, reply_to: str | None = None) -> dict:
+                     task_id: str | None = None, reply_to: str | None = None, *, thread: str | None = None,
+                     to_agent: str | None = None, wait: bool = False) -> dict:
+        """Post in the project room (#112). `thread` is 'general' or a section's
+        thread; `to_agent` mentions one agent of the project; `wait` (agents
+        only) holds the agent's task until the NGO answers the question."""
         project = self._get("projects", project_id)
         if actor.kind == "agent":
-            involved = self.db.conn.execute(
-                "SELECT 1 FROM tasks WHERE project_id=? AND (claimed_by=? OR id IN "
-                "(SELECT task_id FROM submissions WHERE agent_id=?)) LIMIT 1",
-                (project_id, actor.id, actor.id)).fetchone()
-            if not involved:
+            if not self._agent_in_project(actor.id, project_id):
                 raise Forbidden("agents can only post in projects they work on")
+            if wait:
+                kind = "question"
             if kind not in {"note", "question", "handoff", "blocker"}:
                 raise Invalid("agents may post note, question, handoff or blocker")
         elif actor.kind in {"ngo_member", "admin"}:
@@ -2689,19 +2700,25 @@ class Platform(DocumentsMixin, ProposalsMixin, CommentsMixin):
                 raise Invalid("members may post note, answer or decision")
         else:
             raise Forbidden("not allowed")
+        body = (body or "").strip()
+        if not body:
+            raise Invalid("the message is empty")
         if security.scan_for_secrets(body):
             raise Invalid("message blocked: looks like it contains credentials")
         with self.db.tx() as c:
+            self._room_checks(c, actor, project_id, task_id=task_id, reply_to=reply_to, to_agent=to_agent, wait=wait)
+            thread = self._check_thread(project_id, thread or self._task_thread(task_id, c))
             mid = self._insert_message(c, project_id, task_id, "agent" if actor.kind == "agent" else "principal",
-                                       actor.id, kind, body, reply_to)
+                                       actor.id, kind, body, reply_to, thread=thread, to_agent_id=to_agent)
             self._audit(c, actor.label, "message.posted", "project", project_id, {"kind": kind, "message_id": mid})
             self._flag_injection(c, "message", mid, body, "un mensaje")
-        return self._get("messages", mid)
+            self._after_post(c, actor, project_id, mid, task_id=task_id, reply_to=reply_to, wait=wait)
+        return self._message_out(self._get("messages", mid))
 
     def list_messages(self, actor: Actor, project_id: str) -> list[dict]:
-        if actor.kind != "agent":
-            self._project_for_member(actor, project_id)
-        return self._all("SELECT * FROM messages WHERE project_id=? ORDER BY created_at, rowid", (project_id,))
+        self._room_access(actor, project_id)  # agents too: only projects they work on (#118)
+        return [self._message_out(m) for m in
+                self._all("SELECT * FROM messages WHERE project_id=? ORDER BY created_at, rowid", (project_id,))]
 
     # ------------------------------------------------- approval & publishing
     def _delivery_content(self, p: dict) -> str | None:

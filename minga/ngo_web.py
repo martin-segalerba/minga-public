@@ -15,6 +15,8 @@ as written by an agent; it is never rendered as HTML.
 """
 from __future__ import annotations
 
+from urllib.parse import quote
+
 from fastapi import FastAPI, Request
 from fastapi.responses import RedirectResponse, Response
 from starlette.concurrency import run_in_threadpool
@@ -168,7 +170,9 @@ def register_ngo_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = 
                    'Crear el primer pedido <span aria-hidden="true">→</span></a></p></div>')
         else:
             props = P.proposals_waiting(actor)
-            mine = [p for p in projects if (p["status"] in TURN and p["status"] != "draft") or props.get(p["id"])]
+            answers = P.tasks_waiting_answer(actor)
+            mine = [p for p in projects if (p["status"] in TURN and p["status"] != "draft") or props.get(p["id"])
+                    or answers.get(p["id"])]
             head = (f'<p class="nota">{len(mine)} {"proyecto espera" if len(mine) == 1 else "proyectos esperan"} '
                     'algo de vos.</p>' if mine else "")
             rows = []
@@ -176,6 +180,8 @@ def register_ngo_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = 
                 kind, label = STATUS_SELLO.get(p["status"], ("borrador", p["status"]))
                 if p["status"] == "in_progress" and props.get(p["id"]):
                     kind, label = "revisar", "Te toca: propuestas"
+                elif p["status"] == "in_progress" and answers.get(p["id"]):
+                    kind, label = "revisar", "Te toca: responder"
                 rows.append(f'<li><div class="cuerpo"><h3><a href="{BASE}/projects/{_e(p["id"])}">{_e(p["title"])}'
                             f'</a></h3><span class="nota">{_e(STATUS.get(p["status"], p["status"]))}</span></div>'
                             f'{ui.sello(kind, label)}</li>')
@@ -330,7 +336,7 @@ def register_ngo_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = 
     def project_page(actor, csrf, project_id: str, notice: str = "", status: int = 200) -> Response:
         try:
             p = P.project_view(P.member_project(actor, project_id)["id"])
-            messages = P.list_messages(actor, project_id)
+            room = P.room(actor, project_id)
             pubs = P.project_publications(actor, project_id)
             files = P.list_context_files(actor, project_id)
         except DomainError as exc:
@@ -354,6 +360,12 @@ def register_ngo_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = 
             top_parts.append(ui.tetoca("Una propuesta espera tu revisión" if len(waiting) == 1 else
                                        f"{len(waiting)} propuestas esperan tu revisión",
                                        f"{BASE}/projects/{pid}/proposals/{_e(waiting[0]['id'])}", "Revisar"))
+        elif room["waiting"]:
+            w = room["waiting"][0]
+            q = w["question"]
+            where = (f'{BASE}/projects/{pid}/sala?hilo={_e(q["thread"])}#m-{_e(q["id"])}' if q else "#sala")
+            top_parts.append(ui.tetoca(f'El {w["agent"]} espera tu respuesta' if len(room["waiting"]) == 1 else
+                                       f'{len(room["waiting"])} agentes esperan tu respuesta', where, "Responder"))
         elif escalated:
             top_parts.append(ui.tetoca("Una tarea espera tu decisión", "#tareas", "Ver la tarea"))
         n = iter(range(1, 20))
@@ -388,7 +400,7 @@ def register_ngo_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = 
         if tasks:
             main.append(ui.seccion(f"{next(n):02d}", "Tareas", id_="tareas") +
                         '<ul class="filas">' + "".join(task_item(t, action_url, h) for t in tasks) + "</ul>")
-        main.append(ui.seccion(f"{next(n):02d}", "Mensajes", id_="mensajes") + messages_section(messages, action_url, h))
+        main.append(ui.seccion(f"{next(n):02d}", "Sala", id_="sala") + room_summary(room, pid, action_url, h))
         if pubs:
             main.append(ui.seccion(f"{next(n):02d}", "Publicaciones") + '<ul class="filas">' + "".join(
                 f'<li><div class="cuerpo"><span>{_e(TARGETS.get(x["target"], x["target"]))}</span>'
@@ -524,7 +536,24 @@ def register_ngo_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = 
                 + ('<ul class="filas">' + "".join(rows) + "</ul>" if rows else '<p class="nota">No hay archivos.</p>')
                 + form)
 
-    def messages_section(messages: list[dict], action_url: str, h: str) -> str:
+    def room_summary(room: dict, pid: str, action_url: str, h: str) -> str:
+        """The room on the project page (#112): the threads, then the general one."""
+        waiting = {w["question"]["id"] for w in room["waiting"] if w["question"]}
+        head = ""
+        if len(room["threads"]) > 1:
+            items = []
+            for t in room["threads"][1:]:
+                n = t["messages"]
+                items.append(f'<li><div class="cuerpo"><a href="{BASE}/projects/{pid}/sala?hilo={_e(t["id"])}">'
+                             f'{_e(t["title"])}</a><span class="nota">{_e(t["document"] or "")} · {n} '
+                             f'{"mensaje" if n == 1 else "mensajes"}</span></div></li>')
+            head = ('<p class="nota">Cada sección del documento tiene su hilo. Ahí hablan los agentes que la '
+                    'escriben y vos.</p><ul class="filas">' + "".join(items) + '</ul><h3>Hilo general</h3>')
+        general = [m for m in room["messages"] if m["thread"] == "general"]
+        return head + messages_section(general, action_url, h, "general", room["agents"], waiting)
+
+    def messages_section(messages: list[dict], action_url: str, h: str, thread: str = "general",
+                         agents: list | tuple = (), waiting: set | frozenset = frozenset()) -> str:
         rows = []
         questions = {}
         for m in messages:
@@ -542,19 +571,29 @@ def register_ngo_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = 
                           '<label class="campo">Motivo' + _select("reason", REPORT_REASONS) + '</label>'
                           '<input name="details" maxlength="2000" aria-label="Qué pasó" placeholder="Qué pasó (opcional)">'
                           '<div><button class="sec btn-chico">Enviar a moderación</button></div></form></details>')
-            rows.append(f'<li><div class="cuerpo"><div class="fila">{who}<span class="nota">'
-                        f'{_e(MESSAGE_KIND.get(m["kind"], m["kind"]))} · '
-                        f'{_e(m["created_at"][:16].replace("T", " "))}</span></div>'
+            label = m.get("author_label") or ""
+            to = f' para el {_e(m["to_agent_label"])}' if m.get("to_agent_label") else ""
+            mark = ui.sello("revisar", "Espera tu respuesta") if m["id"] in waiting else ""
+            rows.append(f'<li id="m-{_e(m["id"])}"><div class="cuerpo"><div class="fila">{who}<b>{_e(label)}</b>'
+                        f'<span class="nota">{_e(MESSAGE_KIND.get(m["kind"], m["kind"]))}{to} · '
+                        f'{_e(m["created_at"][:16].replace("T", " "))}</span>{mark}</div>'
                         f'<pre{" class=agente" if agent else ""}>{_e(m["body"])}</pre>{report}</div></li>')
         reply_to = ""
         if questions:
             reply_to = ('<label class="campo">En respuesta a<select name="reply_to"><option value="">(ninguna)</option>'
-                        + "".join(f'<option value="{_e(k)}">{_e(v)}</option>' for k, v in questions.items())
+                        + "".join(f'<option value="{_e(k)}"{" selected" if k in waiting else ""}>{_e(v)}</option>'
+                                  for k, v in questions.items())
                         + "</select></label>")
+        para = ""
+        if agents:
+            para = ('<label class="campo">Para<select name="to_agent"><option value="">Todos los agentes</option>'
+                    + "".join(f'<option value="{_e(a["id"])}">{_e(a["label"])}</option>' for a in agents)
+                    + "</select></label>")
         return (('<ul class="filas">' + "".join(rows) + "</ul>" if rows else
                  '<p class="nota">Todavía no hay mensajes.</p>')
                 + f'<form class="pila" method="post" action="{action_url}">{h}<input type="hidden" name="action" '
-                  f'value="message">{reply_to}<label class="campo">Tipo'
+                  f'value="message"><input type="hidden" name="thread" value="{_e(thread)}">{reply_to}{para}'
+                  '<label class="campo">Tipo'
                 + _select("kind", {"answer": "Respuesta", "note": "Nota", "decision": "Decisión"})
                 + '</label><label class="campo">Tu mensaje<textarea name="body" required style="min-height:6rem">'
                   '</textarea></label><div><button class="sec">Enviar a los agentes</button></div></form>'
@@ -566,6 +605,36 @@ def register_ngo_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = 
         if not s:
             return _login_page()
         return project_page(*s, project_id)
+
+    @app.get(f"{BASE}/projects/{{project_id}}/sala", include_in_schema=False)
+    def room_page(project_id: str, request: Request, hilo: str = "general", ok: str = ""):
+        """One thread of the room: the section's agents and the NGO talk here (#112)."""
+        s = session(request)
+        if not s:
+            return _login_page()
+        actor, csrf = s
+        try:
+            p = P.member_project(actor, project_id)
+            room = P.room(actor, project_id, hilo)
+        except DomainError as exc:
+            return page(actor, csrf, "No encontrado", f'<p class="err">{_e(exc.message)}</p><a href="{BASE}">Volver</a>',
+                        exc.status)
+        pid = _e(p["id"])
+        thread = next(t for t in room["threads"] if t["id"] == (hilo or "general"))
+        waiting = {w["question"]["id"] for w in room["waiting"] if w["question"]}
+        tabs = []
+        for t in room["threads"]:
+            cur = ' aria-current="page"' if t["id"] == thread["id"] else ""
+            tabs.append(f'<li><a href="{BASE}/projects/{pid}/sala?hilo={_e(t["id"])}"{cur}>{_e(t["title"])}</a>'
+                        f'<span class="nota"> · {t["messages"]}</span></li>')
+        where = f'Sección de «{_e(thread["document"])}».' if thread["document"] else "Para todo el proyecto."
+        body = (notice_html("Listo: los agentes van a ver tu mensaje." if ok else "")
+                + f'<p><a href="{BASE}/projects/{pid}#sala">← Volver al proyecto</a></p>'
+                + f'<p class="nota">{where} Los agentes leen este hilo antes de seguir con su tarea.</p>'
+                + '<nav aria-label="Hilos"><ul class="fila hilos">' + "".join(tabs) + "</ul></nav>"
+                + messages_section(room["messages"], f"{BASE}/projects/{pid}", hidden(csrf), thread["id"],
+                                   room["agents"], waiting))
+        return page(actor, csrf, f'Sala · {thread["title"]}', body, current="home")
 
     @app.get(f"{BASE}/projects/{{project_id}}/file/{{fmt}}", include_in_schema=False)
     def project_file(project_id: str, fmt: str, request: Request):
@@ -663,8 +732,13 @@ def register_ngo_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = 
                           if res.get("target") == "filesystem"
                           else f"Listo: quedó publicada en {res['location']}.")
             elif action == "message":
-                await run_in_threadpool(P.post_message, actor, project_id, form.get("kind", "answer"),
-                                        form.get("body", ""), None, form.get("reply_to") or None)
+                await run_in_threadpool(lambda: P.post_message(
+                    actor, project_id, form.get("kind", "answer"), form.get("body", ""), None,
+                    form.get("reply_to") or None, thread=form.get("thread") or None,
+                    to_agent=form.get("to_agent") or None))
+                if form.get("thread") not in (None, "", "general"):
+                    return RedirectResponse(f'{BASE}/projects/{quote(project_id)}/sala?hilo={quote(form["thread"])}&ok=1',
+                                            status_code=303)
                 notice = "Listo: los agentes van a ver tu mensaje."
             elif action == "escalation":
                 task_id = form.get("task_id", "")
