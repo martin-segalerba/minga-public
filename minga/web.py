@@ -212,6 +212,14 @@ def minga_counts(m: dict) -> str:
              _veces(m["changes_requested"], "pedido de cambios", "pedidos de cambios"),
              _veces(m["volunteer_edits"], "edición directa", "ediciones directas")]
     tail = f" Versión aprobada: v{m['approved_version']}." if m.get("approved_version") else ""
+    if m.get("person_lines"):
+        tail += f" La persona reescribió {_veces(m['person_lines'], 'línea', 'líneas')}."
+    if m.get("proposals"):
+        tail += (f" {_veces(m['proposals'], 'propuesta', 'propuestas')}, "
+                 f"{m['accepted_proposals']} {'aceptada' if m['accepted_proposals'] == 1 else 'aceptadas'}")
+        if m.get("accepted_proposals"):
+            tail += f": +{m['doc_lines_added']} −{m['doc_lines_removed']} líneas en el documento"
+        tail += "."
     return ", ".join(parts[:-1]) + " y " + parts[-1] + "." + tail
 
 

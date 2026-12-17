@@ -29,6 +29,8 @@ ERRORS_ES = {
     "this project is closed: start a new edition to keep working on its documents":
         "El proyecto está cerrado. Para seguir, empezá una edición nueva.",
     "a sheet has no sections": "Una planilla no tiene secciones.",
+    "a comment needs text": "Escribí el comentario.",
+    "comment not found": "Ese comentario ya no está.",
 }
 
 
@@ -71,6 +73,27 @@ def tabla(body: str) -> str:
     return f'<div class="tabla"><table><thead><tr>{head}</tr></thead><tbody>{tail}</tbody></table></div>'
 
 
+def comment_html(cm: dict, action: str, h: str, can_write: bool) -> str:
+    """One comment with its replies. Agents' comments are marked as written by an agent."""
+    def one(x: dict) -> str:
+        who = ui.sello("agente", x["author_label"]) if x["author_kind"] == "agent" else (
+            f'<b>{_e(x["author_label"])}</b>')
+        return (f'<div class="{"agente" if x["author_kind"] == "agent" else "persona"} pila">'
+                f'<div class="fila">{who}<span class="nota">{_e(when(x["created_at"]))}</span></div>'
+                f'<p>{_e(x["body"])}</p></div>')
+    out = one(cm) + "".join(one(r) for r in cm.get("replies", []))
+    if can_write:
+        cid = _e(cm["id"])
+        out += (f'<details><summary>Responder</summary><form class="pila" method="post" action="{action}">{h}'
+                f'<input type="hidden" name="action" value="comment"><input type="hidden" name="reply_to" '
+                f'value="{cid}"><label>Respuesta<textarea name="body" rows="3" required></textarea></label>'
+                '<button class="sec">Responder</button></form></details>'
+                f'<form method="post" action="{action}">{h}<input type="hidden" name="action" value="resolve">'
+                f'<input type="hidden" name="comment_id" value="{cid}"><button class="sec btn-chico">'
+                'Marcar como resuelto</button></form>')
+    return f'<li class="pila comentario">{out}</li>'
+
+
 def diff_html(lines: list[tuple[str, str]]) -> str:
     cls = {"+": "add", "-": "del", " ": "eq"}
     label = {"+": "Agregado: ", "-": "Sacado: ", " ": ""}
@@ -102,6 +125,22 @@ def register_doc_pages(app: FastAPI, P, *, base: str, session, page, hidden, log
         cls = "ok" if notice.startswith("Listo") else "warn"
         return f'<p class="{cls}" role="status">{_e(notice)}</p>'
 
+    def comments_block(items: list, action: str, h: str, can_write: bool, key: str | None) -> str:
+        out = ""
+        if items:
+            out += ('<h3>Comentarios</h3><ul class="filas comentarios">'
+                    + "".join(comment_html(cm, action, h, can_write) for cm in items) + "</ul>")
+        if can_write:
+            where = f'<input type="hidden" name="key" value="{_e(key)}">' if key else ""
+            out += (f'<details><summary>{"Comentar esta sección" if key else "Comentar todo el documento"}'
+                    f'</summary><form class="pila" method="post" '
+                    f'action="{action}">{h}<input type="hidden" name="action" value="comment">'
+                    f'{where}<label>Comentario<textarea name="body" '
+                    'rows="3" required placeholder="Ej.: falta el dato de diciembre"></textarea></label>'
+                    '<small>Lo ven las personas de tu organización y los agentes que trabajan esta sección.</small>'
+                    '<button class="sec">Comentar</button></form></details>')
+        return out
+
     def doc_page(actor, csrf, project_id: str, doc_id: str, number: int | None = None, notice: str = "",
                  status: int = 200) -> Response:
         try:
@@ -112,7 +151,10 @@ def register_doc_pages(app: FastAPI, P, *, base: str, session, page, hidden, log
         h = hidden(csrf)
         action = url(project_id, doc_id)
         open_props: dict[str, list] = {}
+        by_section: dict[str | None, list] = {}
         if v["is_head"]:
+            for cm in P.document_comments(actor, doc_id):
+                by_section.setdefault(cm["section_key"], []).append(cm)
             for x in P.project_proposals(actor, project_id):
                 if x["status"] == "open" and x["document_id"] == doc_id:
                     open_props.setdefault(x["section_key"], []).append(x)
@@ -148,6 +190,8 @@ def register_doc_pages(app: FastAPI, P, *, base: str, session, page, hidden, log
                                                 f"Hay {len(props)} propuestas abiertas") + ' para esta sección: ' +
                           ", ".join(f'<a href="{base}/projects/{_e(project_id)}/proposals/{_e(x["id"])}">'
                                     f'{_e(x["author_label"])}</a>' for x in props) + ".</p>")
+            if v["is_head"]:
+                block += comments_block(by_section.get(s["key"], []), action, h, editable, s["key"])
             if editable:
                 block += (f'<details><summary>Editar {"la planilla" if v["kind"] == "csv" else "esta sección"}'
                           f'</summary><form class="pila" method="post" action="{action}">{h}'
@@ -158,6 +202,10 @@ def register_doc_pages(app: FastAPI, P, *, base: str, session, page, hidden, log
                           'placeholder="Ej.: corregí el número de familias"></label>'
                           '<button>Guardar como versión nueva</button></form></details>')
             parts.append(block + "</section>")
+        general = by_section.get(None, [])
+        if general or (editable and v["is_head"]):
+            parts.append('<section class="pila"><h2>Comentarios sobre todo el documento</h2>'
+                         + comments_block(general, action, h, editable, None) + "</section>")
         if editable and v["kind"] == "markdown":
             parts.append(f'<details class="pila"><summary>Sumar una sección</summary><form class="pila" '
                          f'method="post" action="{action}">{h}<input type="hidden" name="action" '
@@ -301,6 +349,16 @@ def register_doc_pages(app: FastAPI, P, *, base: str, session, page, hidden, log
                 number = int(form.get("number", "0") or 0)
                 await run_in_threadpool(P.revert_document, actor, doc_id, number)
                 notice = f"Listo: el documento volvió a la versión {number}. Quedó como una versión nueva."
+            elif action == "comment":
+                await run_in_threadpool(P.comment, actor, doc_id, form.get("body", ""),
+                                        form.get("key") or None, form.get("reply_to") or None)
+                notice = "Listo: dejaste el comentario."
+            elif action == "resolve":
+                cid = form.get("comment_id", "")
+                if not any(c["id"] == cid for c in P.document_comments(actor, doc_id, include_resolved=True)):
+                    raise NotFound("comment not found")
+                await run_in_threadpool(P.resolve_comment, actor, cid)
+                notice = "Listo: marcaste el comentario como resuelto."
             else:
                 return doc_page(actor, csrf, project_id, doc_id, None, "Acción desconocida.", 400)
         except ValueError:

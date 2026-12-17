@@ -210,6 +210,12 @@ class DraftIn(BaseModel):
     notes: str = ""
 
 
+class CommentIn(BaseModel):
+    body: str
+    reply_to: str | None = None
+    on_document: bool = False
+
+
 class VolunteerSubmitIn(BaseModel):
     draft_version: int
 
@@ -648,6 +654,23 @@ def create_app(platform: Platform, rate_per_minute: int = 240, cookie_secure: bo
     @app.post("/agent/tasks/{task_id}/draft", status_code=201)
     def save_draft(task_id: str, body: DraftIn, a: Actor = Depends(actor)):
         return P.save_draft(a, task_id, body.content, body.notes)
+
+    @app.get("/agent/tasks/{task_id}/document")
+    def agent_document(task_id: str, a: Actor = Depends(actor)):
+        """The document of a task that works on a section (#109)."""
+        return P.agent_document(a, task_id)
+
+    @app.post("/agent/tasks/{task_id}/proposal", status_code=201)
+    def propose_section(task_id: str, body: DraftIn, a: Actor = Depends(actor)):
+        return P.propose_section(a, task_id, body.content, body.notes)
+
+    @app.get("/agent/tasks/{task_id}/comments")
+    def agent_comments(task_id: str, all_sections: bool = False, a: Actor = Depends(actor)):
+        return P.agent_comments(a, task_id, all_sections)
+
+    @app.post("/agent/tasks/{task_id}/comments", status_code=201)
+    def agent_comment(task_id: str, body: CommentIn, a: Actor = Depends(actor)):
+        return P.agent_comment(a, task_id, body.body, body.reply_to, body.on_document)
 
     @app.get("/agent/tasks/{task_id}/draft")
     def get_draft(task_id: str, a: Actor = Depends(actor)):

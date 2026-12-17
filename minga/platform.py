@@ -18,8 +18,9 @@ from .db import Database
 from .errors import Conflict, Forbidden, Invalid, NotFound, RateLimited
 from . import classify, filescan, formats, templates
 from .labels import titulo_tarea
-from .documents import DocumentsMixin, render as render_document
+from .documents import DocumentsMixin, line_diff, render as render_document
 from .proposals import ProposalsMixin
+from .comments import CommentsMixin
 from .storage import LocalStorage, Storage
 from .publishers import AI_DISCLOSURE, Bundle, _slug, check_target, drive_from_env, get_publisher, manifest_hash
 
@@ -165,7 +166,7 @@ class Actor:
         return f"{self.kind}:{self.id}"
 
 
-class Platform(DocumentsMixin, ProposalsMixin):
+class Platform(DocumentsMixin, ProposalsMixin, CommentsMixin):
     def __init__(self, db: Database, *, publish_dir: str = "./published",
                  clock: Callable[[], datetime] = utcnow, lease_seconds: int = LEASE_SECONDS,
                  registries: dict | None = None, token_ttl_days: int = TOKEN_TTL_DAYS,
@@ -1652,6 +1653,7 @@ class Platform(DocumentsMixin, ProposalsMixin):
         if doc:
             untrusted["document"] = doc["document"]
             untrusted["section"] = doc["section"]
+            untrusted["comments"] = self._comments(t["document_id"], t["section_key"])
         return {
             "task": {"id": t["id"], "kind": t["kind"], "title": t["title"], "attempts": t["attempts"],
                      "lease_expires_at": t["lease_expires_at"]},
@@ -2320,9 +2322,31 @@ class Platform(DocumentsMixin, ProposalsMixin):
         edits = self.db.conn.execute("SELECT COUNT(*) FROM drafts WHERE task_id=? AND agent_id=? AND "
                                      "author_kind='volunteer'", (task_id, agent_id)).fetchone()[0]
         approved = next((r["draft_version"] for r in reversed(reqs) if r["status"] == "approved"), None)
-        return {"rounds": len(reqs), "changes_requested": len(asked), "volunteer_edits": edits,
-                "feedback": [r["feedback"][:500] for r in asked if r["feedback"]][-5:],
-                "approved_version": approved}
+        out = {"rounds": len(reqs), "changes_requested": len(asked), "volunteer_edits": edits,
+               "feedback": [r["feedback"][:500] for r in asked if r["feedback"]][-5:],
+               "approved_version": approved}
+        # What really changed (#109): the lines the person rewrote in the drafts...
+        drafts = self._all("SELECT author_kind, content FROM drafts WHERE task_id=? AND agent_id=? ORDER BY version",
+                           (task_id, agent_id))
+        person = 0
+        for prev, cur in zip(drafts, drafts[1:]):
+            if cur["author_kind"] == "volunteer":
+                person += sum(1 for op, _ in line_diff(prev["content"], cur["content"]) if op == "+")
+        out["person_lines"] = person
+        # ...and, in a document, what went into it
+        props = self._all("SELECT * FROM doc_proposals WHERE task_id=? AND agent_id=? ORDER BY created_at, rowid",
+                          (task_id, agent_id))
+        if props:
+            added = removed = 0
+            for x in props:
+                if x["status"] == "accepted":
+                    base = self._section_at(x["document_id"], x["base_number"], x["section_key"])
+                    diff = line_diff(base["body"] if base else "", x["body"])
+                    added += sum(1 for op, _ in diff if op == "+")
+                    removed += sum(1 for op, _ in diff if op == "-")
+            out.update({"proposals": len(props), "accepted_proposals": sum(x["status"] == "accepted" for x in props),
+                        "doc_lines_added": added, "doc_lines_removed": removed})
+        return out
 
     def _work_record_out(self, row: dict | None, task_id: str, agent_id: str) -> dict:
         minga = self._minga_record(task_id, agent_id)

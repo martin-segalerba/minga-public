@@ -51,6 +51,10 @@ def build_request(ctx: dict, organization: str, feedback: list[str]) -> str:
         parts.append(_data("El documento completo, como está ahora", u["document"]["text"]))
         parts.append(_data(f"La sección que trabajás: {u['section']['title']}",
                            u["section"]["body"] or "(todavía vacía)"))
+    notes = [c_ for c_ in u.get("comments") or [] if c_["author_kind"] == "principal"]
+    if notes:
+        parts.append(_data("Comentarios de la ONG sobre la sección",
+                           "\n\n".join(f"{c_['author_label']}: {c_['body']}" for c_ in notes[-8:])))
     for i, dep in enumerate(u.get("inputs_from_dependencies") or [], 1):
         parts.append(_data(f"Trabajo previo {i}: {dep['task_title']}", dep["content"]))
     if u.get("review_target"):

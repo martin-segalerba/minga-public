@@ -73,6 +73,22 @@ class LocalClient:
     def get_draft(self, task_id: str):
         return self._run(self.P.get_draft, task_id)
 
+    def document(self, task_id: str):
+        return self._run(self.P.agent_document, task_id)
+
+    def propose(self, task_id: str, content: str, notes: str = ""):
+        return self._run(self.P.propose_section, task_id, self._text(content, "content", min_len=1),
+                         self._text(notes, "notes", max_len=4000))
+
+    def comments(self, task_id: str, all_sections: bool = False):
+        return self._run(self.P.agent_comments, task_id, bool(all_sections))
+
+    def comment(self, task_id: str, body: str, reply_to: str | None = None, on_document: bool = False):
+        if reply_to is not None and not isinstance(reply_to, str):
+            raise MingaError(422, "reply_to must be a comment id")
+        return self._run(self.P.agent_comment, task_id, self._text(body, "body", min_len=1, max_len=4000),
+                         reply_to, bool(on_document))
+
     def save_work_record(self, task_id: str, what_did: str, criteria: str, interactions: str = "",
                          corrections: str = "", skills: list[str] | None = None):
         if skills is not None and not (isinstance(skills, list) and all(isinstance(x, str) for x in skills)):

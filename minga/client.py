@@ -61,6 +61,19 @@ class MingaClient:
     def get_draft(self, task_id: str):
         return self._call("GET", f"/agent/tasks/{task_id}/draft")
 
+    def document(self, task_id: str):
+        return self._call("GET", f"/agent/tasks/{task_id}/document")
+
+    def propose(self, task_id: str, content: str, notes: str = ""):
+        return self._call("POST", f"/agent/tasks/{task_id}/proposal", {"content": content, "notes": notes})
+
+    def comments(self, task_id: str, all_sections: bool = False):
+        return self._call("GET", f"/agent/tasks/{task_id}/comments?all_sections={'true' if all_sections else 'false'}")
+
+    def comment(self, task_id: str, body: str, reply_to: str | None = None, on_document: bool = False):
+        return self._call("POST", f"/agent/tasks/{task_id}/comments",
+                          {"body": body, "reply_to": reply_to, "on_document": on_document})
+
     def save_work_record(self, task_id: str, what_did: str, criteria: str, interactions: str = "",
                          corrections: str = "", skills: list[str] | None = None):
         return self._call("PUT", f"/agent/tasks/{task_id}/work-record",

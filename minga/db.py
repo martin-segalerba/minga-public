@@ -604,6 +604,30 @@ def _proposals(conn: sqlite3.Connection) -> None:
     conn.execute("CREATE INDEX IF NOT EXISTS doc_proposals_project ON doc_proposals(project_id)")
 
 
+def _doc_comments(conn: sqlite3.Connection) -> None:
+    # Comments on a document (plan x10, bets 4 and 3, #109 #110): people and
+    # agents talk about a section, a line of it or a proposal.
+    conn.execute("""CREATE TABLE IF NOT EXISTS doc_comments (
+        id TEXT PRIMARY KEY,
+        document_id TEXT NOT NULL REFERENCES documents(id),
+        project_id TEXT NOT NULL REFERENCES projects(id),
+        section_key TEXT,
+        proposal_id TEXT,
+        line INTEGER,
+        quote TEXT,
+        body TEXT NOT NULL,
+        author_kind TEXT NOT NULL CHECK (author_kind IN ('agent','principal')),
+        author_id TEXT NOT NULL,
+        author_label TEXT NOT NULL,
+        reply_to TEXT,
+        suggestion TEXT,
+        resolved_at TEXT,
+        resolved_by TEXT,
+        created_at TEXT NOT NULL)""")
+    conn.execute("CREATE INDEX IF NOT EXISTS doc_comments_doc ON doc_comments(document_id, section_key)")
+    conn.execute("CREATE INDEX IF NOT EXISTS doc_comments_proposal ON doc_comments(proposal_id)")
+
+
 MIGRATIONS: list[tuple[int, str, Callable[[sqlite3.Connection], None]]] = [
     (1, "baseline schema", _baseline),
     (2, "submissions.approval_channel (web approval, #25)",
@@ -626,6 +650,7 @@ MIGRATIONS: list[tuple[int, str, Callable[[sqlite3.Connection], None]]] = [
     (18, "no money: volunteers, no USD caps or costs (#90)", _no_money),
     (19, "living documents with history (#107)", _documents),
     (20, "change proposals instead of deliveries (#108)", _proposals),
+    (21, "comments on documents (#109)", _doc_comments),
 ]
 
 LATEST_VERSION = MIGRATIONS[-1][0]
