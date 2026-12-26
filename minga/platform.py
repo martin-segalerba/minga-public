@@ -23,6 +23,7 @@ from .documents import DocumentsMixin, line_diff, render as render_document
 from .proposals import ProposalsMixin
 from .comments import CommentsMixin
 from .room import RoomMixin
+from .inbox import InboxMixin
 from .storage import LocalStorage, Storage
 from .publishers import AI_DISCLOSURE, Bundle, _slug, check_target, drive_from_env, get_publisher, manifest_hash
 
@@ -74,6 +75,7 @@ TOKEN_EXPIRY_WARNING_DAYS = 14
 MAIL_MAX_ATTEMPTS = 8
 MAIL_CONFIRM_PER_DAY = 3
 MAIL_CODE_MAX_TRIES = 5
+DIGEST_HOUR_UTC = 11          # daily summaries (#126) leave at 8 in Argentina
 MAIL_THROTTLE_MINUTES = 60   # at most one mail per person, event and project/task per hour
 
 # Moderation (#14)
@@ -137,6 +139,14 @@ def _id() -> str:
     return uuid.uuid4().hex
 
 
+def _get_key(r, key: str, default=None):
+    """A column that some queries select and others don't (sqlite3.Row or dict)."""
+    try:
+        return r[key]
+    except (KeyError, IndexError):
+        return default
+
+
 def _row(r) -> dict | None:
     if r is None:
         return None
@@ -168,7 +178,7 @@ class Actor:
         return f"{self.kind}:{self.id}"
 
 
-class Platform(DocumentsMixin, ProposalsMixin, CommentsMixin, RoomMixin):
+class Platform(DocumentsMixin, ProposalsMixin, CommentsMixin, RoomMixin, InboxMixin):
     def __init__(self, db: Database, *, publish_dir: str = "./published",
                  clock: Callable[[], datetime] = utcnow, lease_seconds: int = LEASE_SECONDS,
                  registries: dict | None = None, token_ttl_days: int = TOKEN_TTL_DAYS,
@@ -253,6 +263,42 @@ class Platform(DocumentsMixin, ProposalsMixin, CommentsMixin, RoomMixin):
                     rid = data.get("request_id")
                     self._enqueue(c, r, "approval_requested", entity_id, title=row["title"],
                                   link=f"{base}/approve/{rid}" if rid else f"{base}/approve")
+        elif action == "proposal.reviewed":
+            row = c.execute("SELECT p.id, p.org_id, p.title FROM doc_proposals x JOIN projects p ON p.id=x.project_id "
+                            "WHERE x.id=?", (data.get("proposal_id"),)).fetchone()
+            if row:
+                self._enqueue_org(c, row, "proposal_ready", data["proposal_id"],
+                                  f"{base}/ngo/projects/{row['id']}/proposals/{data['proposal_id']}")
+        elif action == "comment.created":
+            row = c.execute("SELECT x.id, x.agent_id, a.operator_id, p.title FROM doc_comments k "
+                            "JOIN doc_proposals x ON x.id=k.proposal_id JOIN agents a ON a.id=x.agent_id "
+                            "JOIN projects p ON p.id=k.project_id JOIN principals m ON m.id=k.author_id AND m.kind='ngo_member' "
+                            "WHERE k.id=? AND k.author_kind='principal' "
+                            "AND k.suggestion IS NOT NULL", (data.get("comment_id"),)).fetchone()
+            if row:
+                for r in self._mail_recipients(c, "id=?", (row["operator_id"],)):
+                    self._enqueue(c, r, "suggestion_left", row["id"], title=row["title"], link=f"{base}/approve")
+        elif action in ("proposal.accepted", "review.approved"):
+            if action == "proposal.accepted":
+                row = c.execute("SELECT a.operator_id, p.title FROM doc_proposals x JOIN agents a ON a.id=x.agent_id "
+                                "JOIN projects p ON p.id=x.project_id WHERE x.id=?",
+                                (data.get("proposal_id"),)).fetchone()
+            else:  # a plain task: accepted when the cross review approves it
+                row = c.execute("SELECT a.operator_id, p.title FROM tasks t JOIN submissions s ON s.task_id=t.id "
+                                "AND s.verdict='approved' JOIN agents a ON a.id=s.agent_id JOIN projects p "
+                                "ON p.id=t.project_id WHERE t.id=? AND t.status='accepted' "
+                                "ORDER BY s.rowid DESC LIMIT 1", (entity_id,)).fetchone()
+            if row:
+                for r in self._mail_recipients(c, "id=?", (row["operator_id"],)):
+                    self._enqueue(c, r, "work_accepted", entity_id, title=row["title"],
+                                  link=f"{base}/approve/perfil")
+        elif action == "skills.validated":
+            row = c.execute("SELECT p.title FROM tasks t JOIN projects p ON p.id=t.project_id WHERE t.id=?",
+                            (entity_id,)).fetchone()
+            if row and data.get("skills"):
+                for r in self._mail_recipients(c, "id=?", (data.get("volunteer_id"),)):
+                    self._enqueue(c, r, "skill_validated", entity_id, title=row["title"],
+                                  link=f"{base}/approve/perfil")
         elif action == "agent.connected":
             row = c.execute("SELECT operator_id, name FROM agents WHERE id=?", (entity_id,)).fetchone()
             if row:
@@ -279,7 +325,7 @@ class Platform(DocumentsMixin, ProposalsMixin, CommentsMixin, RoomMixin):
         return f"{base}#sala"
 
     def _mail_recipients(self, c, where: str, args: tuple) -> list:
-        return c.execute(f"SELECT id, email, notify_unsub FROM principals WHERE notify_email='on' "
+        return c.execute(f"SELECT id, email, notify_unsub, notify_digest FROM principals WHERE notify_email='on' "
                          f"AND email IS NOT NULL AND email<>'' AND {where}", args).fetchall()
 
     def _enqueue_org(self, c, project, event: str, entity_id: str, link: str):
@@ -298,18 +344,60 @@ class Platform(DocumentsMixin, ProposalsMixin, CommentsMixin, RoomMixin):
         unsub = ("" if event in notify.ACCOUNT_EVENTS
                  else f"{self.mail.base_url}/unsubscribe/{recipient['notify_unsub']}")
         subject, body = notify.render(event, title=title, link=link, code=code, unsubscribe=unsub)
+        # A daily summary (#126) holds the row until the next morning; account mails never wait.
+        digest = int(bool(_get_key(recipient, "notify_digest")) and event not in notify.ACCOUNT_EVENTS)
         c.execute("INSERT INTO notifications(id,principal_id,event,entity_id,to_addr,subject,body,unsubscribe_url,"
-                  "next_attempt_at,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                  "next_attempt_at,created_at,digest,link) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
                   (_id(), recipient["id"], event, entity_id, recipient["email"], subject, body, unsub or None,
-                   now, now))
+                   self._next_digest_at() if digest else now, now, digest, link or None))
+
+    def _next_digest_at(self) -> str:
+        """Summaries go out once a day, at 8 in Argentina (11:00 UTC)."""
+        now = self.clock()
+        at = now.replace(hour=DIGEST_HOUR_UTC, minute=0, second=0, microsecond=0)
+        return _iso(at if at > now else at + timedelta(days=1))
+
+    def mail_mode(self, actor: Actor) -> str:
+        """each (a mail per new item), daily (one summary a day) or off."""
+        p = self._get("principals", actor.id)
+        if p["notify_email"] != "on":
+            return "off"
+        return "daily" if p["notify_digest"] else "each"
+
+    def set_mail_mode(self, actor: Actor, mode: str) -> str:
+        """The web switch for the inbox mails (#126). Turning them back on needs
+        an address that was already confirmed; otherwise use the API's opt-in."""
+        if actor.kind not in ("volunteer", "ngo_member"):
+            raise Invalid("only people get email")
+        if mode not in ("each", "daily", "off"):
+            raise Invalid("mode must be each, daily or off")
+        with self.db.tx() as c:
+            p = _row(c.execute("SELECT * FROM principals WHERE id=?", (actor.id,)).fetchone())
+            if mode == "off":
+                c.execute("UPDATE principals SET notify_email='off', notify_code_hash=NULL WHERE id=?", (actor.id,))
+                c.execute("UPDATE notifications SET status='cancelled' WHERE principal_id=? AND status='pending' "
+                          "AND digest=1", (actor.id,))
+            else:
+                if p["notify_email"] != "on":
+                    if not (p.get("email") and p.get("email_confirmed_at")):
+                        raise Invalid("confirm your email first")
+                    unsub = p["notify_unsub"] or security.new_token("uns")
+                    c.execute("UPDATE principals SET notify_email='on', notify_unsub=? WHERE id=?", (unsub, actor.id))
+                c.execute("UPDATE principals SET notify_digest=? WHERE id=?", (int(mode == "daily"), actor.id))
+                if mode == "each":  # what was waiting for the summary goes out now
+                    c.execute("UPDATE notifications SET digest=0, next_attempt_at=? WHERE principal_id=? "
+                              "AND status='pending' AND digest=1", (self.now(), actor.id))
+            self._audit(c, actor.label, "notifications.mode", "principal", actor.id, {"mode": mode})
+        return mode
 
     def notification_settings(self, actor: Actor) -> dict:
         if actor.kind == "agent":
             raise Invalid("agents do not get email")
         p = self._get("principals", actor.id)
         return {"email": p["email"], "status": p["notify_email"], "events": {
-            "ngo_member": ["plan_ready", "delivery_ready", "task_escalated", "agent_question"],
-            "volunteer": ["approval_requested", "agent_connected"], "admin": ["org_pending", "report_filed"]}.get(p["kind"], [])}
+            "ngo_member": ["plan_ready", "delivery_ready", "task_escalated", "agent_question", "proposal_ready"],
+            "volunteer": ["approval_requested", "agent_connected", "suggestion_left", "work_accepted",
+                          "skill_validated"], "admin": ["org_pending", "report_filed"]}.get(p["kind"], [])}
 
     def set_email_notifications(self, actor: Actor, enabled: bool) -> dict:
         """Turning mail on sends a code to the registered address (double
@@ -390,33 +478,52 @@ class Platform(DocumentsMixin, ProposalsMixin, CommentsMixin, RoomMixin):
         only = f" AND event IN ({','.join('?' * len(events))})" if events else ""
         due = self.db.conn.execute("SELECT * FROM notifications WHERE status='pending' AND next_attempt_at<=?" + only
                                    + " ORDER BY created_at LIMIT ?", (now, *(events or ()), limit)).fetchall()
-        for r in due:
+        batches: list[list] = []
+        held: dict[str, list] = {}
+        for r in due:  # daily summaries (#126): every held row of a person goes out as one mail
+            if r["digest"]:
+                held.setdefault(r["principal_id"], []).append(r)
+            else:
+                batches.append([r])
+        batches += list(held.values())
+        for rows in batches:
             with self.db.tx() as c:
-                if not c.execute("UPDATE notifications SET status='sending', claimed_at=? WHERE id=? AND status='pending'",
-                                 (now, r["id"])).rowcount:
-                    continue
+                rows = [r for r in rows if c.execute(
+                    "UPDATE notifications SET status='sending', claimed_at=? WHERE id=? AND status='pending'",
+                    (now, r["id"])).rowcount]
+            if not rows:
+                continue
+            first = rows[0]
             headers = {}
-            if r["unsubscribe_url"]:
-                headers = {"List-Unsubscribe": f"<{r['unsubscribe_url']}>",
+            if first["unsubscribe_url"]:
+                headers = {"List-Unsubscribe": f"<{first['unsubscribe_url']}>",
                            "List-Unsubscribe-Post": "List-Unsubscribe=One-Click"}
-            msg = notify.Message(id=r["id"], to=r["to_addr"], subject=r["subject"], text=r["body"],
+            if first["digest"]:
+                subject, text = notify.render_digest([(r["subject"], r["link"] or self.mail.base_url) for r in rows],
+                                                     unsubscribe=first["unsubscribe_url"] or "")
+            else:
+                subject, text = first["subject"], first["body"]
+            msg = notify.Message(id=first["id"], to=first["to_addr"], subject=subject, text=text,
                                  sender=self.mail.sender, headers=headers)
+            ids = [r["id"] for r in rows]
+            marks = ",".join("?" * len(ids))
             try:
                 provider_id = self.mail.transport.send(msg)
             except Exception as e:  # noqa: BLE001 - any transport failure is recorded, never raised
                 retryable = getattr(e, "retryable", True)
-                attempts = r["attempts"] + 1
+                attempts = max(r["attempts"] for r in rows) + 1
                 final = not retryable or attempts >= MAIL_MAX_ATTEMPTS
                 wait = timedelta(minutes=min(2 ** attempts, 360))
                 with self.db.tx() as c:
-                    c.execute("UPDATE notifications SET status=?, attempts=?, next_attempt_at=?, last_error=? WHERE id=?",
+                    c.execute(f"UPDATE notifications SET status=?, attempts=?, next_attempt_at=?, last_error=? "
+                              f"WHERE id IN ({marks})",
                               ("failed" if final else "pending", attempts, _iso(self.clock() + wait),
-                               str(e)[:300] or type(e).__name__, r["id"]))
+                               str(e)[:300] or type(e).__name__, *ids))
                 out["failed" if final else "retry"] += 1
                 continue
             with self.db.tx() as c:
-                c.execute("UPDATE notifications SET status='sent', attempts=attempts+1, sent_at=?, provider_id=?, "
-                          "last_error=NULL WHERE id=?", (self.now(), provider_id, r["id"]))
+                c.execute(f"UPDATE notifications SET status='sent', attempts=attempts+1, sent_at=?, provider_id=?, "
+                          f"last_error=NULL WHERE id IN ({marks})", (self.now(), provider_id, *ids))
             out["sent"] += 1
         return out
 

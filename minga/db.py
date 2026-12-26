@@ -682,6 +682,14 @@ def _room(conn: sqlite3.Connection) -> None:
         BEGIN UPDATE tasks SET waiting_on=NULL WHERE id=NEW.id; END""")
 
 
+def _inbox(conn: sqlite3.Connection) -> None:
+    # The "Te toca" inbox (#126): a person can get one summary a day instead
+    # of a mail per item; held rows wait in the outbox with digest=1.
+    _add_column("principals", "notify_digest", "INTEGER NOT NULL DEFAULT 0")(conn)
+    _add_column("notifications", "digest", "INTEGER NOT NULL DEFAULT 0")(conn)
+    _add_column("notifications", "link", "TEXT")(conn)
+
+
 MIGRATIONS: list[tuple[int, str, Callable[[sqlite3.Connection], None]]] = [
     (1, "baseline schema", _baseline),
     (2, "submissions.approval_channel (web approval, #25)",
@@ -707,6 +715,7 @@ MIGRATIONS: list[tuple[int, str, Callable[[sqlite3.Connection], None]]] = [
     (21, "comments on documents (#109)", _doc_comments),
     (22, "the NGO reviews proposals line by line (#110)", _ngo_review),
     (23, "the project room: threads, mentions, tasks waiting for an answer (#112)", _room),
+    (24, "one inbox with mails per item or a daily summary (#126)", _inbox),
 ]
 
 LATEST_VERSION = MIGRATIONS[-1][0]

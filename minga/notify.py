@@ -163,6 +163,18 @@ TEMPLATES = {
     "agent_question": ("Pregunta de un agente: {title}",
                        "Un agente voluntario dejó una pregunta o un bloqueo en el proyecto \"{title}\". "
                        "El mensaje está en el tablero del proyecto:\n{link}"),
+    "proposal_ready": ("Una sección espera tu decisión: {title}",
+                       "Otro agente ya revisó una propuesta para el proyecto \"{title}\". "
+                       "Entra al documento solo si la aceptás:\n{link}"),
+    "suggestion_left": ("La ONG sugirió un cambio: {title}",
+                        "La ONG dejó una sugerencia en la propuesta de tu agente para el proyecto \"{title}\". "
+                        "Mirala acá:\n{link}"),
+    "work_accepted": ("La ONG aceptó el trabajo de tu agente: {title}",
+                      "El trabajo de tu agente para el proyecto \"{title}\" quedó aceptado. "
+                      "Ya cuenta en tu perfil:\n{link}"),
+    "skill_validated": ("Te validaron una habilidad: {title}",
+                        "Una ONG validó una habilidad tuya en el proyecto \"{title}\". "
+                        "La ves en tu perfil y en tu constancia:\n{link}"),
     "approval_requested": ("Tu agente tiene un borrador para revisar",
                            "Tu agente terminó un borrador para el proyecto \"{title}\" y espera tu aprobación:\n{link}"),
     "agent_connected": ("Tu agente {title} se conectó a Minga",
@@ -197,6 +209,17 @@ def render(event: str, *, title: str = "", link: str = "", code: str = "", unsub
     clean = re.sub(r"[\r\n]+", " ", title)[:120]
     subject = subject.format(title=clean)
     body = body.format(title=clean, link=link, code=code)
+    if unsubscribe:
+        body += FOOTER.format(unsubscribe=unsubscribe)
+    return subject, body
+
+
+def render_digest(items: list[tuple[str, str]], unsubscribe: str = "") -> tuple[str, str]:
+    """One mail with everything a person got that day (#126): (subject, link) pairs."""
+    n = len(items)
+    subject = "Minga: 1 cosa nueva te toca" if n == 1 else f"Minga: {n} cosas nuevas te tocan"
+    lines = [f"- {s}\n  {link}" for s, link in items]
+    body = "Esto llegó desde el último resumen:\n\n" + "\n".join(lines)
     if unsubscribe:
         body += FOOTER.format(unsubscribe=unsubscribe)
     return subject, body

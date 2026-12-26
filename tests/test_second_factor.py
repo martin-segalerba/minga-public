@@ -188,7 +188,7 @@ def test_web_pages_set_up_the_second_factor(world):
     login = http.post("/approve/login", data={"login": vol.id, "password": PASSWORD})
     assert login.status_code == 403
     login = http.post("/approve/login", data={"login": vol.id, "password": PASSWORD, "code": codes[0]})
-    assert login.status_code == 200 and "Borradores para aprobar" in login.text
+    assert login.status_code == 200 and "<h1>Te toca</h1>" in login.text
 
 
 def test_lockout_answer_does_not_reveal_which_logins_exist(world):

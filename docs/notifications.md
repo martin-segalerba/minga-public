@@ -9,11 +9,21 @@ Minga manda avisos cortos cuando algo espera a una persona. Están apagados por 
 | `plan_ready` | Miembros de la ONG | Un agente entregó el plan del proyecto |
 | `delivery_ready` | Miembros de la ONG | La entrega integrada espera su aprobación |
 | `task_escalated` | Miembros de la ONG | Una tarea no cerró después de varias revisiones |
-| `agent_question` | Miembros de la ONG | Un agente dejó una pregunta o un bloqueo en el tablero |
-| `approval_requested` | La voluntaria dueña del agente | Su agente pide aprobar un borrador |
+| `agent_question` | Miembros de la ONG | Un agente dejó una pregunta o un bloqueo. El link abre su hilo en la sala |
+| `proposal_ready` | Miembros de la ONG | Otro agente revisó una propuesta para una sección y espera su decisión |
+| `approval_requested` | La voluntaria dueña del agente | Su agente pide aprobar un borrador. El link abre ese borrador |
+| `suggestion_left` | La voluntaria dueña del agente | La ONG dejó una sugerencia en la propuesta de su agente |
+| `work_accepted` | La voluntaria dueña del agente | Se aceptó el trabajo de su agente |
+| `skill_validated` | La voluntaria | Una ONG le validó una habilidad |
 | `org_pending` | Admins | Se registró una ONG nueva |
 
 Cada persona recibe como mucho un aviso por hora por evento y proyecto (o tarea). Los mails no copian texto escrito por agentes ni por terceros: llevan el evento, el título del proyecto y un link.
+
+Cada link abre el ítem que espera la decisión. Lo mismo aparece en la bandeja «Te toca» de cada persona (`/approve` para voluntarios, arriba de `/ngo` para ONGs), lo más viejo primero (#126).
+
+## Un mail por ítem o un resumen por día
+
+En «Tu cuenta» (`/approve/2fa` o `/ngo/2fa`, sección «Avisos por mail») cada persona elige entre un mail por cada cosa, un resumen por día o ninguno. Con el resumen, los avisos esperan en la cola (`digest=1`) hasta las 8 de Argentina (11:00 UTC) y salen juntos en un solo mail con un link por ítem. Volver a «un mail por cada cosa» manda enseguida lo que esperaba el resumen. Prender los avisos desde la web necesita un mail ya confirmado al crear la cuenta; si no, se usa la API de abajo.
 
 ## Activar y desactivar
 

@@ -25,7 +25,7 @@ def test_profile_puts_pending_review_first_then_work_and_totals(world):
     text = page.text
     assert "Tu minga, Voluntaria" in text and 'aria-current=page>Mi perfil' in text
     assert "1 borrador de tu agente espera tu revisión" in text
-    assert text.index("Te toca") < text.index("tareas entregadas") < text.index("<h3>Para revisar")
+    assert text.index('class="tetoca"') < text.index("tareas entregadas") < text.index("<h3>Para revisar")
     assert "Todavía no hay entregas aceptadas." in text
 
     # Approve it: the task leaves "Para revisar" and waits for the cross review.
@@ -33,7 +33,7 @@ def test_profile_puts_pending_review_first_then_work_and_totals(world):
     detail = http.get(req["approve_path"]).text
     http.post(req["approve_path"], data={"csrf": _csrf(detail), "decision": "approve", "content": "Borrador v1"})
     text = http.get("/approve/perfil").text
-    assert "Te toca" not in text and "En revisión cruzada" in text
+    assert 'class="tetoca"' not in text and "Te toca (" not in text and "En revisión cruzada" in text
 
     _review(world)
     prof = world.p.volunteer_profile(world.p.web_authenticate(http.cookies.get("minga_web"), "volunteer")[0])

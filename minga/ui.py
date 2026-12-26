@@ -325,6 +325,21 @@ def dato(key: str, value: str) -> str:
     return f'<div class="dato"><span class="k">{_e(key)}</span><span class="p"></span><span class="v">{_e(value)}</span></div>'
 
 
+BANDEJA_SELLO = {"borrador": "Borrador", "sugerencia": "Sugerencia", "plan": "Plan", "entrega": "Entrega",
+                 "publicar": "Publicar", "trabada": "Tarea trabada", "propuesta": "Propuesta", "pregunta": "Pregunta"}
+
+
+def bandeja(items: list[dict], empty: str) -> str:
+    """«Te toca» (#126): everything that waits on a person, oldest first, each opening its item."""
+    if not items:
+        return f'<div class="persona"><p>{_e(empty)}</p></div>'
+    rows = "".join(
+        f'<li><div class="cuerpo"><h3><a href="{_e(i["href"])}">{_e(i["what"])}</a></h3>'
+        f'<span class="nota">{_e(i["where"])} · desde el {_e(fecha(i["since"]))}</span></div>'
+        f'{sello("revisar", BANDEJA_SELLO.get(i["kind"], "Te toca"))}</li>' for i in items)
+    return f'<ul class="filas bandeja">{rows}</ul>'
+
+
 def tetoca(text: str, href: str, action: str) -> str:
     return (f'<div class="tetoca"><div><span class="k">Te toca</span><span class="t">{_e(text)}</span></div>'
             f'<a class="btn btn-tinta" href="{_e(href)}">{_e(action)} <span aria-hidden="true">→</span></a></div>')

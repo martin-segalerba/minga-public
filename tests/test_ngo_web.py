@@ -285,7 +285,7 @@ def test_project_page_shows_progress_turn_and_who_wrote_what(world):
     _post(http, path, action="plan", decision="approve")
     _work(world, proj["id"])
     home = http.get("/ngo").text
-    assert "1 proyecto espera algo de vos." in home and "Te toca: propuestas" in home
+    assert "Una propuesta para" in home and "Te toca: propuestas" in home
     for x in world.p.project_proposals(member, proj["id"]):
         world.p.proposal_decision(member, x["id"], "accept")
     page = http.get(path).text
@@ -293,7 +293,7 @@ def test_project_page_shows_progress_turn_and_who_wrote_what(world):
     assert '<pre class="agente">' in page and "s-revisar" in page
 
     home = http.get("/ngo").text
-    assert "1 proyecto espera algo de vos." in home and "Te toca: la entrega" in home
+    assert "La entrega está lista para que la revises" in home and "Te toca: la entrega" in home
 
 
 def test_escalated_task_puts_it_on_the_ngo(world):

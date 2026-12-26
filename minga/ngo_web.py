@@ -171,10 +171,9 @@ def register_ngo_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = 
         else:
             props = P.proposals_waiting(actor)
             answers = P.tasks_waiting_answer(actor)
-            mine = [p for p in projects if (p["status"] in TURN and p["status"] != "draft") or props.get(p["id"])
-                    or answers.get(p["id"])]
-            head = (f'<p class="nota">{len(mine)} {"proyecto espera" if len(mine) == 1 else "proyectos esperan"} '
-                    'algo de vos.</p>' if mine else "")
+            items = P.inbox(actor)  # what waits on the NGO, item by item (#126)
+            head = (ui.seccion("01", "Te toca") + ui.bandeja(items, "Nada espera tu decisión ahora.")
+                    + ui.seccion("02", "Tus proyectos"))
             rows = []
             for p in reversed(projects):
                 kind, label = STATUS_SELLO.get(p["status"], ("borrador", p["status"]))

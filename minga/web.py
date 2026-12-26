@@ -110,6 +110,27 @@ def client_ip(request: Request, trust_proxy: bool | str) -> str:
     return request.client.host if request.client else "unknown"
 
 
+MAIL_MODES = {"each": "Un mail por cada cosa que te toca", "daily": "Un resumen por día, a las 8",
+              "off": "Ninguno"}
+
+
+def mail_section(P: Platform, actor, csrf: str, base: str) -> str:
+    """How the inbox reaches this person by mail (#126), on the account page."""
+    me = P._get("principals", actor.id)
+    mode = P.mail_mode(actor)
+    if mode == "off" and not (me.get("email") and me.get("email_confirmed_at")):
+        body = '<p class="nota">Tu cuenta no tiene un mail confirmado, así que no te llegan avisos.</p>'
+    else:
+        opts = "".join(f'<label><input type="radio" name="mode" value="{k}"{" checked" if k == mode else ""}> '
+                       f'{_e(v)}</label>' for k, v in MAIL_MODES.items())
+        body = (f'<p class="nota">Te avisamos a {_e(me["email"])} cuando algo te toca, con un link que lo abre.</p>'
+                f'<form class="pila" method="post" action="{base}/2fa"><input type="hidden" name="csrf" '
+                f'value="{_e(csrf)}"><input type="hidden" name="action" value="mail"><fieldset class="pila">'
+                f'<legend>Avisos por mail</legend>{opts}</fieldset><div><button class="sec">Guardar</button></div>'
+                '</form>')
+    return f'<section class="pila" id="avisos"><h2>Avisos por mail</h2>{body}</section>'
+
+
 def factor_page(P: Platform, actor, csrf, base: str, notice: str = "", status: int = 200,
                 setup: dict | None = None, codes: list[str] | None = None, top=None) -> Response:
     """Second-factor setup page, shared by /approve (volunteers) and /ngo.
@@ -119,7 +140,8 @@ def factor_page(P: Platform, actor, csrf, base: str, notice: str = "", status: i
            if notice else "")
 
     def _page(title, body, status=200):
-        return _base_page(title, body, status, top=top(actor, csrf) if top else None)
+        return _base_page(title, body + mail_section(P, actor, csrf, base), status,
+                          top=top(actor, csrf) if top else None)
     keep = ("fuera de la computadora donde corre tu agente" if base == "/approve"
             else "fuera de la computadora que usás para Minga")
     if codes:
@@ -194,6 +216,11 @@ def register_second_factor(app: FastAPI, P: Platform, base: str, session, cookie
                 res = await run_in_threadpool(P.web_totp_confirm, actor, form.get("code", ""),
                                               request.cookies.get(cookie, ""))
                 return fp(P, actor, csrf, base, codes=res["recovery_codes"])
+            if action == "mail":
+                mode = await run_in_threadpool(P.set_mail_mode, actor, form.get("mode", ""))
+                return fp(P, actor, csrf, base, "Listo: " + {"each": "te llega un mail por cada cosa.",
+                                                             "daily": "te llega un resumen por día.",
+                                                             "off": "no te llegan más avisos."}[mode])
             if action == "disable":
                 await run_in_threadpool(P.web_totp_disable, actor, form.get("code", ""))
                 return fp(P, actor, csrf, base, "Listo: el segundo factor quedó desactivado.")
@@ -323,7 +350,8 @@ def profile_body(prof: dict) -> str:
               + ui.dato("Mail", (prof["email"] or "sin mail") + (" · confirmado" if prof["email_confirmed"] else ""))
               + ui.dato("Voluntario desde", ui.mes(prof["since"]))
               + ui.dato("Segundo factor", "Activado" if prof["second_factor"] else "Sin activar")
-              + ("" if prof["second_factor"] else '<p><a href="/approve/2fa">Activar el segundo factor</a></p>'))
+              + ("" if prof["second_factor"] else '<p><a href="/approve/2fa">Activar el segundo factor</a></p>')
+              + '<p><a href="/approve/2fa#avisos">Elegir cómo te llegan los avisos</a></p>')
     parts.append(f'<div class="cols"><div class="principal"><section class="pila">{tareas}</section>'
                  f'<section class="pila">{"".join(habilidades)}</section></div>'
                  f'<aside class="pila" aria-label="Tu cuenta">{cuenta}</aside></div>')
@@ -349,7 +377,7 @@ def suggestions_block(items: list[dict], csrf: str) -> str:
     if not items:
         return ""
     rows = "".join(
-        f'<li class="pila"><div class="cuerpo"><h3>{_e(titulo_tarea(x["task_title"]))}</h3>'
+        f'<li class="pila" id="sugerencia-{_e(x["id"])}"><div class="cuerpo"><h3>{_e(titulo_tarea(x["task_title"]))}</h3>'
         f'<span class="nota">{_e(x["organization"])} · {_e(x["project_title"])} · {_e(x["author_label"])}</span>'
         f'<p>{_e(x["body"])}</p><p class="nota">Línea {x["line"]}, ahora:</p><pre class="sugerencia">'
         f'{_e(x["quote"])}</pre><p class="nota">Quedaría:</p><pre class="sugerencia">{_e(x["suggestion"])}</pre>'
@@ -378,8 +406,8 @@ def register_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = True
                 f'<input type="hidden" name="csrf" value="{_e(csrf)}"><button class="sec">Salir</button></form>')
 
     def top(actor, csrf, current: str = "") -> str:
-        n = len(P.pending_approvals(actor))
-        items = [(f"Para revisar{f' ({n})' if n else ''}", "/approve", current == "home"),
+        n = len(P.inbox(actor))
+        items = [(f"Te toca{f' ({n})' if n else ''}", "/approve", current == "home"),
                  ("Mi perfil", "/approve/perfil", current in ("perfil", "2fa")),
                  ("Mis agentes", "/approve/agentes", current == "agentes")]
         who = f'<span class="quien">{_e(P.web_me(actor)["name"])}</span>'
@@ -394,20 +422,13 @@ def register_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = True
         if not s:
             return _login_page()
         actor, csrf = s
-        items = P.pending_approvals(actor)
-        if not items:
-            lst = ('<div class="persona"><p>No hay borradores esperando tu aprobación. Cuando tu agente termine '
-                   'algo, aparece acá.</p></div>')
-        else:
-            lst = ('<p class="nota">Tu agente los escribió. Nada llega a la ONG sin que lo apruebes.</p>'
-                   '<ul class="filas">' + "".join(
-                       f'<li><div class="cuerpo"><h3><a href="/approve/{_e(i["id"])}">{_e(titulo_tarea(i["title"]))}</a></h3>'
-                       f'<span class="nota">Proyecto «{_e(i["project_title"])}» · {_e(i["agent_name"])} · '
-                       f'borrador v{_e(i["draft_version"])}</span></div>{ui.sello("revisar", "Te toca")}</li>'
-                       for i in items) + "</ul>")
+        items = P.inbox(actor)
+        head = ('<p class="nota">Lo que espera tu decisión, lo más viejo primero. Nada llega a la ONG sin que '
+                'lo apruebes.</p>' if items else "")
+        lst = head + ui.bandeja(items, "Nada espera tu decisión. Cuando tu agente termine algo, aparece acá.")
         done = ('<p class="ok" role="status">Listo: aplicaste la sugerencia en la propuesta.</p>'
                 if request.query_params.get("aplicada") else "")
-        return page(actor, csrf, "Borradores para aprobar",
+        return page(actor, csrf, "Te toca",
                     done + lst + suggestions_block(P.volunteer_suggestions(actor), csrf), current="home")
 
     @app.post("/approve/sugerencias/{comment_id}", include_in_schema=False)

@@ -264,7 +264,7 @@ def test_review_page_marks_the_agent_draft_and_the_volunteer_turn(world):
     req = world.p.request_approval(agent, task["id"])
     http = _browser(world)
     home = _login(http, vol.id).text
-    assert "Para revisar (1)" in home and "s-revisar" in home
+    assert "Te toca (1)" in home and "s-revisar" in home
     page = http.get(req["approve_path"]).text
     assert re.search(r'<textarea id="borrador" class="agente renglones" name="content" form="aprobar"', page)
     assert '<form id="aprobar" method="post"' in page and '<div class="turno">' in page
