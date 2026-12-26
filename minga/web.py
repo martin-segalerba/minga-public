@@ -410,8 +410,8 @@ def register_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = True
         n = len(P.inbox(actor))
         items = [(f"Te toca{f' ({n})' if n else ''}", "/approve", current == "home"),
                  ("Tareas", "/approve/tareas", current == "tareas"),
-                 ("Mi perfil", "/approve/perfil", current in ("perfil", "2fa")),
-                 ("Mis agentes", "/approve/agentes", current == "agentes")]
+                 # One line on the phone (#136): the agents live in the profile.
+                 ("Mi perfil", "/approve/perfil", current in ("perfil", "2fa", "agentes"))]
         who = f'<span class="quien">{_e(P.web_me(actor)["name"])}</span>'
         return ui.header(items, who + logout_form(csrf), home="/approve")
 
@@ -541,7 +541,10 @@ def register_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = True
                 f'<form id="aprobar" method="post" action="/approve/{rid}">{hidden}'
                 '<input type="hidden" name="decision" value="approve"><button type="submit" class="ancho">'
                 'Aprobar y enviar a la ONG <span aria-hidden="true">→</span></button></form>'
-                f'<small>Se envía con tus correcciones. La ONG lo recibe como {fmt}.</small></div>')
+                f'<small>Se envía con tus correcciones. La ONG lo recibe como {fmt}.</small></div>'
+                # On the phone the decision stays at hand while reading the draft (#136).
+                '<div class="barra-espacio"></div><div class="barra-decision"><button form="aprobar" type="submit">'
+                'Aprobar y enviar</button><a href="#correcciones">Pedir cambios</a></div>')
         changes = (ui.seccion("03", "Pedirle cambios a tu agente", small=True) +
                    f'<form class="pila" method="post" action="/approve/{rid}">{hidden}'
                    '<input type="hidden" name="decision" value="request_changes">'

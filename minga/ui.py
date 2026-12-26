@@ -257,6 +257,16 @@ CSS = (
     f".tabla{{overflow-x:auto}}.tabla table{{border-collapse:collapse;background:#fff}}"
     f".tabla th,.tabla td{{border:1px solid {LINEA};padding:6px 10px;text-align:left}}"
     "@media (max-width:600px){main.wrap{padding:20px 16px 48px}.tetoca .t{font-size:19px}}"
+    # Phone first where people decide (#136): the bar in one line, the decision always at hand.
+    "a.n{color:inherit;text-decoration:none}a.n:hover,a.n:focus-visible{color:" + MONTE + ";text-decoration:underline}"
+    ".barra-decision,.barra-espacio{display:none}"
+    "@media (max-width:700px){"
+    ".top .in{flex-wrap:nowrap;gap:8px 14px;padding:10px 16px}.marca span{display:none}"
+    ".top nav{flex-wrap:nowrap;overflow-x:auto;gap:4px 16px;font-size:15px;white-space:nowrap}.top .quien{display:none}"
+    ".top button{min-height:34px;padding:4px 10px}"
+    ".barra-decision{display:flex;position:fixed;left:0;right:0;bottom:0;z-index:5;gap:10px;align-items:center;"
+    "justify-content:space-between;padding:10px 16px;background:#fff;border-top:2px solid " + TIERRA + "}"
+    ".barra-decision button{flex:1}.barra-espacio{display:block;height:76px}}"
     "@media (prefers-reduced-motion:reduce){*{transition:none!important}}"
 )
 

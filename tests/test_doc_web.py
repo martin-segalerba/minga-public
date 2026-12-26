@@ -107,3 +107,35 @@ def test_ngo_decides_from_the_document_and_applies_its_own_suggestion(world):
     assert r.status_code == 200 and "Historial (3 versiones)" in r.text and 'class="decidir pila"' not in r.text
     assert p._one("SELECT status FROM doc_proposals WHERE id=?", (prop["id"],))["status"] == "accepted"
     assert "1.270" in r.text  # the suggested figure is now in the document
+
+
+def test_phone_first_where_people_decide(world):
+    """#136: the bar fits one line, the decision stays at hand and a line number opens its comment."""
+    from fastapi.testclient import TestClient as _TC
+    from minga.api import create_app as _app
+    from minga.demo_data import WORKSPACE_MARKER, seed
+    from minga import ui
+    p = world.p
+    res = seed(p)
+    assert "@media (max-width:700px){.top .in{flex-wrap:nowrap" in ui.CSS and ".barra-decision{display:flex" in ui.CSS
+    x = next(v for v in res["logins"] if "Las Acacias" in v["name"])
+    http = _TC(_app(p, cookie_secure=False))
+    http.post("/ngo/login", data={"login": x["login"], "password": x["password"], "code": ""})
+    home = http.get("/ngo").text
+    assert "aria-current=page>Te toca (2)</a>" in home and ">Segundo factor<" not in home
+    pid = p._one("SELECT id FROM projects WHERE title=?", (WORKSPACE_MARKER,))["id"]
+    prop = p._one("SELECT id FROM doc_proposals WHERE project_id=? AND status='reviewed'", (pid,))["id"]
+    page = http.get(f"/ngo/projects/{pid}/proposals/{prop}").text
+    assert '<div class="barra-decision"><button form="aceptar" type="submit">Aceptar</button>' in page
+    assert '<form id="aceptar"' in page and 'href="?linea=1#comentar"' in page
+    picked = http.get(f"/ngo/projects/{pid}/proposals/{prop}?linea=3").text
+    assert '<details class="pila" id="comentar" open>' in picked and '<option value="3" selected>' in picked
+
+    lucia = next(v for v in res["logins"] if v["name"] == "Lucía Medina")
+    v = _TC(_app(p, cookie_secure=False))
+    v.post("/approve/login", data={"login": lucia["login"], "password": lucia["password"], "code": ""})
+    draft = p._one("SELECT r.id FROM approval_requests r JOIN principals u ON u.id=r.volunteer_id "
+                   "WHERE u.name='Lucía Medina' AND r.status='pending'")["id"]
+    text = v.get(f"/approve/{draft}").text
+    assert '<button form="aprobar" type="submit">Aprobar y enviar</button>' in text
+    assert ">Mis agentes</a>" not in text.split("</header>")[0]

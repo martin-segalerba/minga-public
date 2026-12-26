@@ -44,7 +44,7 @@ def test_web_page_pauses_and_resumes(world):
     _login(http, "vol@example.org")
     page = http.get("/approve/agentes")
     assert page.status_code == 200 and "<script" not in page.text
-    assert "aria-current=page>Mis agentes" in page.text and "copiloto" in page.text
+    assert "aria-current=page>Mi perfil" in page.text and ">Mis agentes</a>" not in page.text and "copiloto" in page.text
     assert "1 tarea en curso" in page.text and "Supervisado" in page.text
 
     r = http.post("/approve/agentes", data={"csrf": _csrf(page.text), "action": "pause", "agent_id": agent.id})

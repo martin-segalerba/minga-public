@@ -136,8 +136,11 @@ def register_ngo_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = 
     def hidden(csrf: str) -> str:
         return f'<input type="hidden" name="csrf" value="{_e(csrf)}">'
 
-    def top(csrf: str, current: str = "", who: str = "") -> str:
-        items = [("Proyectos", BASE, current == "home"), ("Nuevo pedido", f"{BASE}/new", current == "new")]
+    def top(csrf: str, current: str = "", who: str = "", actor=None) -> str:
+        n = len(P.inbox(actor)) if actor else 0
+        # One line on the phone (#136): what waits on you (with your projects under it) and a new request.
+        items = [(f"Te toca ({n})" if n else "Proyectos", BASE, current == "home"),
+                 ("Nuevo pedido", f"{BASE}/new", current == "new")]
         # The account (second factor) hangs off the name, not the main bar (#124).
         right = (f'<a class="quien" href="{BASE}/2fa" title="Tu cuenta">{_e(who)}</a>' if who else "") + (
             f'<form class="inline" method="post" action="{BASE}/logout">{hidden(csrf)}'
@@ -146,7 +149,7 @@ def register_ngo_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = 
 
     def page(actor, csrf, title: str, body: str, status: int = 200, current: str = "", **kw):
         who = P.web_me(actor)["name"]
-        return _page(title, body, status, top=top(csrf, current, who), **kw)
+        return _page(title, body, status, top=top(csrf, current, who, actor), **kw)
 
     def notice_html(notice: str) -> str:
         if not notice:
@@ -221,7 +224,7 @@ def register_ngo_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = 
         return resp
 
     register_second_factor(app, P, BASE, session, COOKIE,
-                           top=lambda actor, csrf: top(csrf, "2fa", P.web_me(actor)["name"]))
+                           top=lambda actor, csrf: top(csrf, "2fa", P.web_me(actor)["name"], actor))
 
     # ------------------------------------------------------------ new project
     def new_form(actor, csrf, error: str = "", values: dict | None = None, status: int = 200):

@@ -157,9 +157,10 @@ DECISION_NOTICE = {
 }
 
 
-def numbered_diff(diff: list[tuple[str, str]], by_line: dict[int, str]) -> str:
+def numbered_diff(diff: list[tuple[str, str]], by_line: dict[int, str], link_lines: bool = False) -> str:
     """The diff with the number of each line of the new text, and the comments
-    on a line right under it."""
+    on a line right under it. With link_lines, tapping a number opens the
+    comment form on that line (#136)."""
     cls = {"+": "add", "-": "del", " ": "eq"}
     label = {"+": "Agregado: ", "-": "Sacado: ", " ": ""}
     out, n = [], 0
@@ -167,7 +168,9 @@ def numbered_diff(diff: list[tuple[str, str]], by_line: dict[int, str]) -> str:
         num = ""
         if op != "-":
             n += 1
-            num = f'<span class="n" aria-hidden="true">{n}</span><span class="sr">Línea {n}. </span>'
+            num = (f'<a class="n" href="?linea={n}#comentar" aria-label="Comentar la línea {n}">{n}</a>'
+                   if link_lines else f'<span class="n" aria-hidden="true">{n}</span>') + \
+                f'<span class="sr">Línea {n}. </span>'
         out.append(f'<span class="l {cls[op]}">{num}<span class="sr">{label[op]}</span>{_e(text) or "&nbsp;"}</span>')
         if op != "-" and n in by_line:
             out.append(f'<div class="en-linea">{by_line[n]}</div>')
@@ -203,7 +206,7 @@ def decide_here(x: dict, project_id: str, h: str) -> str:
             'comentario.</small><button class="sec">Pedir cambios</button></form></details></div>')
 
 
-def proposal_body(x: dict, p: dict, action: str, h: str) -> str:
+def proposal_body(x: dict, p: dict, action: str, h: str, line: int | None = None) -> str:
     """What the NGO sees of one proposal: where it stands, what the agents'
     review marked, the numbered diff with line comments, and its decision."""
     live = x["status"] in ("open", "reviewed")
@@ -239,16 +242,17 @@ def proposal_body(x: dict, p: dict, action: str, h: str) -> str:
             by_line[cm["line"]] = by_line.get(cm["line"], "") + (
                 f'<ul class="filas comentarios">{comment_html(cm, action, h, can_write, can_write)}</ul>')
     out.append(f'<h2>Qué cambia</h2><p class="nota">+{x["added"]} −{x["removed"]} líneas</p>'
-               + numbered_diff(x["diff"], by_line))
+               + numbered_diff(x["diff"], by_line, link_lines=can_write))
     general = [cm for cm in comments if not cm.get("line")]
     if general:
         out.append('<h3>Comentarios sobre la propuesta</h3><ul class="filas comentarios">'
                    + "".join(comment_html(cm, action, h, can_write, can_write) for cm in general) + "</ul>")
     if can_write:
         opts = '<option value="">Toda la propuesta</option>' + "".join(
-            f'<option value="{i}">Línea {i}: {_e(text[:60]) or "(vacía)"}</option>'
+            f'<option value="{i}"{" selected" if i == line else ""}>Línea {i}: {_e(text[:60]) or "(vacía)"}</option>'
             for i, text in enumerate(x.get("lines", []), 1))
-        out.append(f'<details class="pila"><summary>Comentar una línea</summary><form class="pila" method="post" '
+        out.append(f'<details class="pila" id="comentar"{" open" if line else ""}><summary>Comentar una línea</summary>'
+                   '<p class="nota">También podés tocar el número de una línea.</p><form class="pila" method="post" '
                    f'action="{action}">{h}<input type="hidden" name="action" value="comment">'
                    f'<label>Sobre qué<select name="line">{opts}</select></label>'
                    '<label>Comentario<textarea name="body" rows="3" required placeholder="Ej.: este número es '
@@ -258,9 +262,9 @@ def proposal_body(x: dict, p: dict, action: str, h: str) -> str:
                    '</form></details>')
     if x["status"] == "reviewed" and p["status"] not in ("published", "cancelled"):
         out.append(f'<section class="pila" id="decidir"><h2>Tu decisión</h2>'
-                   f'<form method="post" action="{action}">{h}<input type="hidden" name="action" value="decide">'
-                   '<input type="hidden" name="decision" value="accept"><button>Aceptar: entra al documento'
-                   '</button></form>'
+                   f'<form id="aceptar" method="post" action="{action}">{h}<input type="hidden" name="action" '
+                   'value="decide"><input type="hidden" name="decision" value="accept"><button>Aceptar: entra al '
+                   'documento</button></form>'
                    f'<details class="pila"><summary>Pedir cambios</summary><form class="pila" method="post" '
                    f'action="{action}">{h}<input type="hidden" name="action" value="decide">'
                    '<input type="hidden" name="decision" value="request_changes"><label>Qué tiene que cambiar'
@@ -272,7 +276,9 @@ def proposal_body(x: dict, p: dict, action: str, h: str) -> str:
                    '<input type="hidden" name="decision" value="reject"><label>Por qué (opcional)'
                    '<textarea name="comments" rows="2"></textarea></label><small>La sección queda como está y la '
                    'tarea se cierra.</small><button class="sec">Rechazar la propuesta</button></form></details>'
-                   '</section>')
+                   '</section>'
+                   '<div class="barra-espacio"></div><div class="barra-decision"><button form="aceptar" '
+                   'type="submit">Aceptar</button><a href="#decidir">Otras opciones</a></div>')
     return "".join(out)
 
 
@@ -478,7 +484,8 @@ def register_doc_pages(app: FastAPI, P, *, base: str, session, page, hidden, log
             parts.append(f'<p class="nota">Sin cambios: {_e(", ".join(same))}.</p>')
         return page(actor, csrf, f"Qué cambió en «{v['title']}»", "".join(parts), current="home", wide=True)
 
-    def proposal_screen(actor, csrf, project_id: str, proposal_id: str, notice: str = "", status: int = 200):
+    def proposal_screen(actor, csrf, project_id: str, proposal_id: str, notice: str = "", status: int = 200,
+                        line: int | None = None):
         try:
             x = P.proposal_view(actor, proposal_id)
             if x["project_id"] != project_id:
@@ -493,19 +500,19 @@ def register_doc_pages(app: FastAPI, P, *, base: str, session, page, hidden, log
                  f'sobre la versión {x["base_number"]}, {_e(when(x["created_at"]))}. Tarea: '
                  f'{_e(x["task_title"])}.</p>']
         parts.append(proposal_body(x, p, action=f"{base}/projects/{_e(project_id)}/proposals/{_e(proposal_id)}",
-                                   h=hidden(csrf)))
+                                   h=hidden(csrf), line=line))
         kind = PROPOSAL_SELLO.get(x["status"], "borrador")
         kicker = f'<div class="fila">{ui.sello(kind, x["status_es"])}</div>'
         return page(actor, csrf, f"Propuesta para «{x['section_title']}»", notice_html(notice) + "".join(parts),
                     status, current="home", kicker=kicker)
 
     @app.get(f"{base}/projects/{{project_id}}/proposals/{{proposal_id}}", include_in_schema=False)
-    def proposal_page(project_id: str, proposal_id: str, request: Request):
+    def proposal_page(project_id: str, proposal_id: str, request: Request, linea: int | None = None):
         s = session(request)
         if not s:
             return login_page()
         actor, csrf = s
-        return proposal_screen(actor, csrf, project_id, proposal_id)
+        return proposal_screen(actor, csrf, project_id, proposal_id, line=linea)
 
     @app.post(f"{base}/projects/{{project_id}}/proposals/{{proposal_id}}", include_in_schema=False)
     async def proposal_post(project_id: str, proposal_id: str, request: Request):
