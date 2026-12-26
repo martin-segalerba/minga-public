@@ -231,3 +231,21 @@ def test_mail_notices_have_their_own_page_and_confirm_there(world):
     assert "Listo: ya te llegan avisos por mail." in r.text and 'value="each" checked' in r.text
     # the second factor's page no longer carries the mail settings
     assert 'name="mode"' not in lucia.get("/approve/2fa").text
+
+
+# ------------------------------------------------------------ #150 connect in one form
+def test_paste_agent_with_mcp_only_skills_is_told_not_dropped(world):
+    from tests.test_paste import _volunteer
+    from tests.test_web_approval import _csrf
+    _, _, web, http = _volunteer(world)
+    page = http.get("/approve/conectar").text
+    r = http.post("/approve/conectar", data={"csrf": _csrf(page), "via": "paste", "name": "Hark",
+                                             "skill_writing": "1", "skill_planning": "1", "accept": "1"})
+    assert r.status_code == 400 and "necesitan que el agente se conecte directo por MCP" in r.text
+    assert 'value="Hark"' in r.text and 'name="skill_planning" value="1" checked' in r.text
+    assert world.p.volunteer_agents(web) == []
+    r = http.post("/approve/conectar", data={"csrf": _csrf(r.text), "via": "mcp", "name": "Hark",
+                                             "skill_writing": "1", "skill_planning": "1", "accept": "1"})
+    assert r.status_code == 201 and "agt_" in r.text
+    assert "planning" in world.p.volunteer_agents(web)[0]["capabilities"]
+    assert "value=\"None\"" not in http.get("/approve/conectar").text

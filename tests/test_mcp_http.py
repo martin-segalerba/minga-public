@@ -31,9 +31,9 @@ def _connect(world):
     http = _browser(world)
     _login(http, "vol@example.org")
     page = http.get("/approve/conectar")
-    assert 'action="/approve/conectar/mcp"' in page.text
-    r = http.post("/approve/conectar/mcp", data={"csrf": _csrf(page.text), "name": "Claude", "skill_writing": "1",
-                                                 "skill_planning": "1", "accept": "1"})
+    assert 'name="via" value="mcp"' in page.text  # one form (#150)
+    r = http.post("/approve/conectar", data={"csrf": _csrf(page.text), "via": "mcp", "name": "Claude",
+                                             "skill_writing": "1", "skill_planning": "1", "accept": "1"})
     assert r.status_code == 201 and "no lo vas a volver a ver" in r.text
     token = re.search(r"(agt_[A-Za-z0-9_\-]+)", r.text).group(1)
     assert f"claude mcp add --transport http minga {URL}" in r.text

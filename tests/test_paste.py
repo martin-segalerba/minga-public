@@ -153,13 +153,13 @@ def test_request_marks_ngo_text_as_data():
 
 
 def test_connect_page_stacks_both_paths(world):
-    """Issue #94: the two ways to connect go one under the other. #128: copy and paste first,
-    the direct connection folded for whoever knows MCP."""
+    """Issue #94: one column. #150: one form, how it connects on top, copy and paste picked."""
     _, _, _, http = _volunteer(world)
     page = http.get("/approve/conectar").text
     assert 'class="cols"' not in page and "<aside" not in page
-    assert '<details class="pila" id="directa">' in page and 'class="caminos"' not in page
-    assert page.index('id="copiar"') < page.index('id="directa"')
-    assert page.count('class="pila validar form-agente"') == 2
+    assert page.count('class="pila validar form-agente"') == 1
+    assert 'name="via" value="paste" checked' in page and 'name="via" value="mcp"' in page
+    assert page.index('name="via"') < page.index('name="name"')
+    assert "Planificar proyectos (solo por MCP)" in page
     assert '<li class="ag"><span class="n">2</span><b>Pegalo en tu agente.</b>' in page
     assert ".form-agente{max-width:560px}" in page

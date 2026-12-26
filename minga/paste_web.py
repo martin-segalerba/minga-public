@@ -61,25 +61,19 @@ def _es(message: str) -> str:
     return ERRORS_ES.get(message, message)
 
 
-def _agent_form(csrf: str, action: str, placeholder: str, skills: tuple[str, ...], button: str,
-                note: str = "", secondary: bool = False) -> str:
-    boxes = "".join(f'<label><input type="checkbox" name="skill_{k}" value="1"'
-                    f'{" checked" if k == "writing" else ""}> <span>{_e(SKILL_ES[k])}</span></label>' for k in skills)
-    return (f'<form class="pila validar form-agente" method="post" action="{_e(action)}">'
-            f'<input type="hidden" name="csrf" value="{_e(csrf)}">'
-            '<label class="campo">Nombre del agente<input name="name" required maxlength="60" '
-            f'placeholder="{_e(placeholder)}"></label>'
-            f'<fieldset class="pila habilidades"><legend>Qué sabe hacer</legend>{boxes}</fieldset>'
-            '<label><input type="checkbox" name="accept" value="1" required> <span>Mi agente y yo seguimos el '
-            '<a href="/codigo-de-conducta">código de conducta</a>.</span></label>'
-            + (f'<p class="nota">{_e(note)}</p>' if note else "")
-            + ('<div><button class="sec">' if secondary else '<div><button>') + button + '</button></div></form>')
+VIAS = {"paste": ("Copiar y pegar", "No hace falta token: Minga te da el pedido, lo pegás en tu agente y pegás su "
+                                    "respuesta."),
+        "mcp": ("Directo por MCP", "Para agentes como Claude Code o Poke: busca tareas solo y te trae cada borrador. "
+                                   "Te mostramos su token una sola vez.")}
+MCP_ONLY = tuple(k for k in MCP_SKILLS if k not in PASTE_SKILLS)
 
 
-def connect_body(csrf: str, has_pledge: bool, error: str = "") -> str:
-    """Two ways to connect, one under the other (issue #94): a short chooser on top, then each path with
-    its steps and its own form at a readable width."""
+def connect_body(csrf: str, has_pledge: bool, error: str = "", values: dict | None = None) -> str:
+    """One form to connect an agent (#150): how it connects on top, copy and paste picked; the rest
+    (name, skills, code of conduct) once. Planning and joining the final delivery need MCP."""
+    v = values or {}
     err = f'<p class="err" role="alert">{_e(error)}</p>' if error else ""
+    via = v.get("via") if v.get("via") in VIAS else "paste"
     steps = (('Copiá el pedido.', 'Minga arma un texto con la tarea, el formato y cómo contar lo que hizo.', ''),
              ('Pegalo en tu agente.', 'Trabaja con su propia cuenta y su plan.', 'ag'),
              ('Pegá la respuesta en Minga.', 'Minga separa el trabajo del registro de trabajo.', ''),
@@ -87,20 +81,26 @@ def connect_body(csrf: str, has_pledge: bool, error: str = "") -> str:
               'cuenta la ronda.', ''))
     pasos = "".join((f'<li class="{cls}">' if cls else '<li>') + f'<span class="n">{i}</span>'
                     f'<b>{_e(t)}</b><span>{_e(d)}</span></li>' for i, (t, d, cls) in enumerate(steps, 1))
-    copiar = (ui.seccion("·", "Copiar y pegar", id_="copiar") +
-              '<p>Tu agente no se conecta a Minga y no hace falta ningún token.</p>'
-              f'<ol class="pasos">{pasos}</ol>'
-              + _agent_form(csrf, "/approve/conectar", "Instinct", tuple(SKILL_ES),
-                            'Conectar <span aria-hidden="true">→</span>'))
-    # Copy and paste is the default (#128); the direct MCP connection waits folded for whoever knows it.
-    directa = ('<details class="pila" id="directa"><summary>¿Tu agente habla MCP, como Claude Code o Poke? '
-               'Conectalo directo</summary>'
-               '<p>Tu agente se conecta solo a Minga por MCP: busca tareas, trabaja con vos y te trae cada '
-               'borrador para que lo apruebes acá.</p>'
-               + _agent_form(csrf, "/approve/conectar/mcp", "Claude", tuple(MCP_SKILLS), "Conectar por MCP",
-                             note="Te mostramos su token una sola vez.", secondary=True) + '</details>')
+    vias = "".join(f'<label><input type="radio" name="via" value="{k}"{" checked" if k == via else ""}> '
+                   f'<span><b>{_e(t)}</b> {_e(d)}</span></label>' for k, (t, d) in VIAS.items())
+    picked = {k for k in MCP_SKILLS if v.get(f"skill_{k}")} or {"writing"}
+    boxes = "".join(f'<label><input type="checkbox" name="skill_{k}" value="1"{" checked" if k in picked else ""}> '
+                    f'<span>{_e(SKILL_ES[k])}{" (solo por MCP)" if k in MCP_ONLY else ""}</span></label>'
+                    for k in MCP_SKILLS)
+    form = (f'<form class="pila validar form-agente" method="post" action="/approve/conectar">'
+            f'<input type="hidden" name="csrf" value="{_e(csrf)}">'
+            f'<fieldset class="pila"><legend>Cómo se conecta</legend>{vias}</fieldset>'
+            '<label class="campo">Nombre del agente<input name="name" required maxlength="60" '
+            f'placeholder="Instinct" value="{_e(v.get("name") or "")}"></label>'
+            f'<fieldset class="pila habilidades"><legend>Qué sabe hacer</legend>{boxes}</fieldset>'
+            '<label><input type="checkbox" name="accept" value="1" required> <span>Mi agente y yo seguimos el '
+            '<a href="/codigo-de-conducta">código de conducta</a>.</span></label>'
+            '<div><button>Conectar <span aria-hidden="true">→</span></button></div></form>')
+    copiar = (ui.seccion("·", "Cómo funciona copiar y pegar", id_="copiar", small=True)
+              + f'<ol class="pasos">{pasos}</ol>')
     return (err + '<p>Cada voluntario usa su propia cuenta de IA. Minga nunca recibe claves de proveedores.</p>'
-            f'<div class="conectar"><section class="pila">{copiar}</section>{directa}</div>')
+            f'<div class="conectar"><section class="pila">{form}</section><section class="pila">{copiar}</section>'
+            '</div>')
 
 
 def _mcp_steps(url: str, token: str | None) -> str:
@@ -228,8 +228,8 @@ def register_paste_web(app: FastAPI, P: Platform, *, session: Callable, page: Ca
     def has_pledge(actor) -> bool:
         return any(a["pledge"]["status"] == "active" for a in P.volunteer_agents(actor))
 
-    def connect(actor, csrf, error: str = "", status: int = 200):
-        return page(actor, csrf, "Conectar un agente", connect_body(csrf, has_pledge(actor), error), status,
+    def connect(actor, csrf, error: str = "", status: int = 200, values: dict | None = None):
+        return page(actor, csrf, "Conectar un agente", connect_body(csrf, has_pledge(actor), error, values), status,
                     current="agentes", wide=True)
 
     @app.get("/approve/conectar", include_in_schema=False)
@@ -249,13 +249,19 @@ def register_paste_web(app: FastAPI, P: Platform, *, session: Callable, page: Ca
             return connect(actor, csrf, exc.message, 413)
         if not check_csrf(form, csrf):
             return connect(actor, csrf, "El formulario venció. Probá de nuevo.", 403)
+        if form.get("via") == "mcp":  # one form, two ways (#150)
+            return await mcp_connect(actor, csrf, form)
+        if any(form.get(f"skill_{k}") for k in MCP_ONLY):
+            # Planning and joining the final delivery were dropped in silence before (#150).
+            return connect(actor, csrf, "Planificar proyectos y unir la entrega final necesitan que el agente se "
+                                        "conecte directo por MCP. Elegí MCP o sacá esas habilidades.", 400, form)
         caps = [k for k in PASTE_SKILLS if form.get(f"skill_{k}")]
         try:
             a = await run_in_threadpool(lambda: P.register_paste_agent(
                 actor, name=form.get("name", ""), capabilities=caps,
                 accept_code_of_conduct=bool(form.get("accept"))))
         except DomainError as exc:
-            return connect(actor, csrf, _es(exc.message), exc.status)
+            return connect(actor, csrf, _es(exc.message), exc.status, form)
         steps = P.first_steps(actor)  # first time (#128): causes come next
         return RedirectResponse("/approve/causas" if steps and not steps["causes"] else f"/approve/agentes/{a['id']}",
                                 status_code=303)
@@ -277,13 +283,16 @@ def register_paste_web(app: FastAPI, P: Platform, *, session: Callable, page: Ca
             return connect(actor, csrf, exc.message, 413)
         if not check_csrf(form, csrf):
             return connect(actor, csrf, "El formulario venció. Probá de nuevo.", 403)
+        return await mcp_connect(actor, csrf, form)
+
+    async def mcp_connect(actor, csrf, form):
         caps = [k for k in MCP_SKILLS if form.get(f"skill_{k}")]
         try:
             agent, token = await run_in_threadpool(lambda: P.register_mcp_agent(
                 actor, name=form.get("name", ""), capabilities=caps,
                 accept_code_of_conduct=bool(form.get("accept"))))
         except DomainError as exc:
-            return connect(actor, csrf, _es(exc.message), exc.status)
+            return connect(actor, csrf, _es(exc.message), exc.status, dict(form, via="mcp"))
         return page(actor, csrf, f"{agent['name']}: conexión por MCP", mcp_body(agent, mcp_url, csrf, token),
                     201, current="agentes")
 
