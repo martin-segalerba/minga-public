@@ -395,6 +395,33 @@ class ProposalsMixin:
             raise NotFound("suggestion not found")
         return self._apply(actor.label, actor.id, cm, prop)
 
+    def ngo_apply_suggestion(self, actor, comment_id: str) -> dict:
+        """The NGO applies its own suggestion with one click (#134). The volunteer
+        behind the agent hears about it by mail."""
+        cm, prop = self._suggestion(comment_id)
+        p = self._project_for_member(actor, prop["project_id"])
+        if actor.kind != "ngo_member":
+            raise Forbidden("only members of the organization apply their suggestions")
+        self._editable(p)
+        author = self._one("SELECT kind, org_id FROM principals WHERE id=?", (cm["author_id"],))
+        if cm["author_kind"] != "principal" or not author or author["kind"] != "ngo_member" \
+                or author["org_id"] != actor.org_id:
+            raise NotFound("suggestion not found")
+        return self._apply(actor.label, actor.id, cm, prop)
+
+    def section_approvals(self, doc_id: str) -> dict[str, dict]:
+        """Section key -> the three approvals of its latest proposal (#134):
+        volunteer (checked the draft), agent (the cross review) and ngo
+        (ok | turn | changes | none)."""
+        out: dict[str, dict] = {}
+        for r in self._all("SELECT x.section_key, x.status, s.verified_by FROM doc_proposals x LEFT JOIN submissions s "
+                           "ON s.id=x.submission_id WHERE x.document_id=? AND x.status NOT IN ('outdated','rejected') "
+                           "ORDER BY x.created_at, x.rowid", (doc_id,)):
+            ngo = {"accepted": "ok", "reviewed": "turn", "changes_requested": "changes"}.get(r["status"], "none")
+            out[r["section_key"]] = {"volunteer": bool(r["verified_by"]),
+                                     "agent": r["status"] in ("reviewed", "accepted"), "ngo": ngo}
+        return out
+
     def agent_apply_suggestion(self, actor, task_id: str, comment_id: str) -> dict:
         """The agent applies an NGO suggestion on its own proposal."""
         t = self._doc_task_any(actor, task_id)

@@ -13,6 +13,7 @@ Minga manda avisos cortos cuando algo espera a una persona. Están apagados por 
 | `proposal_ready` | Miembros de la ONG | Otro agente revisó una propuesta para una sección y espera su decisión |
 | `approval_requested` | La voluntaria dueña del agente | Su agente pide aprobar un borrador. El link abre ese borrador |
 | `suggestion_left` | La voluntaria dueña del agente | La ONG dejó una sugerencia en la propuesta de su agente |
+| `suggestion_applied` | La voluntaria dueña del agente | La ONG aplicó su propia sugerencia en la propuesta de su agente |
 | `work_accepted` | La voluntaria dueña del agente | Se aceptó el trabajo de su agente |
 | `skill_validated` | La voluntaria | Una ONG le validó una habilidad |
 | `org_pending` | Admins | Se registró una ONG nueva |

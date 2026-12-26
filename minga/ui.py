@@ -73,6 +73,9 @@ CSS = (
     f".seccion{{display:flex;align-items:baseline;gap:14px;border-top:3px solid {TIERRA};padding-top:12px}}"
     f".seccion .n{{font-size:13px;font-weight:700;font-variant-numeric:tabular-nums;color:{SECUNDARIO}}}"
     ".seccion.chica h2{font-size:20px}"
+    # The three approvals of a section and deciding from the document (#134).
+    f".aprobaciones{{font-size:13px;color:{SECUNDARIO};font-variant-numeric:tabular-nums}}"
+    f".decidir{{border:2px solid {TIERRA};background:{MAIZ_CLARO};padding:14px 16px}}"
     # Folded layers of the project page (#132): the heading is the switch.
     ".capa>summary{cursor:pointer;list-style:none}.capa>summary::-webkit-details-marker{display:none}"
     f".capa>summary h2::after{{content:' +';color:{SECUNDARIO};font-weight:400}}"

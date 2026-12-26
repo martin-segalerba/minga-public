@@ -169,6 +169,9 @@ TEMPLATES = {
     "suggestion_left": ("La ONG sugirió un cambio: {title}",
                         "La ONG dejó una sugerencia en la propuesta de tu agente para el proyecto \"{title}\". "
                         "Mirala acá:\n{link}"),
+    "suggestion_applied": ("La ONG cambió una línea de tu propuesta: {title}",
+                           "La ONG aplicó su sugerencia en la propuesta de tu agente para el proyecto \"{title}\". "
+                           "No tenés que hacer nada; si querés, mirá cómo va:\n{link}"),
     "work_accepted": ("La ONG aceptó el trabajo de tu agente: {title}",
                       "El trabajo de tu agente para el proyecto \"{title}\" quedó aceptado. "
                       "Ya cuenta en tu perfil:\n{link}"),

@@ -293,6 +293,13 @@ class Platform(DocumentsMixin, ProposalsMixin, CommentsMixin, RoomMixin, InboxMi
                 for r in self._mail_recipients(c, "id=?", (row["operator_id"],)):
                     self._enqueue(c, r, "work_accepted", entity_id, title=row["title"],
                                   link=f"{base}/approve/perfil")
+        elif action == "suggestion.applied" and actor.startswith("ngo_member:"):
+            row = c.execute("SELECT a.operator_id, p.title FROM doc_proposals x JOIN agents a ON a.id=x.agent_id "
+                            "JOIN projects p ON p.id=x.project_id WHERE x.id=?", (data.get("proposal_id"),)).fetchone()
+            if row:
+                for r in self._mail_recipients(c, "id=?", (row["operator_id"],)):
+                    self._enqueue(c, r, "suggestion_applied", data.get("proposal_id"), title=row["title"],
+                                  link=f"{base}/approve/perfil")
         elif action == "skills.validated":
             row = c.execute("SELECT p.title FROM tasks t JOIN projects p ON p.id=t.project_id WHERE t.id=?",
                             (entity_id,)).fetchone()
@@ -397,7 +404,8 @@ class Platform(DocumentsMixin, ProposalsMixin, CommentsMixin, RoomMixin, InboxMi
         p = self._get("principals", actor.id)
         return {"email": p["email"], "status": p["notify_email"], "events": {
             "ngo_member": ["plan_ready", "delivery_ready", "task_escalated", "agent_question", "proposal_ready"],
-            "volunteer": ["approval_requested", "agent_connected", "suggestion_left", "work_accepted",
+            "volunteer": ["approval_requested", "agent_connected", "suggestion_left", "suggestion_applied",
+                          "work_accepted",
                           "skill_validated"], "admin": ["org_pending", "report_filed"]}.get(p["kind"], [])}
 
     def set_email_notifications(self, actor: Actor, enabled: bool) -> dict:

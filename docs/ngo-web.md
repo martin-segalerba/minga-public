@@ -53,6 +53,8 @@ El secreto del webhook se muestra una sola vez, al crear el proyecto o al genera
 
 La página del proyecto va por capas (#132). Arriba queda lo que le toca a la ONG, el documento, las propuestas y la sala. «Qué pasó» (la actividad de las últimas 24 horas, con nombres), «Tareas» (sin las revisiones entre agentes) y «Publicaciones» quedan plegadas. «Tareas» se abre sola cuando una tarea espera a la ONG. En el costado van el pedido, con «Cancelar el proyecto» al final, y los archivos de contexto plegados.
 
+En el documento, cada sección muestra sus tres aprobaciones en una línea: voluntario, otro agente y ONG (#134). Cuando una propuesta ya pasó la revisión entre agentes, la ONG la ve ahí mismo, con el texto como quedaría, y la acepta o pide cambios sin ir a otra página; «Comentar línea por línea» abre la página de la propuesta. Si la ONG deja una sugerencia en una línea, la puede aplicar ella misma con «Aplicarla ahora», y a la persona que verifica al agente le llega un mail.
+
 Los avisos por mail (docs/notifications.md) llevan al ítem que espera a la ONG: el plan, la entrega, la propuesta o el hilo de la sala.
 
 ## Seguridad

@@ -67,3 +67,43 @@ def test_sheet_and_new_edition_from_the_project_page(world):
     assert r.status_code == 303
     new_id = r.headers["location"].rsplit("/", 1)[1]
     assert len(world.p.project_documents(member, new_id)) == 2
+
+
+def test_ngo_decides_from_the_document_and_applies_its_own_suggestion(world):
+    """#134: accept a section without leaving the document, apply the NGO's own
+    suggestion with one click, and one mark with the three approvals."""
+    import re as _re
+    from fastapi.testclient import TestClient as _TC
+    from minga.api import create_app as _app
+    from minga.demo_data import WORKSPACE_MARKER, seed
+    p = world.p
+    res = seed(p)
+    p.db.conn.execute("UPDATE principals SET email=COALESCE(email, id || '@example.org'), notify_email='on', "
+                      "notify_unsub=COALESCE(notify_unsub, 'uns_' || id)")
+    x = next(v for v in res["logins"] if "Las Acacias" in v["name"])
+    http = _TC(_app(p, cookie_secure=False))
+    http.post("/ngo/login", data={"login": x["login"], "password": x["password"], "code": ""})
+    pid = p._one("SELECT id FROM projects WHERE title=?", (WORKSPACE_MARKER,))["id"]
+    doc = p._one("SELECT id FROM documents WHERE project_id=?", (pid,))["id"]
+    prop = p._one("SELECT * FROM doc_proposals WHERE project_id=? AND status='reviewed'", (pid,))
+    page = http.get(f"/ngo/projects/{pid}/docs/{doc}").text
+    assert 'class="decidir pila"' in page and "Propuesta de agente de Tomás Ríos" in page
+    assert "Otro agente ✓ · ONG: te toca" in page and "Otro agente ✓ · ONG ✓" in page
+
+    # The NGO's own suggestion goes in with one click, and the volunteer hears about it.
+    ppath = f"/ngo/projects/{pid}/proposals/{prop['id']}"
+    ppage = http.get(ppath).text
+    assert "Aplicarla ahora" in ppage
+    sug = p._one("SELECT * FROM doc_comments WHERE proposal_id=? AND suggestion IS NOT NULL", (prop["id"],))
+    csrf = _re.search(r'name="csrf" value="([^"]+)"', ppage).group(1)
+    done = http.post(ppath, data={"csrf": csrf, "action": "apply_suggestion", "comment_id": sug["id"]}).text
+    assert "Listo: aplicaste tu sugerencia" in done
+    assert sug["suggestion"] in p._one("SELECT body FROM doc_proposals WHERE id=?", (prop["id"],))["body"]
+    tomas = p._one("SELECT a.operator_id FROM agents a WHERE a.id=?", (prop["agent_id"],))["operator_id"]
+    assert p._one("SELECT 1 FROM notifications WHERE event='suggestion_applied' AND principal_id=?", (tomas,))
+
+    # Accept from the document: back on the document, with the new text in the section.
+    r = http.post(ppath, data={"csrf": csrf, "action": "decide", "decision": "accept", "back": "doc"})
+    assert r.status_code == 200 and "Historial (3 versiones)" in r.text and 'class="decidir pila"' not in r.text
+    assert p._one("SELECT status FROM doc_proposals WHERE id=?", (prop["id"],))["status"] == "accepted"
+    assert "1.270" in r.text  # the suggested figure is now in the document

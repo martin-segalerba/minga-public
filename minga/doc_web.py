@@ -103,18 +103,25 @@ def tabla(body: str) -> str:
     return f'<div class="tabla"><table><thead><tr>{head}</tr></thead><tbody>{tail}</tbody></table></div>'
 
 
-def comment_html(cm: dict, action: str, h: str, can_write: bool) -> str:
-    """One comment with its replies. Agents' comments are marked as written by an agent."""
+def comment_html(cm: dict, action: str, h: str, can_write: bool, can_apply: bool = False) -> str:
+    """One comment with its replies. Agents' comments are marked as written by an agent.
+    With can_apply (the NGO on a live proposal, #134) its own suggestion goes in with one click."""
     def one(x: dict) -> str:
         who = ui.sello("agente", x["author_label"]) if x["author_kind"] == "agent" else (
             f'<b>{_e(x["author_label"])}</b>')
         where = (f'<p class="nota">Línea {x["line"]}: «{_e(x["quote"])}»</p>' if x.get("line") else "")
         sug = ""
         if x.get("suggestion") is not None:
+            mine = can_apply and x["author_kind"] == "principal" and not x.get("applied_at")
             state = ("Aplicada en la propuesta." if x.get("applied_at") else
+                     "Aplicala vos ahora, o dejá que la aplique la persona que verifica al agente." if mine else
                      "Espera que la persona que verifica al agente la aplique.")
             sug = (f'<p><b>Sugerencia para esa línea:</b></p><pre class="sugerencia">{_e(x["suggestion"])}</pre>'
                    f'<p class="nota">{state}</p>')
+            if mine:
+                sug += (f'<form method="post" action="{action}">{h}<input type="hidden" name="action" '
+                        f'value="apply_suggestion"><input type="hidden" name="comment_id" value="{_e(x["id"])}">'
+                        '<button class="sec btn-chico">Aplicarla ahora</button></form>')
         return (f'<div class="{"agente" if x["author_kind"] == "agent" else "persona"} pila">'
                 f'<div class="fila">{who}<span class="nota">{_e(when(x["created_at"]))}</span></div>'
                 f'{where}<p>{_e(x["body"])}</p>{sug}</div>')
@@ -167,6 +174,35 @@ def numbered_diff(diff: list[tuple[str, str]], by_line: dict[int, str]) -> str:
     return '<div class="diff num">' + "".join(out) + "</div>"
 
 
+NGO_MARK = {"ok": "ONG ✓", "turn": "ONG: te toca", "changes": "ONG: pidió cambios", "none": "ONG pendiente"}
+
+
+def approvals_line(a: dict | None, section_status: str | None) -> str:
+    """One mark per section with the three approvals (#134): volunteer, the other agent, the NGO."""
+    if not a:
+        return ""
+    ngo = "ok" if section_status == "approved" else a["ngo"]
+    parts = [("Voluntario ✓" if a["volunteer"] else "Voluntario sin revisar"),
+             ("Otro agente ✓" if a["agent"] else "Otro agente revisando"), NGO_MARK[ngo]]
+    return f'<span class="aprobaciones">{" · ".join(_e(x) for x in parts)}</span>'
+
+
+def decide_here(x: dict, project_id: str, h: str) -> str:
+    """The NGO decides on a section's proposal without leaving the document (#134)."""
+    act = f'action="{_e(x["_base"])}/projects/{_e(project_id)}/proposals/{_e(x["id"])}"'
+    keep = f'{h}<input type="hidden" name="action" value="decide"><input type="hidden" name="back" value="doc">'
+    return (f'<div class="decidir pila"><div class="fila">{ui.sello("agente", "Propuesta de " + x["author_label"])}'
+            '<span class="nota">Otro agente ya la revisó. Así quedaría la sección:</span></div>'
+            f'{parrafos(x["body"])}<div class="fila"><form method="post" {act}>{keep}'
+            '<input type="hidden" name="decision" value="accept"><button>Aceptar: entra al documento</button></form>'
+            f'<a href="{_e(x["_base"])}/projects/{_e(project_id)}/proposals/{_e(x["id"])}">Comentar línea por línea'
+            '</a></div>'
+            f'<details class="pila"><summary>Pedir cambios</summary><form class="pila" method="post" {act}>{keep}'
+            '<input type="hidden" name="decision" value="request_changes"><label>Qué tiene que cambiar'
+            '<textarea name="comments" rows="3" required></textarea></label><small>La tarea vuelve al agente con tu '
+            'comentario.</small><button class="sec">Pedir cambios</button></form></details></div>')
+
+
 def proposal_body(x: dict, p: dict, action: str, h: str) -> str:
     """What the NGO sees of one proposal: where it stands, what the agents'
     review marked, the numbered diff with line comments, and its decision."""
@@ -201,13 +237,13 @@ def proposal_body(x: dict, p: dict, action: str, h: str) -> str:
     for cm in comments:
         if cm.get("line"):
             by_line[cm["line"]] = by_line.get(cm["line"], "") + (
-                f'<ul class="filas comentarios">{comment_html(cm, action, h, can_write)}</ul>')
+                f'<ul class="filas comentarios">{comment_html(cm, action, h, can_write, can_write)}</ul>')
     out.append(f'<h2>Qué cambia</h2><p class="nota">+{x["added"]} −{x["removed"]} líneas</p>'
                + numbered_diff(x["diff"], by_line))
     general = [cm for cm in comments if not cm.get("line")]
     if general:
         out.append('<h3>Comentarios sobre la propuesta</h3><ul class="filas comentarios">'
-                   + "".join(comment_html(cm, action, h, can_write) for cm in general) + "</ul>")
+                   + "".join(comment_html(cm, action, h, can_write, can_write) for cm in general) + "</ul>")
     if can_write:
         opts = '<option value="">Toda la propuesta</option>' + "".join(
             f'<option value="{i}">Línea {i}: {_e(text[:60]) or "(vacía)"}</option>'
@@ -217,8 +253,8 @@ def proposal_body(x: dict, p: dict, action: str, h: str) -> str:
                    f'<label>Sobre qué<select name="line">{opts}</select></label>'
                    '<label>Comentario<textarea name="body" rows="3" required placeholder="Ej.: este número es '
                    'de 2024"></textarea></label><label>Texto que pondrías en esa línea (opcional)'
-                   '<textarea name="suggestion" rows="2"></textarea></label><small>Si dejás un texto, la persona '
-                   'que verifica al agente lo aplica con un clic.</small><button class="sec">Comentar</button>'
+                   '<textarea name="suggestion" rows="2"></textarea></label><small>Si dejás un texto, lo aplicás '
+                   'vos con un clic o lo aplica la persona que verifica al agente.</small><button class="sec">Comentar</button>'
                    '</form></details>')
     if x["status"] == "reviewed" and p["status"] not in ("published", "cancelled"):
         out.append(f'<section class="pila" id="decidir"><h2>Tu decisión</h2>'
@@ -295,7 +331,7 @@ def register_doc_pages(app: FastAPI, P, *, base: str, session, page, hidden, log
                 by_section.setdefault(cm["section_key"], []).append(cm)
             for x in P.project_proposals(actor, project_id):
                 if x["status"] in ("open", "reviewed") and x["document_id"] == doc_id:
-                    open_props.setdefault(x["section_key"], []).append(x)
+                    open_props.setdefault(x["section_key"], []).append({**x, "_base": base})
         editable = v["is_head"] and p["status"] not in ("published", "cancelled")
         rev = v["revision"]
         blame = P.document_blame(actor, doc_id, rev["number"]) if v["kind"] == "markdown" else {}
@@ -320,12 +356,14 @@ def register_doc_pages(app: FastAPI, P, *, base: str, session, page, hidden, log
         elif p["status"] in ("published", "cancelled"):
             parts.append('<p class="nota">El proyecto está cerrado. Para seguir trabajando este documento, '
                          'empezá una edición nueva desde la página del proyecto.</p>')
+        approvals = P.section_approvals(doc_id) if v["kind"] == "markdown" else {}
         for s in v["sections"]:
             kind, label = SECTION_SELLO.get(s.get("status", "draft"), SECTION_SELLO["draft"])
             body = (tabla(s["body"]) if v["kind"] == "csv"
                     else parrafos(s["body"], blame.get(s["key"]), url(project_id, doc_id, "?v=")))
             block = (f'<section class="pila doc-sec" id="s-{_e(s["key"])}"><div class="fila"><h2>{_e(s["title"])}'
-                     f'</h2>{ui.sello(kind, label) if v["kind"] == "markdown" else ""}</div>{body}')
+                     f'</h2>{ui.sello(kind, label) if v["kind"] == "markdown" else ""}'
+                     f'{approvals_line(approvals.get(s["key"]), s.get("status"))}</div>{body}')
             if editable and v["kind"] == "markdown":
                 approved = s.get("status") == "approved"
                 block += (f'<form class="fila" method="post" action="{action}">{h}<input type="hidden" '
@@ -337,6 +375,10 @@ def register_doc_pages(app: FastAPI, P, *, base: str, session, page, hidden, log
                           + f'</span><button class="sec btn-chico">'
                           f'{"Volver a borrador" if approved else "Dar por aprobada"}</button></form>')
             props = open_props.get(s["key"], [])
+            waiting = [x for x in props if x["status"] == "reviewed"]
+            if waiting and editable and v["is_head"]:
+                block += decide_here(waiting[0], project_id, h)
+                props = [x for x in props if x["id"] != waiting[0]["id"]]
             if props:
                 block += ('<p class="nota">' + ("Hay una propuesta abierta" if len(props) == 1 else
                                                 f"Hay {len(props)} propuestas abiertas") + ' para esta sección: ' +
@@ -488,6 +530,12 @@ def register_doc_pages(app: FastAPI, P, *, base: str, session, page, hidden, log
                                         int(line) if line else None, form.get("suggestion") or None,
                                         form.get("reply_to") or None)
                 notice = "Listo: dejaste el comentario."
+            elif action == "apply_suggestion":
+                cid = form.get("comment_id", "")
+                if not any(c["id"] == cid for c in x["comments"]):
+                    raise NotFound("suggestion not found")
+                await run_in_threadpool(P.ngo_apply_suggestion, actor, cid)
+                notice = "Listo: aplicaste tu sugerencia. Le avisamos a la persona que verifica al agente."
             elif action == "resolve":
                 cid = form.get("comment_id", "")
                 if not any(c["id"] == cid for c in x["comments"]):
@@ -504,6 +552,8 @@ def register_doc_pages(app: FastAPI, P, *, base: str, session, page, hidden, log
             return proposal_screen(actor, csrf, project_id, proposal_id, "Línea inválida.", 400)
         except DomainError as exc:
             return proposal_screen(actor, csrf, project_id, proposal_id, error_es(exc.message), exc.status)
+        if form.get("back") == "doc":  # decided from the document itself (#134): stay there
+            return doc_page(actor, csrf, project_id, x["document_id"], None, notice)
         return proposal_screen(actor, csrf, project_id, proposal_id, notice)
 
     @app.post(f"{base}/projects/{{project_id}}/docs/{{doc_id}}", include_in_schema=False)
