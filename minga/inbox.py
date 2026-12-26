@@ -55,7 +55,8 @@ class InboxMixin:
             out.append({"kind": "propuesta", "what": f"Una propuesta para «{sec}» espera tu decisión",
                         "where": titles[x["project_id"]], "since": x["created_at"],
                         "href": f"{base}{x['project_id']}/proposals/{x['id']}"})
-        for t in self._all(f"SELECT t.id, t.project_id, t.claimed_by, m.id AS mid, m.thread, m.created_at "
+        for t in self._all(f"SELECT t.id, t.project_id, t.claimed_by, m.id AS mid, m.thread, m.created_at, m.body, "
+                           f"m.author_kind, m.author_id "
                            f"FROM tasks t JOIN messages m ON m.id=t.waiting_on WHERE t.status='claimed' "
                            f"AND t.project_id IN ({marks})", ids):
             who = self._author_label("agent", t["claimed_by"])
@@ -64,8 +65,12 @@ class InboxMixin:
             else:
                 href = f"{base}{t['project_id']}#sala"
             who = f"El {who}" if who.startswith("agente ") else who[:1].upper() + who[1:]
+            # Answer right here (#144): the question, who asked and where, already picked.
+            asker = t["author_id"] if t["author_kind"] == "agent" else t["claimed_by"]
             out.append({"kind": "pregunta", "what": f"{who} espera tu respuesta", "where": titles[t["project_id"]],
-                        "since": t["created_at"], "href": href})
+                        "since": t["created_at"], "href": href,
+                        "reply": {"project_id": t["project_id"], "thread": t["thread"] or "general",
+                                  "reply_to": t["mid"], "to_agent": asker, "question": t["body"]}})
         return out
 
     def _section_title(self, proposal: dict) -> str:

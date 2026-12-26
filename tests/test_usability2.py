@@ -157,3 +157,33 @@ def test_slots_are_set_in_my_agents_up_to_three(world):
     # with free room, Instinct takes it straight away
     text = lucia.get("/approve/tareas").text
     assert "La toma Instinct" in text
+
+
+# ------------------------------------------------------------ #144 answer in one step
+def test_ngo_answers_a_question_from_te_toca(world):
+    from tests.test_web_approval import _csrf
+    p = world.p
+    logins = seed(p)["logins"]
+    norma = _as(p, logins, "Red Vecinal Las Acacias", area="ONG")
+    home = norma.get("/ngo").text
+    assert "¿Nombro a los comercios que donaron" in home and "Tu respuesta" in home
+    q = p._one("SELECT m.id, m.author_id, m.project_id, m.thread FROM tasks t JOIN messages m ON m.id=t.waiting_on "
+               "WHERE t.status='claimed'")
+    r = norma.post(f"/ngo/projects/{q['project_id']}", data={
+        "csrf": _csrf(home), "action": "message", "back": "home", "thread": q["thread"], "reply_to": q["id"],
+        "to_agent": q["author_id"], "body": "Sí, nombralos."})
+    assert r.url.path == "/ngo" and "le mandamos tu respuesta al agente" in r.text
+    assert "¿Nombro a los comercios que donaron" not in r.text  # nothing waits any more
+    ans = p._one("SELECT kind, to_agent_id FROM messages WHERE reply_to=?", (q["id"],))
+    assert ans["kind"] == "answer" and ans["to_agent_id"] == q["author_id"]
+
+
+def test_room_picks_the_agent_that_asked(world):
+    p = world.p
+    logins = seed(p)["logins"]
+    norma = _as(p, logins, "Red Vecinal Las Acacias", area="ONG")
+    q = p._one("SELECT m.author_id, m.project_id, m.thread FROM tasks t JOIN messages m ON m.id=t.waiting_on "
+               "WHERE t.status='claimed'")
+    from urllib.parse import quote
+    page = norma.get(f"/ngo/projects/{q['project_id']}/sala?hilo={quote(q['thread'], safe='')}").text
+    assert f'<option value="{q["author_id"]}" selected>' in page

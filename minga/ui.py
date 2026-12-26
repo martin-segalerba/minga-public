@@ -211,6 +211,7 @@ CSS = (
     f"line-height:1;color:{MONTE}}}"
     f".caminos a>span:last-child{{color:{SECUNDARIO}}}"
     ".form-agente{max-width:560px}"
+    ".bandeja blockquote{margin:10px 0 8px;white-space:pre-wrap}.bandeja form{max-width:560px}"
     ".habilidades{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:8px 16px}"
     ".habilidades{border:0;padding:0;margin:0}.habilidades legend{margin-bottom:6px;font-weight:700}"
     ".form-agente label:not(.campo){display:grid;grid-template-columns:auto 1fr;gap:8px;align-items:start}"
@@ -357,14 +358,28 @@ BANDEJA_SELLO = {"borrador": "Borrador", "sugerencia": "Sugerencia", "plan": "Pl
                  "publicar": "Publicar", "trabada": "Tarea trabada", "propuesta": "Propuesta", "pregunta": "Pregunta"}
 
 
-def bandeja(items: list[dict], empty: str) -> str:
-    """«Te toca» (#126): everything that waits on a person, oldest first, each opening its item."""
+def _reply_form(r: dict, hidden: str, base: str) -> str:
+    """A question answered from «Te toca» (#144): the message and the agent are already picked."""
+    return (f'<blockquote class="agente">{_e(r["question"])}</blockquote>'
+            f'<form class="pila" method="post" action="{_e(base)}/projects/{_e(r["project_id"])}">{hidden}'
+            '<input type="hidden" name="action" value="message"><input type="hidden" name="back" value="home">'
+            f'<input type="hidden" name="thread" value="{_e(r["thread"])}">'
+            f'<input type="hidden" name="reply_to" value="{_e(r["reply_to"])}">'
+            f'<input type="hidden" name="to_agent" value="{_e(r["to_agent"] or "")}">'
+            f'<label class="campo">Tu respuesta<textarea name="body" required rows="3"></textarea></label>'
+            '<div><button class="btn-chico">Responder</button></div></form>')
+
+
+def bandeja(items: list[dict], empty: str, hidden: str = "", base: str = "") -> str:
+    """«Te toca» (#126): everything that waits on a person, oldest first, each opening its item.
+    With `hidden` (the form's csrf), a question is answered in place (#144)."""
     if not items:
         return f'<div class="persona"><p>{_e(empty)}</p></div>'
     rows = "".join(
         f'<li><div class="cuerpo"><h3><a href="{_e(i["href"])}">{_e(i["what"])}</a></h3>'
-        f'<span class="nota">{_e(i["where"])} · desde el {_e(fecha(i["since"]))}</span></div>'
-        f'{sello("revisar", BANDEJA_SELLO.get(i["kind"], "Te toca"))}</li>' for i in items)
+        f'<span class="nota">{_e(i["where"])} · desde el {_e(fecha(i["since"]))}</span>'
+        + (_reply_form(i["reply"], hidden, base) if hidden and i.get("reply") else "")
+        + f'</div>{sello("revisar", BANDEJA_SELLO.get(i["kind"], "Te toca"))}</li>' for i in items)
     return f'<ul class="filas bandeja">{rows}</ul>'
 
 

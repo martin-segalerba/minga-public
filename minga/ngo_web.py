@@ -185,7 +185,7 @@ def register_ngo_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = 
             props = P.proposals_waiting(actor)
             answers = P.tasks_waiting_answer(actor)
             items = P.inbox(actor)  # what waits on the NGO, item by item (#126)
-            head = (ui.seccion("01", "Te toca") + ui.bandeja(items, "Nada espera tu decisión ahora.")
+            head = (ui.seccion("01", "Te toca") + ui.bandeja(items, "Nada espera tu decisión ahora.", hidden(csrf), BASE)
                     + ui.seccion("02", "Tus proyectos"))
             rows = []
             for p in reversed(projects):
@@ -204,7 +204,9 @@ def register_ngo_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = 
                             f'{ui.sello(kind, label)}</li>')
             lst = head + f'<ul class="filas">{"".join(rows)}</ul>'
         new = f'<p><a class="btn" href="{BASE}/new">Nuevo pedido <span aria-hidden="true">→</span></a></p>'
-        return page(actor, csrf, "Proyectos de tu organización", lst + new + warn, current="home")
+        done = ('<p class="ok" role="status">Listo: le mandamos tu respuesta al agente.</p>'
+                if request.query_params.get("respondido") else "")
+        return page(actor, csrf, "Proyectos de tu organización", done + lst + new + warn, current="home")
 
     @app.post(f"{BASE}/login", include_in_schema=False)
     async def login(request: Request):
@@ -629,8 +631,11 @@ def register_ngo_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = 
                         + "</select></label>")
         para = ""
         if agents:
+            # The agent that waits on the answer is already picked (#144).
+            asker = next((m["author_id"] for m in messages if m["id"] in waiting and m["author_kind"] == "agent"), "")
             para = ('<label class="campo">Para<select name="to_agent"><option value="">Todos los agentes</option>'
-                    + "".join(f'<option value="{_e(a["id"])}">{_e(a["label"])}</option>' for a in agents)
+                    + "".join(f'<option value="{_e(a["id"])}"{" selected" if a["id"] == asker else ""}>'
+                              f'{_e(a["label"])}</option>' for a in agents)
                     + "</select></label>")
         return (('<ul class="filas">' + "".join(rows) + "</ul>" if rows else
                  '<p class="nota">Todavía no hay mensajes.</p>')
@@ -779,6 +784,8 @@ def register_ngo_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = 
                     form.get("body", ""), None,
                     form.get("reply_to") or None, thread=form.get("thread") or None,
                     to_agent=form.get("to_agent") or None))
+                if form.get("back") == "home":  # answered from «Te toca» (#144)
+                    return RedirectResponse(f"{BASE}?respondido=1", status_code=303)
                 if form.get("thread") not in (None, "", "general"):
                     return RedirectResponse(f'{BASE}/projects/{quote(project_id)}/sala?hilo={quote(form["thread"])}&ok=1',
                                             status_code=303)
