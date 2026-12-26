@@ -23,6 +23,7 @@ from . import security, ui
 from .agents_web import agents_summary, register_agents_web
 from .paste_web import register_paste_web
 from .causes_web import causes_summary, register_causes_web
+from .tasks_web import first_steps_html, register_tasks_web
 from .certificate_web import register_certificate_web
 from .labels import habilidad, plural, titulo_tarea
 from .errors import DomainError
@@ -408,6 +409,7 @@ def register_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = True
     def top(actor, csrf, current: str = "") -> str:
         n = len(P.inbox(actor))
         items = [(f"Te toca{f' ({n})' if n else ''}", "/approve", current == "home"),
+                 ("Tareas", "/approve/tareas", current == "tareas"),
                  ("Mi perfil", "/approve/perfil", current in ("perfil", "2fa")),
                  ("Mis agentes", "/approve/agentes", current == "agentes")]
         who = f'<span class="quien">{_e(P.web_me(actor)["name"])}</span>'
@@ -428,8 +430,9 @@ def register_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = True
         lst = head + ui.bandeja(items, "Nada espera tu decisión. Cuando tu agente termine algo, aparece acá.")
         done = ('<p class="ok" role="status">Listo: aplicaste la sugerencia en la propuesta.</p>'
                 if request.query_params.get("aplicada") else "")
+        steps = P.first_steps(actor)
         return page(actor, csrf, "Te toca",
-                    done + lst + suggestions_block(P.volunteer_suggestions(actor), csrf), current="home")
+                    done + (first_steps_html(steps) if steps else "") + lst + suggestions_block(P.volunteer_suggestions(actor), csrf), current="home")
 
     @app.post("/approve/sugerencias/{comment_id}", include_in_schema=False)
     async def apply_suggestion(comment_id: str, request: Request):
@@ -462,6 +465,8 @@ def register_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = True
     register_paste_web(app, P, session=session, page=page, form_reader=_form, check_csrf=check_csrf,
                        login_page=_login_page)
     register_causes_web(app, P, session=session, page=page, form_reader=_form, check_csrf=check_csrf,
+                        login_page=_login_page)
+    register_tasks_web(app, P, session=session, page=page, form_reader=_form, check_csrf=check_csrf,
                         login_page=_login_page)
     register_certificate_web(app, P, session=session, page=page, public_page=_page, form_reader=_form,
                              check_csrf=check_csrf, login_page=_login_page)

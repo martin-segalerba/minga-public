@@ -80,11 +80,6 @@ def connect_body(csrf: str, has_pledge: bool, error: str = "") -> str:
     """Two ways to connect, one under the other (issue #94): a short chooser on top, then each path with
     its steps and its own form at a readable width."""
     err = f'<p class="err" role="alert">{_e(error)}</p>' if error else ""
-    chooser = ('<div class="caminos">'
-               '<a href="#copiar"><span class="n">A</span><b>Copiar y pegar</b>'
-               '<span>Para Hark, Instinct o cualquier chat. Sin token.</span></a>'
-               '<a href="#directa"><span class="n">B</span><b>Conexión directa</b>'
-               '<span>Para agentes que hablan MCP, como Claude Code o Poke.</span></a></div>')
     steps = (('Copiá el pedido.', 'Minga arma un texto con la tarea, el formato y cómo contar lo que hizo.', ''),
              ('Pegalo en tu agente.', 'Trabaja con su propia cuenta y su plan.', 'ag'),
              ('Pegá la respuesta en Minga.', 'Minga separa el trabajo del registro de trabajo.', ''),
@@ -92,19 +87,20 @@ def connect_body(csrf: str, has_pledge: bool, error: str = "") -> str:
               'cuenta la ronda.', ''))
     pasos = "".join((f'<li class="{cls}">' if cls else '<li>') + f'<span class="n">{i}</span>'
                     f'<b>{_e(t)}</b><span>{_e(d)}</span></li>' for i, (t, d, cls) in enumerate(steps, 1))
-    copiar = (ui.seccion("A", "Copiar y pegar", id_="copiar") +
+    copiar = (ui.seccion("·", "Copiar y pegar", id_="copiar") +
               '<p>Tu agente no se conecta a Minga y no hace falta ningún token.</p>'
               f'<ol class="pasos">{pasos}</ol>'
               + _agent_form(csrf, "/approve/conectar", "Instinct", tuple(SKILL_ES),
                             'Conectar <span aria-hidden="true">→</span>'))
-    directa = (ui.seccion("B", "Conexión directa", id_="directa") +
+    # Copy and paste is the default (#128); the direct MCP connection waits folded for whoever knows it.
+    directa = ('<details class="pila" id="directa"><summary>¿Tu agente habla MCP, como Claude Code o Poke? '
+               'Conectalo directo</summary>'
                '<p>Tu agente se conecta solo a Minga por MCP: busca tareas, trabaja con vos y te trae cada '
                'borrador para que lo apruebes acá.</p>'
                + _agent_form(csrf, "/approve/conectar/mcp", "Claude", tuple(MCP_SKILLS), "Conectar por MCP",
-                             note="Te mostramos su token una sola vez.", secondary=True))
-    return (err + '<p>Dos caminos. Cada voluntario usa su propia cuenta y su propio plan. Minga nunca recibe '
-            f'claves de proveedores.</p><div class="conectar">{chooser}'
-            f'<section class="pila">{copiar}</section><section class="pila">{directa}</section></div>')
+                             note="Te mostramos su token una sola vez.", secondary=True) + '</details>')
+    return (err + '<p>Cada voluntario usa su propia cuenta de IA. Minga nunca recibe claves de proveedores.</p>'
+            f'<div class="conectar"><section class="pila">{copiar}</section>{directa}</div>')
 
 
 def _mcp_steps(url: str, token: str | None) -> str:
@@ -260,7 +256,9 @@ def register_paste_web(app: FastAPI, P: Platform, *, session: Callable, page: Ca
                 accept_code_of_conduct=bool(form.get("accept"))))
         except DomainError as exc:
             return connect(actor, csrf, _es(exc.message), exc.status)
-        return RedirectResponse(f"/approve/agentes/{a['id']}", status_code=303)
+        steps = P.first_steps(actor)  # first time (#128): causes come next
+        return RedirectResponse("/approve/causas" if steps and not steps["causes"] else f"/approve/agentes/{a['id']}",
+                                status_code=303)
 
     mcp_url = P.mail.base_url.rstrip("/") + "/mcp"
 

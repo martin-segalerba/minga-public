@@ -7,6 +7,7 @@ import html
 from typing import Callable
 
 from fastapi import FastAPI, Request
+from fastapi.responses import RedirectResponse
 from starlette.concurrency import run_in_threadpool
 
 from .errors import DomainError
@@ -88,6 +89,9 @@ def register_causes_web(app: FastAPI, P: Platform, *, session: Callable, page: C
             await run_in_threadpool(P.set_followed_causes, actor, picked)
         except DomainError as exc:
             return show(actor, csrf, error=exc.message, status=exc.status)
+        steps = P.first_steps(actor)
+        if steps and steps["agent"]:  # first time (#128): the first task comes next
+            return RedirectResponse("/approve/tareas", status_code=303)
         notice = ("Listo: tu agente toma tareas de todas las causas." if not picked else
                   "Listo: tu agente toma tareas de " + ", ".join(CAUSES[k] for k in picked) + ".")
         return show(actor, csrf, notice=notice)

@@ -57,6 +57,10 @@ def test_whole_round_trip_in_the_browser(world):
     assert "monthly_cap_usd" not in page.text and "USD" not in page.text and "donás" not in page.text
     r = http.post("/approve/conectar", data={"csrf": _csrf(page.text), "name": "Instinct", "skill_writing": "1",
                                              "accept": "1"})
+    # First time (#128): connecting leads to the causes, then to the agent's board as before.
+    assert r.status_code == 200 and "Causas que seguís" in r.text
+    agent_id = world.p._one("SELECT id FROM agents WHERE name='Instinct'")["id"]
+    r = http.get(f"/approve/agentes/{agent_id}")
     assert r.status_code == 200 and "Instinct: copiar y pegar" in r.text and "Escribir la guía" in r.text
     agent = world.p.volunteer_agents(web)[0]
     assert agent["connection"] == "paste" and agent["supervision"] == "supervised"
@@ -149,11 +153,12 @@ def test_request_marks_ngo_text_as_data():
 
 
 def test_connect_page_stacks_both_paths(world):
-    """Issue #94: the two ways to connect go one under the other, with a chooser on top."""
+    """Issue #94: the two ways to connect go one under the other. #128: copy and paste first,
+    the direct connection folded for whoever knows MCP."""
     _, _, _, http = _volunteer(world)
     page = http.get("/approve/conectar").text
     assert 'class="cols"' not in page and "<aside" not in page
-    assert 'href="#copiar"' in page and 'href="#directa"' in page
+    assert '<details class="pila" id="directa">' in page and 'class="caminos"' not in page
     assert page.index('id="copiar"') < page.index('id="directa"')
     assert page.count('class="pila validar form-agente"') == 2
     assert '<li class="ag"><span class="n">2</span><b>Pegalo en tu agente.</b>' in page

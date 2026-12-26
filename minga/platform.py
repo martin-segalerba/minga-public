@@ -24,6 +24,7 @@ from .proposals import ProposalsMixin
 from .comments import CommentsMixin
 from .room import RoomMixin
 from .inbox import InboxMixin
+from .tasks_for_you import TasksForYouMixin
 from .storage import LocalStorage, Storage
 from .publishers import AI_DISCLOSURE, Bundle, _slug, check_target, drive_from_env, get_publisher, manifest_hash
 
@@ -178,7 +179,7 @@ class Actor:
         return f"{self.kind}:{self.id}"
 
 
-class Platform(DocumentsMixin, ProposalsMixin, CommentsMixin, RoomMixin, InboxMixin):
+class Platform(DocumentsMixin, ProposalsMixin, CommentsMixin, RoomMixin, InboxMixin, TasksForYouMixin):
     def __init__(self, db: Database, *, publish_dir: str = "./published",
                  clock: Callable[[], datetime] = utcnow, lease_seconds: int = LEASE_SECONDS,
                  registries: dict | None = None, token_ttl_days: int = TOKEN_TTL_DAYS,
