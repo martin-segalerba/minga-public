@@ -1457,6 +1457,10 @@ class Platform(DocumentsMixin, ProposalsMixin, CommentsMixin, RoomMixin, InboxMi
             return self._all("SELECT * FROM projects WHERE org_id=? ORDER BY created_at", (actor.org_id,))
         return self._all("SELECT * FROM projects ORDER BY created_at")
 
+    def project_tasks(self, project_id: str) -> list[dict]:
+        """Every task of a project, reviews included, oldest first (#140)."""
+        return self._all("SELECT * FROM tasks WHERE project_id=? ORDER BY created_at, rowid", (project_id,))
+
     def _insert_task(self, c, *, project_id, kind, title, instructions, skills=None, depends_on=None,
                      reviews_task_id=None, reviews_submission_id=None,
                      excluded_operators=None, status=None) -> str:

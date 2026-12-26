@@ -22,6 +22,7 @@ from fastapi.responses import RedirectResponse, Response
 from starlette.concurrency import run_in_threadpool
 
 from . import filescan, security, templates, ui
+from . import waiting as espera
 from .doc_web import (activity_section, documents_section, documents_side, proposals_section, register_doc_pages,
                       when)
 from .labels import habilidad, titulo_tarea
@@ -189,12 +190,17 @@ def register_ngo_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = 
             rows = []
             for p in reversed(projects):
                 kind, label = STATUS_SELLO.get(p["status"], ("borrador", p["status"]))
+                text = STATUS.get(p["status"], p["status"])
+                # Say when nobody is working (#140) instead of «Los agentes están trabajando».
+                stuck = espera.project_state(p["status"], P.project_tasks(p["id"]))
+                if stuck:
+                    kind, label, text = stuck
                 if p["status"] == "in_progress" and props.get(p["id"]):
                     kind, label = "revisar", "Te toca: propuestas"
                 elif p["status"] == "in_progress" and answers.get(p["id"]):
                     kind, label = "revisar", "Te toca: responder"
                 rows.append(f'<li><div class="cuerpo"><h3><a href="{BASE}/projects/{_e(p["id"])}">{_e(p["title"])}'
-                            f'</a></h3><span class="nota">{_e(STATUS.get(p["status"], p["status"]))}</span></div>'
+                            f'</a></h3><span class="nota">{_e(text)}</span></div>'
                             f'{ui.sello(kind, label)}</li>')
             lst = head + f'<ul class="filas">{"".join(rows)}</ul>'
         new = f'<p><a class="btn" href="{BASE}/new">Nuevo pedido <span aria-hidden="true">→</span></a></p>'
@@ -368,8 +374,12 @@ def register_ngo_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = 
         target = p["publish_target"].get("kind", "filesystem")
         st = p["status"]
         kind, label = STATUS_SELLO.get(st, ("borrador", st))
+        text = STATUS.get(st, st)
+        stuck = espera.project_state(st, p["tasks"])
+        if stuck:
+            kind, label, text = stuck
         kicker = (f'<div class="fila">{ui.sello(kind, label)}<span class="nota">'
-                  f'{_e(STATUS.get(st, st))}</span></div>')
+                  f'{_e(text)}</span></div>')
         top_parts = [notice_html(notice), _faja(st)]
         escalated = [t for t in p["tasks"] if t["status"] == "escalated"]
         waiting = [x for x in P.project_proposals(actor, p["id"]) if x["status"] == "reviewed"] \
@@ -425,7 +435,8 @@ def register_ngo_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = 
         tasks = [t for t in p["tasks"] if t["kind"] != "review"]  # the agents' own reviews stay inside (#132)
         if tasks:
             main.append(ui.capa(f"{next(n):02d}", "Tareas", '<ul class="filas">' + "".join(
-                task_item(t, action_url, h) for t in tasks) + "</ul>", id_="tareas", open_=bool(escalated),
+                task_item(t, action_url, h, p["tasks"]) for t in tasks) + "</ul>", id_="tareas",
+                open_=bool(escalated or stuck),
                 count=f"{sum(t['status'] == 'accepted' for t in tasks)} de {len(tasks)} terminadas"))
         if pubs:
             main.append(ui.capa(f"{next(n):02d}", "Publicaciones", '<ul class="filas">' + "".join(
@@ -464,8 +475,10 @@ def register_ngo_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = 
                 f'{"".join(f"<section class=pila>{x}</section>" for x in side)}</aside></div>')
         return page(actor, csrf, p["title"], body, status, current="home", wide=True, kicker=kicker)
 
-    def task_item(t: dict, action_url: str, h: str) -> str:
-        line = (f'<li><div class="cuerpo"><span>{_e(titulo_tarea(t["title"]))}</span></div>'
+    def task_item(t: dict, action_url: str, h: str, all_tasks: list[dict] | None = None) -> str:
+        wait = espera.task_wait(t, all_tasks or [t])
+        note = f'<span class="nota">{_e(wait[:1].upper() + wait[1:])}</span>' if wait else ""
+        line = (f'<li><div class="cuerpo"><span>{_e(titulo_tarea(t["title"]))}</span>{note}</div>'
                 f'{ui.sello(TASK_SELLO.get(t["status"], "borrador"), TASK_STATUS.get(t["status"], t["status"]))}')
         if t["status"] == "escalated":
             tid = _e(t["id"])

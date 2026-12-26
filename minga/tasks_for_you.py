@@ -6,6 +6,7 @@ agents can take it, and the volunteer takes it from the list.
 """
 from __future__ import annotations
 
+from . import waiting
 from .errors import Conflict
 
 
@@ -29,10 +30,13 @@ class TasksForYouMixin:
                 row = out.setdefault(t["id"], {
                     "id": t["id"], "title": t["title"], "kind": t["kind"], "project_id": t["project_id"],
                     "project_title": project["title"], "organization": org["name"], "cause": project["cause"],
-                    "created_at": t["created_at"], "can": [], "busy": []})
+                    "created_at": t["created_at"], "waiting_since": t.get("updated_at") or t["created_at"],
+                    "stale": waiting.stale(t.get("updated_at") or t["created_at"], self.clock()),
+                    "can": [], "busy": []})
                 row["can" if why is None else "busy"].append(
                     {"id": a["id"], "name": a["name"], "connection": a["connection"]})
-        tasks = sorted(out.values(), key=lambda x: (not x["can"], x["created_at"]))
+        # What can be taken now first; inside each group, what nobody took for days (#140).
+        tasks = sorted(out.values(), key=lambda x: (not x["can"], not x["stale"], x["created_at"]))
         return {"tasks": tasks, "agents": len(agents)}
 
     def take_task(self, actor, task_id: str, agent_id: str | None = None) -> dict:

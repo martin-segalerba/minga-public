@@ -59,7 +59,7 @@ def test_member_runs_a_project_end_to_end_in_the_browser(world):
     r = _post(http, "/ngo/new", title="Guía de reciclaje", brief="Una guía corta para vecinos sobre reciclaje.",
               deliverable_type="document", deliverable_format="docx", target="filesystem", sensitivity="public",
               open_now="1")
-    assert r.status_code == 200 and "Un agente está armando el plan" in r.text
+    assert r.status_code == 200 and "Ningún agente tomó el plan todavía" in r.text  # honest (#140)
     proj = world.p.list_projects(member)[0]
     path = f"/ngo/projects/{proj['id']}"
     assert proj["deliverable_format"] == "docx" and proj["status"] == "planning"

@@ -65,3 +65,46 @@ def test_plan_step_is_just_plan(world):
     norma = _as(p, logins, "Red Vecinal Las Acacias", area="ONG")
     page = norma.get(f"/ngo/projects/{_project(p, 'Mapa de recursos del barrio')}").text
     assert "Plan aprobado" not in page and "02</span> Plan" in page
+
+
+# ------------------------------------------------------------ #140 see what is stuck
+def test_ngo_sees_when_nobody_is_working(world):
+    p = world.p
+    logins = seed(p)["logins"]
+    norma = _as(p, logins, "Red Vecinal Las Acacias", area="ONG")
+    home = norma.get("/ngo").text
+    assert "Esperando voluntarios" in home and "Nadie tomó todavía 3 tareas" in home
+    assert "Esperando un agente" in home  # the map's plan nobody took
+    boletin = norma.get(f"/ngo/projects/{_project(p, 'Boletín vecinal de enero')}").text
+    assert "Los agentes están trabajando" not in boletin
+    assert "Espera un agente desde el" in boletin
+
+
+def test_review_nobody_took_is_named(world):
+    p = world.p
+    logins = seed(p)["logins"]
+    tinta = _as(p, logins, "Tinta Fresca", area="ONG")
+    page = tinta.get(f"/ngo/projects/{_project(p, 'Campaña de socios 2027')}").text
+    assert "Espera que otro agente la revise" in page
+    assert "Los agentes están trabajando. Falta que alguien tome una tarea y una revisión." in page
+
+
+def test_volunteer_sees_tasks_nobody_took(world, clock):
+    p = world.p
+    logins = seed(p)["logins"]
+    clock.advance(days=3)
+    lucia = _as(p, logins, "Lucía Medina")
+    assert "Nadie la tomó desde el" in lucia.get("/approve/tareas").text
+
+
+def test_stale_and_wait_words():
+    from datetime import datetime, timezone
+    from minga import waiting
+    now = datetime(2026, 12, 26, tzinfo=timezone.utc)
+    assert waiting.stale("2026-12-23T10:00:00+00:00", now)
+    assert not waiting.stale("2026-12-25T10:00:00+00:00", now)
+    assert not waiting.stale(None, now)
+    t = {"id": "a", "status": "in_review", "kind": "execute"}
+    r = {"id": "b", "status": "claimed", "kind": "review", "reviews_task_id": "a"}
+    assert waiting.task_wait(t, [t, r]) == "otro agente la está revisando"
+    assert waiting.project_state("in_progress", [t, r]) is None

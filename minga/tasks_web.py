@@ -55,11 +55,13 @@ def tasks_body(board: dict, csrf: str, notice: str = "", error: str = "") -> str
                    '</a></p></div>')
         return "".join(out)
     out.append('<p class="nota">Tareas abiertas de las causas que seguís y para lo que saben hacer tus agentes. '
-               'Las que alguno puede tomar ahora van primero.</p>')
+               'Las que alguno puede tomar ahora van primero, y entre ellas las que nadie tomó hace días.</p>')
     rows = []
     for t in board["tasks"]:
         meta = (f'{_e(t["organization"])} · {_e(t["project_title"])} · {_e(KIND_ES.get(t["kind"], "Tarea"))}'
                 + (f' · {_e(CAUSES[t["cause"]])}' if t.get("cause") in CAUSES else ""))
+        if t.get("stale"):
+            meta += f' · <strong>Nadie la tomó desde el {_e(ui.fecha(t["waiting_since"]))}</strong>'
         paste = [a for a in t["can"] if a["connection"] == "paste"]
         direct = [a for a in t["can"] if a["connection"] != "paste"]
         if paste:
