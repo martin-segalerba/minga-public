@@ -116,20 +116,34 @@ MAIL_MODES = {"each": "Un mail por cada cosa que te toca", "daily": "Un resumen 
 
 
 def mail_section(P: Platform, actor, csrf: str, base: str) -> str:
-    """How the inbox reaches this person by mail (#126), on the account page."""
+    """How the inbox reaches this person by mail (#126), on its own page (#148).
+    An address that was never confirmed gets a code right here."""
     me = P._get("principals", actor.id)
     mode = P.mail_mode(actor)
-    if mode == "off" and not (me.get("email") and me.get("email_confirmed_at")):
-        body = '<p class="nota">Tu cuenta no tiene un mail confirmado, así que no te llegan avisos.</p>'
+    h = f'<input type="hidden" name="csrf" value="{_e(csrf)}">'
+    if not me.get("email"):
+        body = '<p class="nota">Tu cuenta no tiene mail, así que no te llegan avisos. Escribinos para sumarlo.</p>'
+    elif me["notify_email"] == "pending":
+        body = (f'<p class="nota">Te mandamos un código de 6 números a {_e(me["email"])}. Escribilo acá para '
+                'empezar a recibir avisos.</p>'
+                f'<form class="fila" method="post" action="{base}/avisos">{h}<input type="hidden" name="action" '
+                'value="confirm"><label class="campo">Código<input name="code" required inputmode="numeric" '
+                'autocomplete="one-time-code" maxlength="7"></label><button>Confirmar</button></form>'
+                f'<form method="post" action="{base}/avisos">{h}<input type="hidden" name="action" value="send">'
+                '<button class="sec btn-chico">Mandame otro código</button></form>')
+    elif mode == "off" and not me.get("email_confirmed_at"):
+        body = (f'<p class="nota">Todavía no confirmaste {_e(me["email"])}, así que no te llegan avisos.</p>'
+                f'<form method="post" action="{base}/avisos">{h}<input type="hidden" name="action" value="send">'
+                '<button>Mandame un código</button></form>')
     else:
         opts = "".join(f'<label><input type="radio" name="mode" value="{k}"{" checked" if k == mode else ""}> '
                        f'{_e(v)}</label>' for k, v in MAIL_MODES.items())
         body = (f'<p class="nota">Te avisamos a {_e(me["email"])} cuando algo te toca, con un link que lo abre.</p>'
-                f'<form class="pila" method="post" action="{base}/2fa"><input type="hidden" name="csrf" '
-                f'value="{_e(csrf)}"><input type="hidden" name="action" value="mail"><fieldset class="pila">'
+                f'<form class="pila" method="post" action="{base}/avisos">{h}<input type="hidden" name="action" '
+                'value="mail"><fieldset class="pila">'
                 f'<legend>Avisos por mail</legend>{opts}</fieldset><div><button class="sec">Guardar</button></div>'
                 '</form>')
-    return f'<section class="pila" id="avisos"><h2>Avisos por mail</h2>{body}</section>'
+    return f'<section class="pila" id="avisos">{body}</section>'
 
 
 def factor_page(P: Platform, actor, csrf, base: str, notice: str = "", status: int = 200,
@@ -141,8 +155,8 @@ def factor_page(P: Platform, actor, csrf, base: str, notice: str = "", status: i
            if notice else "")
 
     def _page(title, body, status=200):
-        return _base_page(title, body + mail_section(P, actor, csrf, base), status,
-                          top=top(actor, csrf) if top else None)
+        return _base_page(title, body + f'<p><a href="{base}/avisos">Elegir cómo te llegan los avisos por mail</a></p>',
+                          status, top=top(actor, csrf) if top else None)
     keep = ("fuera de la computadora donde corre tu agente" if base == "/approve"
             else "fuera de la computadora que usás para Minga")
     if codes:
@@ -217,17 +231,59 @@ def register_second_factor(app: FastAPI, P: Platform, base: str, session, cookie
                 res = await run_in_threadpool(P.web_totp_confirm, actor, form.get("code", ""),
                                               request.cookies.get(cookie, ""))
                 return fp(P, actor, csrf, base, codes=res["recovery_codes"])
-            if action == "mail":
-                mode = await run_in_threadpool(P.set_mail_mode, actor, form.get("mode", ""))
-                return fp(P, actor, csrf, base, "Listo: " + {"each": "te llega un mail por cada cosa.",
-                                                             "daily": "te llega un resumen por día.",
-                                                             "off": "no te llegan más avisos."}[mode])
             if action == "disable":
                 await run_in_threadpool(P.web_totp_disable, actor, form.get("code", ""))
                 return fp(P, actor, csrf, base, "Listo: el segundo factor quedó desactivado.")
         except DomainError as exc:
             return fp(P, actor, csrf, base, exc.message, exc.status)
         return fp(P, actor, csrf, base, "Acción desconocida.", 400)
+
+
+MAIL_ERRORS = {"this code is no longer valid; ask for a new one": "Ese código ya no sirve. Pedí uno nuevo.",
+               "wrong code": "Ese código no es correcto.",
+               "too many confirmation codes today; try again tomorrow": "Ya pediste muchos códigos hoy. Probá mañana.",
+               "there is no pending confirmation; turn email on first": "Pedí un código primero."}
+
+
+def register_mail_page(app: FastAPI, P: Platform, base: str, session, top=None):
+    """«Avisos por mail» (#148): its own page, out of the second factor's."""
+
+    def show(actor, csrf, notice: str = "", status: int = 200):
+        msg = (f'<p class="{"ok" if notice.startswith("Listo") else "warn"}" role="status">{_e(notice)}</p>'
+               if notice else "")
+        return _base_page("Avisos por mail", msg + mail_section(P, actor, csrf, base), status,
+                          top=top(actor, csrf) if top else None)
+
+    @app.get(f"{base}/avisos", include_in_schema=False)
+    def avisos(request: Request):
+        s = session(request)
+        return show(*s) if s else RedirectResponse(base, status_code=303)
+
+    @app.post(f"{base}/avisos", include_in_schema=False)
+    async def avisos_post(request: Request):
+        s = session(request)
+        if not s:
+            return RedirectResponse(base, status_code=303)
+        actor, csrf = s
+        form = await _form(request)
+        if not security.constant_eq(form.get("csrf", ""), csrf):
+            return show(actor, csrf, "El formulario venció. Probá de nuevo.", 403)
+        action = form.get("action", "")
+        try:
+            if action == "mail":
+                mode = await run_in_threadpool(P.set_mail_mode, actor, form.get("mode", ""))
+                return show(actor, csrf, "Listo: " + {"each": "te llega un mail por cada cosa.",
+                                                      "daily": "te llega un resumen por día.",
+                                                      "off": "no te llegan más avisos."}[mode])
+            if action == "send":
+                await run_in_threadpool(P.set_email_notifications, actor, True)
+                return show(actor, csrf, "Te mandamos el código.")
+            if action == "confirm":
+                await run_in_threadpool(P.confirm_email_notifications, actor, form.get("code", "").replace(" ", ""))
+                return show(actor, csrf, "Listo: ya te llegan avisos por mail.")
+        except DomainError as exc:
+            return show(actor, csrf, MAIL_ERRORS.get(exc.message, exc.message), exc.status)
+        return show(actor, csrf, "Acción desconocida.", 400)
 
 
 def _veces(n: int, una: str, varias: str) -> str:
@@ -352,7 +408,7 @@ def profile_body(prof: dict) -> str:
               + ui.dato("Voluntario desde", ui.mes(prof["since"]))
               + ui.dato("Segundo factor", "Activado" if prof["second_factor"] else "Sin activar")
               + ("" if prof["second_factor"] else '<p><a href="/approve/2fa">Activar el segundo factor</a></p>')
-              + '<p><a href="/approve/2fa#avisos">Elegir cómo te llegan los avisos</a></p>')
+              + '<p><a href="/approve/avisos">Elegir cómo te llegan los avisos</a></p>')
     parts.append(f'<div class="cols"><div class="principal"><section class="pila">{tareas}</section>'
                  f'<section class="pila">{"".join(habilidades)}</section></div>'
                  f'<aside class="pila" aria-label="Tu cuenta">{cuenta}</aside></div>')
@@ -496,6 +552,7 @@ def register_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = True
 
     register_second_factor(app, P, "/approve", session, COOKIE,
                            top=lambda actor, csrf: top(actor, csrf, "2fa"))
+    register_mail_page(app, P, "/approve", session, top=lambda actor, csrf: top(actor, csrf, "perfil"))
 
     def detail(actor, csrf, request_id: str, notice: str = "", status: int = 200) -> Response:
         try:

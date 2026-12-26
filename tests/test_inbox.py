@@ -121,9 +121,10 @@ def test_account_page_switches_the_mail_mode(world):
     lucia = next(v for v in res["logins"] if v["name"] == "Lucía Medina")
     v = TestClient(create_app(p, cookie_secure=False))
     v.post("/approve/login", data={"login": lucia["login"], "password": lucia["password"], "code": ""})
-    page = v.get("/approve/2fa").text
+    page = v.get("/approve/avisos").text  # its own page (#148)
     assert 'id="avisos"' in page and 'value="each" checked' in page
     csrf = re.search(r'name="csrf" value="([^"]+)"', page).group(1)
-    done = v.post("/approve/2fa", data={"csrf": csrf, "action": "mail", "mode": "daily"}).text
+    done = v.post("/approve/avisos", data={"csrf": csrf, "action": "mail", "mode": "daily"}).text
     assert "Listo: te llega un resumen por día." in done and 'value="daily" checked' in done
-    assert "/approve/2fa#avisos" in v.get("/approve/perfil").text
+    assert "/approve/avisos" in v.get("/approve/perfil").text
+    assert "/approve/avisos" in v.get("/approve/2fa").text

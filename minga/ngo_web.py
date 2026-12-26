@@ -28,7 +28,8 @@ from .doc_web import (activity_section, documents_section, documents_side, propo
 from .labels import habilidad, titulo_tarea
 from .errors import DomainError
 from .platform import CAUSES, Platform
-from .web import _e, _form, _page, client_ip, login_error_es, register_second_factor, work_record_html
+from .web import (_e, _form, _page, client_ip, login_error_es, register_mail_page, register_second_factor,
+                  work_record_html)
 
 COOKIE = "minga_ngo"
 BASE = "/ngo"
@@ -233,6 +234,8 @@ def register_ngo_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = 
 
     register_second_factor(app, P, BASE, session, COOKIE,
                            top=lambda actor, csrf: top(csrf, "2fa", P.web_me(actor)["name"], actor))
+    register_mail_page(app, P, BASE, session,
+                       top=lambda actor, csrf: top(csrf, "2fa", P.web_me(actor)["name"], actor))
 
     # ------------------------------------------------------------ new project
     def new_form(actor, csrf, error: str = "", values: dict | None = None, status: int = 200):

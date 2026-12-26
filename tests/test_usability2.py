@@ -210,3 +210,24 @@ def test_pending_ngo_drafts_then_opens_once_verified(world):
     assert p._one("SELECT COUNT(*) n FROM notifications WHERE event='org_verified' AND principal_id=?",
                   (member.id,))["n"] == 1
     assert "Pedir el plan" in http.get(f"/ngo/projects/{proj['id']}").text
+
+
+# ------------------------------------------------------------ #148 mail notices in their place
+def test_mail_notices_have_their_own_page_and_confirm_there(world):
+    import re
+    from tests.test_web_approval import _csrf
+    p = world.p
+    logins = seed(p)["logins"]
+    lucia = _as(p, logins, "Lucía Medina")
+    assert 'href="/approve/avisos"' in lucia.get("/approve/perfil").text
+    page = lucia.get("/approve/avisos").text
+    assert "Todavía no confirmaste lucia.medina@example.org" in page
+    r = lucia.post("/approve/avisos", data={"csrf": _csrf(page), "action": "send"})
+    assert "Te mandamos el código" in r.text and 'name="code"' in r.text
+    body = p._one("SELECT body FROM notifications WHERE to_addr='lucia.medina@example.org' "
+                  "AND event='confirm_email' ORDER BY created_at DESC")["body"]
+    code = re.search(r"\b(\d{6})\b", body).group(1)
+    r = lucia.post("/approve/avisos", data={"csrf": _csrf(r.text), "action": "confirm", "code": code})
+    assert "Listo: ya te llegan avisos por mail." in r.text and 'value="each" checked' in r.text
+    # the second factor's page no longer carries the mail settings
+    assert 'name="mode"' not in lucia.get("/approve/2fa").text
