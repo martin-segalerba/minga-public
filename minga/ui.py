@@ -73,6 +73,11 @@ CSS = (
     f".seccion{{display:flex;align-items:baseline;gap:14px;border-top:3px solid {TIERRA};padding-top:12px}}"
     f".seccion .n{{font-size:13px;font-weight:700;font-variant-numeric:tabular-nums;color:{SECUNDARIO}}}"
     ".seccion.chica h2{font-size:20px}"
+    # Folded layers of the project page (#132): the heading is the switch.
+    ".capa>summary{cursor:pointer;list-style:none}.capa>summary::-webkit-details-marker{display:none}"
+    f".capa>summary h2::after{{content:' +';color:{SECUNDARIO};font-weight:400}}"
+    f".capa[open]>summary h2::after{{content:' \\2212'}}"
+    f".capa>summary .cuenta{{font-size:14px;color:{SECUNDARIO};font-weight:400}}"
     # Buttons and the plain <button> the older forms use.
     "button,.btn{font:700 15px Inter,sans-serif;border-radius:0;padding:10px 18px;min-height:46px;cursor:pointer;"
     "display:inline-flex;align-items:center;justify-content:center;gap:6px;text-decoration:none;"
@@ -319,6 +324,16 @@ def seccion(num: str, title: str, small: bool = False, id_: str = "") -> str:
     ident = f' id="{_e(id_)}"' if id_ else ""
     return (f'<div class="seccion{" chica" if small else ""}"{ident}><span class="n">{_e(num)}</span>'
             f'<h2>{_e(title)}</h2></div>')
+
+
+def capa(num: str, title: str, body: str, *, id_: str = "", open_: bool = False, small: bool = False,
+         count: str = "") -> str:
+    """A folded section (#132): what the NGO doesn't need every time, one click away."""
+    ident = f' id="{_e(id_)}"' if id_ else ""
+    extra = f' <span class="cuenta">{_e(count)}</span>' if count else ""
+    return (f'<details class="capa pila"{ident}{" open" if open_ else ""}><summary class="seccion'
+            f'{" chica" if small else ""}"><span class="n">{_e(num)}</span><h2>{_e(title)}</h2>{extra}</summary>'
+            f'{body}</details>')
 
 
 def dato(key: str, value: str) -> str:

@@ -556,8 +556,8 @@ def register_doc_pages(app: FastAPI, P, *, base: str, session, page, hidden, log
         return doc_page(actor, csrf, project_id, doc_id, None, notice)
 
 
-def documents_section(P, actor, p: dict, base: str, h: str) -> str:
-    """The project page's block: its documents and what happened lately."""
+def documents_section(P, actor, p: dict, base: str, h: str, with_events: bool = True) -> str:
+    """The project page's block: its documents and, unless the page shows it apart (#132), what happened lately."""
     docs = P.project_documents(actor, p["id"])
     if not docs:
         return ""
@@ -570,12 +570,22 @@ def documents_section(P, actor, p: dict, base: str, h: str) -> str:
                      f'{_e(d["title"])}</a><span class="nota">{_e(what)} · versión {head.get("number", 1)}, '
                      f'{_e(when(head.get("created_at", "")))} por {_e(head.get("author_label", ""))}</span></div></li>')
     out = f'<ul class="filas">{"".join(items)}</ul>'
-    events = P.project_timeline(actor, p["id"])[:8]
+    events = P.project_timeline(actor, p["id"])[:8] if with_events else []
     if events:
         out += ('<h3>Últimas 24 horas</h3><ul class="filas">' + "".join(
             f'<li><div class="cuerpo"><span>{_e(e["what"])}</span><span class="nota">{_e(when(e["at"]))}'
             f'{" · " + _e(e["who"]) if e["who"] else ""}</span></div></li>' for e in events) + "</ul>")
     return out
+
+
+def activity_section(P, actor, p: dict) -> tuple[str, int]:
+    """What happened in the last 24 hours, with names (#132), for a folded layer."""
+    events = P.project_timeline(actor, p["id"])[:12]
+    if not events:
+        return "", 0
+    return ('<ul class="filas">' + "".join(
+        f'<li><div class="cuerpo"><span>{_e(e["what"])}</span><span class="nota">{_e(when(e["at"]))}'
+        f'{" · " + _e(e["who"]) if e["who"] else ""}</span></div></li>' for e in events) + "</ul>"), len(events)
 
 
 def proposals_section(P, actor, p: dict, base: str) -> str:

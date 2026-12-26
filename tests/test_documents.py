@@ -94,7 +94,7 @@ def test_timeline_shows_what_happened_lately(world, clock):
     world.p.edit_section(member, doc["id"], "finanzas", "nuevo")
     events = world.p.project_timeline(member, proj["id"])
     assert [e["what"] for e in events] == ["Versión 2 de «Informe 2026»: Editó «Finanzas»"]
-    assert any(e["what"] == "Se creó el pedido" for e in world.p.project_timeline(member, proj["id"], hours=48))
+    assert any(e["what"].endswith(" creó el pedido") for e in world.p.project_timeline(member, proj["id"], hours=48))
 
 
 def test_published_documents_live_on_as_a_new_edition(world):

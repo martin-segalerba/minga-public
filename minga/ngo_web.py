@@ -22,7 +22,8 @@ from fastapi.responses import RedirectResponse, Response
 from starlette.concurrency import run_in_threadpool
 
 from . import filescan, security, templates, ui
-from .doc_web import documents_section, documents_side, proposals_section, register_doc_pages, when
+from .doc_web import (activity_section, documents_section, documents_side, proposals_section, register_doc_pages,
+                      when)
 from .labels import habilidad, titulo_tarea
 from .errors import DomainError
 from .platform import CAUSES, Platform
@@ -406,30 +407,46 @@ def register_ngo_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = 
             d = delivery_section(actor, p, action_url, h)
             if d:
                 main.append(ui.seccion(f"{next(n):02d}", "Entrega", id_="entrega") + d)
-        docs = documents_section(P, actor, p, BASE, h)
+        # By layers (#132): what the NGO acts on stays open; the inner workings fold.
+        docs = documents_section(P, actor, p, BASE, h, with_events=False)
         if docs:
             main.append(ui.seccion(f"{next(n):02d}", "Documento", id_="documento") + docs)
         props = proposals_section(P, actor, p, BASE)
         if props:
             main.append(ui.seccion(f"{next(n):02d}", "Propuestas", id_="propuestas") + props)
-        tasks = p["tasks"]
-        if tasks:
-            main.append(ui.seccion(f"{next(n):02d}", "Tareas", id_="tareas") +
-                        '<ul class="filas">' + "".join(task_item(t, action_url, h) for t in tasks) + "</ul>")
         main.append(ui.seccion(f"{next(n):02d}", "Sala", id_="sala") + room_summary(room, pid, action_url, h))
+        activity, n_events = activity_section(P, actor, p)
+        if activity:
+            main.append(ui.capa(f"{next(n):02d}", "Qué pasó", activity, id_="actividad",
+                                count=f"{n_events} en las últimas 24 horas"))
+        tasks = [t for t in p["tasks"] if t["kind"] != "review"]  # the agents' own reviews stay inside (#132)
+        if tasks:
+            main.append(ui.capa(f"{next(n):02d}", "Tareas", '<ul class="filas">' + "".join(
+                task_item(t, action_url, h) for t in tasks) + "</ul>", id_="tareas", open_=bool(escalated),
+                count=f"{sum(t['status'] == 'accepted' for t in tasks)} de {len(tasks)} terminadas"))
         if pubs:
-            main.append(ui.seccion(f"{next(n):02d}", "Publicaciones") + '<ul class="filas">' + "".join(
+            main.append(ui.capa(f"{next(n):02d}", "Publicaciones", '<ul class="filas">' + "".join(
                 f'<li><div class="cuerpo"><span>{_e(TARGETS.get(x["target"], x["target"]))}</span>'
                 f'{_publication_where(x, project_id)}</div>'
                 f'<span class="nota">{_e(when(x["created_at"]))}</span></li>' for x in pubs)
-                + "</ul>")
+                + "</ul>", count=str(len(pubs))))
+        cancel = ""
+        if st not in ("published", "cancelled"):
+            cancel = ('<details class="pila"><summary>Cancelar el proyecto</summary>'
+                      f'<form class="pila" method="post" action="{action_url}">{h}<input type="hidden" '
+                      'name="action" value="cancel"><label><input type="checkbox" name="confirm" value="1" '
+                      'required> Entiendo que se cancelan todas las tareas</label>'
+                      '<input name="reason" aria-label="Motivo" placeholder="Motivo (opcional)">'
+                      '<button class="peligro">Cancelar el proyecto</button></form></details>')
         side = [ui.seccion("·", "Pedido", small=True) +
                 ui.dato("Tipo", TYPES.get(p.get("deliverable_type"), p.get("deliverable_type") or "")) +
-                ui.dato("Formato", FORMAT_LABEL.get(p["deliverable_format"], p["deliverable_format"])) +
-                ui.dato("Destino", TARGETS.get(target, target)) +
-                f'<details><summary>Lo que pidieron</summary><pre>{_e(p["brief"])}</pre></details>']
+                ui.dato("Lo recibís", FORMAT_NGO.get(p["deliverable_format"], p["deliverable_format"])) +
+                ui.dato("Dónde", TARGETS_NGO.get(target, target)) +
+                f'<details><summary>Lo que pidieron</summary><pre>{_e(p["brief"])}</pre></details>' + cancel]
         if st not in ("published", "cancelled") or files:
-            side.append(files_section(files, action_url, h, pid, csrf, st not in ("published", "cancelled")))
+            side.append(ui.capa("·", "Archivos de contexto", files_section(
+                files, action_url, h, pid, csrf, st not in ("published", "cancelled"), heading=False),
+                id_="archivos", small=True, count=str(len(files)) if files else ""))
         extra = documents_side(p, action_url, h, bool(docs))
         if extra:
             side.append(extra)
@@ -438,13 +455,6 @@ def register_ngo_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = 
                         f'<form method="post" action="{action_url}">{h}<input type="hidden" name="action" '
                         'value="rotate_secret"><button class="sec">Generar un secreto nuevo</button></form>'
                         '<small>El secreto anterior deja de valer.</small>')
-        if st not in ("published", "cancelled"):
-            side.append('<details class="pila"><summary>Cancelar el proyecto</summary>'
-                        f'<form class="pila" method="post" action="{action_url}">{h}<input type="hidden" '
-                        'name="action" value="cancel"><label><input type="checkbox" name="confirm" value="1" '
-                        'required> Entiendo que se cancelan todas las tareas</label>'
-                        '<input name="reason" aria-label="Motivo" placeholder="Motivo (opcional)">'
-                        '<button class="peligro">Cancelar el proyecto</button></form></details>')
         body = ("".join(top_parts) +
                 f'<div class="cols"><div class="principal">{"".join(f"<section class=pila>{x}</section>" for x in main)}'
                 f'</div><aside aria-label="Datos del proyecto">'
@@ -512,7 +522,8 @@ def register_ngo_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = 
         opts = "".join(f'<option value="{_e(s["key"])}">{_e(s["title"])}</option>' for s in v["sections"])
         return f'<label class="campo">Sección<select name="section">{opts}</select></label>' if opts else ""
 
-    def files_section(files: list[dict], action_url: str, h: str, pid: str, csrf: str, can_add: bool) -> str:
+    def files_section(files: list[dict], action_url: str, h: str, pid: str, csrf: str, can_add: bool,
+                      heading: bool = True) -> str:
         rows = []
         for f in files:
             notes = []
@@ -548,7 +559,7 @@ def register_ngo_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = 
                     'accept=".pdf,.docx,.xlsx,.csv,.txt,.md,.json"><div><button class="sec">Subir</button></div>'
                     '</form><small>PDF, Word, Excel, CSV, TXT, MD o JSON, hasta 10 MB. Lo revisamos antes de que '
                     'lo vean los agentes, y ellos solo reciben el texto.</small>')
-        return (ui.seccion("·", "Archivos de contexto", small=True, id_="archivos")
+        return ((ui.seccion("·", "Archivos de contexto", small=True, id_="archivos") if heading else "")
                 + ('<ul class="filas">' + "".join(rows) + "</ul>" if rows else '<p class="nota">No hay archivos.</p>')
                 + form)
 

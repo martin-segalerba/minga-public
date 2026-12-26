@@ -21,6 +21,7 @@ from datetime import timedelta, timezone
 
 from . import security
 from .errors import Conflict, Invalid, NotFound
+from .labels import titulo_tarea
 
 MAX_SECTIONS = 40
 MAX_BODY = 50_000
@@ -398,14 +399,34 @@ class DocumentsMixin:
                            "document_id": r["doc_id"], "number": r["number"]})
         task_ids = [r[0] for r in self.db.conn.execute("SELECT id FROM tasks WHERE project_id=?", (project_id,))]
         marks = ",".join("?" * (len(task_ids) + 1))
+        tasks = {r["id"]: r for r in self.db.conn.execute("SELECT id, title, kind FROM tasks WHERE project_id=?",
+                                                              (project_id,))}
         for r in self.db.conn.execute(
-                f"SELECT ts, action, entity_id FROM audit_log WHERE entity_id IN ({marks}) AND ts>=? "
+                f"SELECT ts, actor, action, entity_id FROM audit_log WHERE entity_id IN ({marks}) AND ts>=? "
                 "ORDER BY seq DESC", (project_id, *task_ids, since)).fetchall():
-            what = TIMELINE_ACTIONS.get(r["action"])
+            what = self._timeline_line(r, tasks.get(r["entity_id"]))
             if what:
                 events.append({"at": r["ts"], "kind": "event", "who": "", "what": what})
         events.sort(key=lambda e: e["at"], reverse=True)
         return events
+
+    def _timeline_line(self, r, task: dict | None) -> str:
+        """One audited event, with who did it and on what (#132): «El agente de Tomás Ríos entregó …»."""
+        tpl = TIMELINE_ACTIONS.get(r["action"])
+        if not tpl:
+            return ""
+        kind, _, ident = (r["actor"] or "").partition(":")
+        if kind == "agent":
+            who = "El " + self._author_label("agent", ident)
+        elif kind in ("ngo_member", "volunteer", "admin"):
+            who = self._principal_name(ident) or "Alguien de la ONG"
+        else:
+            who = "Minga"
+        title = titulo_tarea(task["title"]) if task else ""
+        if task and task["kind"] == "review":
+            tpl = REVIEW_TIMELINE.get(r["action"], tpl)
+            title = re.sub(r"^(Revisión|Review):\s*", "", task["title"])
+        return tpl.format(who=who, task=title)
 
     def _iso_since(self, hours: int) -> str:
         return (self.clock() - timedelta(hours=hours)).astimezone(timezone.utc).isoformat(timespec="seconds")
@@ -504,16 +525,19 @@ class DocumentsMixin:
 
 # Project events worth showing on the timeline, in the NGO's words.
 TIMELINE_ACTIONS = {
-    "project.created": "Se creó el pedido",
-    "project.opened": "Se abrió el pedido a los agentes",
-    "plan.submitted": "Un agente propuso el plan",
-    "plan.approve": "Se aprobó el plan",
-    "task.claimed": "Un agente tomó una tarea",
-    "task.submitted": "Un agente entregó una tarea",
-    "review.approved": "Una revisión aprobó una entrega",
-    "review.changes_requested": "Una revisión pidió cambios",
+    "project.created": "{who} creó el pedido",
+    "project.opened": "{who} abrió el pedido a los agentes",
+    "plan.submitted": "{who} propuso el plan",
+    "plan.approve": "{who} aprobó el plan",
+    "task.claimed": "{who} tomó «{task}»",
+    "task.submitted": "{who} entregó «{task}»",
+    "review.approved": "{who} aprobó «{task}» en la revisión",
+    "review.changes_requested": "{who} pidió cambios en «{task}»",
     "project.awaiting_approval": "La entrega quedó lista para aprobar",
     "delivery.approve": "Se aprobó la entrega",
     "project.published": "Se publicó",
     "project.new_edition": "Empezó como edición nueva de otro pedido",
 }
+# A review task is the agents' own check of someone else's work (#132).
+REVIEW_TIMELINE = {"task.claimed": "{who} empezó a revisar «{task}»",
+                   "task.submitted": "{who} terminó de revisar «{task}»"}

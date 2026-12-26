@@ -105,8 +105,9 @@ def test_member_runs_a_project_end_to_end_in_the_browser(world):
     for text in (r.text, page):
         assert str(world.p.publish_dir) not in text
     assert f'href="{path}/file/final">Descargar' in page
-    # Task titles Minga builds are in Spanish (#103)
-    assert "Integrate:" not in page and "Review:" not in page and "Revisión:" in page
+    # Task titles Minga builds are in Spanish (#103); the agents' own reviews stay out of the list (#132)
+    assert "Integrate:" not in page and "Review:" not in page and "Revisión:" not in page
+    assert 'id="tareas"' in page and '<details class="capa pila" id="tareas"' in page
     # New projects work on a living document: no final assembly task (#108)
     assert "Entrega final:" not in page and "Propuestas" in page
     assert all(t["kind"] != "integrate" for t in world.p.project_view(proj["id"])["tasks"])
@@ -332,3 +333,22 @@ def test_new_request_shows_two_fields_and_folds_the_rest(world):
         ("docx", "internal", 1, "planning")
     plan = world.p._one("SELECT instructions FROM tasks WHERE project_id=? AND kind='plan'", (proj["id"],))
     assert "ask the NGO in the project room" in plan["instructions"]
+
+
+def test_project_page_by_layers_with_names_and_no_inner_reviews(world):
+    """#132: what the NGO acts on stays open; activity, tasks and files fold; activity has names."""
+    from minga.demo_data import WORKSPACE_MARKER, seed
+    res = seed(world.p)
+    x = next(v for v in res["logins"] if "Las Acacias" in v["name"])
+    http = TestClient(create_app(world.p, cookie_secure=False))
+    http.post("/ngo/login", data={"login": x["login"], "password": x["password"], "code": ""})
+    pid = world.p._one("SELECT id FROM projects WHERE title=?", (WORKSPACE_MARKER,))["id"]
+    page = http.get(f"/ngo/projects/{pid}").text
+    order = ['class="tetoca"', 'id="documento"', 'id="propuestas"', 'id="sala"', 'id="actividad"', 'id="tareas"']
+    assert [page.index(k) for k in order] == sorted(page.index(k) for k in order)
+    assert '<details class="capa pila" id="actividad">' in page and '<details class="capa pila" id="tareas">' in page
+    assert "El agente de Tomás Ríos entregó «Números del año»" in page and "Un agente tomó una tarea" not in page
+    assert "Revisión: Qué hicimos" not in page
+    aside = page[page.index("<aside"):]
+    assert aside.index("Lo que pidieron") < aside.index("Cancelar el proyecto") < aside.index('id="archivos"')
+    assert "Lo recibís" in aside and "Formato" not in aside

@@ -15,7 +15,7 @@ def test_member_edits_a_section_and_sees_the_history(world):
     member, proj, doc = _ws(world)
     http = _browser(world, member)
     page = http.get(f"/ngo/projects/{proj['id']}").text
-    assert "Documento" in page and f"/docs/{doc['id']}" in page and "Últimas 24 horas" in page
+    assert "Documento" in page and f"/docs/{doc['id']}" in page and "Qué pasó" in page
     path = f"/ngo/projects/{proj['id']}/docs/{doc['id']}"
     r = _post(http, path, action="edit_section", key="finanzas", body="Ingresos: 120.\n\n- alquiler\n- sueldos",
               message="Primeros números")

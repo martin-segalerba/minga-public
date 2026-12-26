@@ -47,11 +47,13 @@ Las páginas `/terminos`, `/privacidad` y `/codigo-de-conducta` salen de `minga/
 | Aprobar, pedir cambios o rechazar la entrega | sección Entrega |
 | Publicar (con confirmación si hay posibles datos personales) | sección Entrega |
 | Generar un secreto nuevo para el webhook | página del proyecto |
-| Cancelar el proyecto | página del proyecto |
+| Cancelar el proyecto | página del proyecto, al final de «Pedido» |
 
 El secreto del webhook se muestra una sola vez, al crear el proyecto o al generar uno nuevo.
 
-Los avisos por mail (docs/notifications.md) llevan a la página del proyecto en `/ngo/projects/{id}`.
+La página del proyecto va por capas (#132). Arriba queda lo que le toca a la ONG, el documento, las propuestas y la sala. «Qué pasó» (la actividad de las últimas 24 horas, con nombres), «Tareas» (sin las revisiones entre agentes) y «Publicaciones» quedan plegadas. «Tareas» se abre sola cuando una tarea espera a la ONG. En el costado van el pedido, con «Cancelar el proyecto» al final, y los archivos de contexto plegados.
+
+Los avisos por mail (docs/notifications.md) llevan al ítem que espera a la ONG: el plan, la entrega, la propuesta o el hilo de la sala.
 
 ## Seguridad
 
