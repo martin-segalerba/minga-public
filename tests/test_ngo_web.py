@@ -305,3 +305,30 @@ def test_escalated_task_puts_it_on_the_ngo(world):
     assert world.p.project_view(proj["id"])["status"] == "in_progress"
     assert _turn(page) == "Una tarea espera tu decisión"
     assert "espera a la ONG" in page
+
+
+def test_new_request_shows_two_fields_and_folds_the_rest(world):
+    """#130: title and what they need; the rest folded, with the NGO's words and safe defaults."""
+    member = _member(world)
+    http = _browser(world, member)
+    page = http.get("/ngo/new").text
+    head, folded = page.split("<summary>Más opciones</summary>")
+    assert 'name="title"' in head and 'name="brief"' in head and "Contanos qué necesitan" in head
+    assert 'name="deliverable_format"' not in head and 'name="sensitivity"' not in head
+    assert '<option value="docx" selected>Un archivo de Word</option>' in folded
+    assert '<option value="internal" selected>Es para adentro de la ONG</option>' in folded
+    assert 'name="require_human_verified" value="1" checked' in folded and "(Markdown)</option>" in folded
+    assert "Formato" not in page and "ID de la carpeta" not in page
+    # What a browser sends when the NGO only writes the title and what they need:
+    r = http.post("/ngo/new", data={"csrf": _csrf(page), "title": "Memoria anual",
+                                    "brief": "La memoria del año para leer en la asamblea.", "more": "1",
+                                    "deliverable_type": "document", "cause": "", "deliverable_format": "docx",
+                                    "target": "filesystem", "webhook_url": "", "folder_id": "",
+                                    "sensitivity": "internal", "require_human_verified": "1", "open_now": "1"})
+    assert r.status_code == 200
+    proj = world.p.list_projects(member)[0]
+    full = world.p._get("projects", proj["id"])
+    assert (full["deliverable_format"], full["sensitivity"], full["require_human_verified"], full["status"]) == \
+        ("docx", "internal", 1, "planning")
+    plan = world.p._one("SELECT instructions FROM tasks WHERE project_id=? AND kind='plan'", (proj["id"],))
+    assert "ask the NGO in the project room" in plan["instructions"]

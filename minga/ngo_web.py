@@ -76,6 +76,14 @@ FORMAT_LABEL = {
     "markdown": "Markdown", "text": "Texto plano", "html": "Página web (HTML)", "docx": "Word (.docx)",
     "google_doc": "Google Docs (en Drive)", "csv": "Planilla CSV", "json": "Datos JSON",
 }
+# The new request in the NGO's words (#130): what they get, not the file format's name.
+FORMAT_NGO = {"docx": "Un archivo de Word", "google_doc": "Un documento de Google Docs", "html": "Una página web",
+              "text": "Texto sin formato", "markdown": "Texto con formato simple (Markdown)",
+              "csv": "Una planilla", "json": "Datos para otro sistema (JSON)"}
+SENSITIVITY_NGO = {"internal": "Es para adentro de la ONG", "public": "Se puede mostrar a cualquiera",
+                   "personal_data": "Tiene datos personales"}
+TARGETS_NGO = {"filesystem": "Lo bajás desde Minga", "google_drive": "Lo subimos a una carpeta de tu Google Drive",
+               "webhook": "Lo mandamos a un sistema tuyo (webhook)"}
 TYPES = {"document": "Documento", "translation": "Traducción", "research": "Investigación",
          "dataset": "Datos", "code": "Código", "campaign": "Campaña", "other": "Otro"}
 SENSITIVITY = {"public": "Público", "internal": "Interno de la ONG", "personal_data": "Con datos personales"}
@@ -223,48 +231,57 @@ def register_ngo_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = 
             return page(actor, csrf, "Nuevo proyecto", '<p class="warn">Tu organización todavía no está verificada. '
                          'Vas a poder crear proyectos cuando un administrador la verifique.</p>', 403, current="new")
         checked = "" if v and not v.get("open_now") else " checked"
-        human = " checked" if v.get("require_human_verified") else ""
+        # Only people who check their agent's work, unless the NGO says otherwise (#130).
+        human = "" if v and not v.get("require_human_verified") else " checked"
         tpl_id = v.get("template", "")
         tpl = templates.TEMPLATES.get(tpl_id)
         if tpl:
             picker = (f'<div class="persona pila"><p>Plantilla: <strong>{_e(tpl["name"])}</strong>. Completá las '
                       f'preguntas del cuadro.</p><p><a href="{BASE}/new">Empezar sin plantilla</a></p>'
                       f'<input type="hidden" name="template" value="{_e(tpl_id)}"></div>')
-            open_label = "Abrir ahora con el plan de la plantilla"
+            open_label = "Que los agentes empiecen ya con el plan de la plantilla"
         else:
             links = "".join(f'<a class="btn btn-sec btn-chico" href="{BASE}/new?template={_e(k)}">{_e(t["name"])}</a>'
                             for k, t in templates.TEMPLATES.items())
-            picker = (f'<div class="pila"><p class="nota">Empezar desde una plantilla</p>'
+            picker = (f'<div class="pila"><p class="nota">¿Es algo de esto? Empezá con las preguntas armadas.</p>'
                       f'<div class="fila">{links}</div></div>')
-            open_label = "Pedir el plan a los agentes ahora"
+            open_label = "Que un agente arme el plan ya"
 
         def field(label: str, control: str, hint: str = "") -> str:
             return (f'<label class="campo">{label}{control}</label>'
                     + (f'<small style="margin-top:-8px">{hint}</small>' if hint else ""))
 
+        more_open = " open" if error and v.get("more") else ""
         body = (err + f'<form class="pila" method="post" action="{BASE}/new">{hidden(csrf)}' + picker +
-                ui.seccion("01", "Qué necesitan") +
-                field("Título", f'<input name="title" required maxlength="200" value="{_e(v.get("title"))}">') +
-                field("Contalo como se lo contarías a un voluntario",
-                      f'<textarea name="brief" required>{_e(v.get("brief"))}</textarea>') +
-                ("" if tpl else field("Tipo de trabajo",
+                field("Título", f'<input name="title" required maxlength="200" value="{_e(v.get("title"))}" '
+                                'placeholder="Por ejemplo: Memoria anual 2026">') +
+                field("Contanos qué necesitan",
+                      f'<textarea name="brief" required>{_e(v.get("brief"))}</textarea>',
+                      "Como se lo contarías a un voluntario. Si falta algo, el agente que arma el plan te pregunta "
+                      "en la sala.") +
+                f'<details class="pila"{more_open}><summary>Más opciones</summary>'
+                '<input type="hidden" name="more" value="1">'
+                '<p class="nota">Si no tocás nada: lo bajás en Word desde Minga, es para adentro de la ONG y '
+                'trabajan solo voluntarios que revisan lo que escribe su agente.</p>' +
+                ("" if tpl else field("Qué tipo de trabajo es",
                                       _select("deliverable_type", TYPES, v.get("deliverable_type", "document")))) +
-                field("Causa", _select("cause", {"": "Sin causa", **CAUSES}, v.get("cause") or ""),
-                      "Lo ven los voluntarios que siguen esa causa o que no eligieron ninguna. Sin causa, lo ve cualquiera.") +
-                ui.seccion("02", "Cómo lo reciben") +
-                field("Formato", _select("deliverable_format", FORMAT_LABEL, v.get("deliverable_format", "markdown"))) +
-                field("Destino", _select("target", TARGETS, v.get("target", "filesystem"))) +
-                field("URL del webhook (solo si elegiste webhook)",
+                field("Causa", _select("cause", {"": "Cualquier causa", **CAUSES}, v.get("cause") or ""),
+                      "Lo ven los voluntarios que siguen esa causa. Con «Cualquier causa», lo ve cualquiera.") +
+                field("Cómo lo vas a recibir", _select("deliverable_format", FORMAT_NGO,
+                                                       v.get("deliverable_format", "docx"))) +
+                field("Dónde lo recibís", _select("target", TARGETS_NGO, v.get("target", "filesystem"))) +
+                field("Dirección del sistema (solo si elegiste un sistema tuyo)",
                       f'<input name="webhook_url" value="{_e(v.get("webhook_url"))}" placeholder="https://">') +
-                field("ID de la carpeta de Drive (solo si elegiste Drive)",
-                      f'<input name="folder_id" value="{_e(v.get("folder_id"))}">') +
-                field("Qué tan sensible es", _select("sensitivity", SENSITIVITY, v.get("sensitivity", "public")),
-                      "Un proyecto interno o con datos personales solo se puede descargar en forma privada.") +
-                ui.seccion("03", "Quién trabaja") +
+                field("Carpeta de Drive (solo si elegiste Google Drive)",
+                      f'<input name="folder_id" value="{_e(v.get("folder_id"))}">',
+                      "Es la última parte de la dirección de la carpeta, después de /folders/.") +
+                field("¿Quién lo puede ver?", _select("sensitivity", SENSITIVITY_NGO, v.get("sensitivity", "internal")),
+                      "Si es para adentro o tiene datos personales, solo se baja desde Minga.") +
                 f'<label><input type="checkbox" name="require_human_verified" value="1"{human}> Que solo trabajen '
-                'voluntarios que revisan lo que produce su agente</label>'
+                'voluntarios que revisan lo que escribe su agente</label>'
                 f'<label><input type="checkbox" name="open_now" value="1"{checked}> {open_label}</label>'
-                '<div><button type="submit">Crear proyecto <span aria-hidden="true">→</span></button></div></form>')
+                '</details>'
+                '<div><button type="submit">Hacer el pedido <span aria-hidden="true">→</span></button></div></form>')
         return page(actor, csrf, "Nuevo proyecto", body, status, current="new")
 
     @app.get(f"{BASE}/new", include_in_schema=False)
@@ -302,15 +319,15 @@ def register_ngo_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = 
         if tpl_id in templates.TEMPLATES:
             if form.get("brief", "").replace("\r\n", "\n").strip() == templates.brief_scaffold(tpl_id).strip():
                 return new_form(actor, csrf, "Completá al menos una de las preguntas de la plantilla.", form, 400)
-        elif form.get("deliverable_type") not in TYPES:
+        elif form.get("deliverable_type", "document") not in TYPES:
             return new_form(actor, csrf, "Elegí un tipo de trabajo de la lista.", form, 400)
         if len(form.get("brief", "").strip()) < 20:
             return new_form(actor, csrf, "Contá un poco más qué necesitan (al menos 20 caracteres).", form, 400)
         common = dict(title=form.get("title", "").strip()[:200], brief=form.get("brief", "").strip(),
-                      cause=form.get("cause", "").strip() or None, sensitivity=form.get("sensitivity", "public"),
+                      cause=form.get("cause", "").strip() or None, sensitivity=form.get("sensitivity", "internal"),
                       publish_target=target,
                       require_human_verified=bool(form.get("require_human_verified")),
-                      deliverable_format=form.get("deliverable_format", "markdown"),
+                      deliverable_format=form.get("deliverable_format", "docx"),
                       workspace=True)  # every new project works on a living document (#108)
         try:
             if tpl_id in templates.TEMPLATES:
@@ -318,7 +335,7 @@ def register_ngo_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = 
                     actor, tpl_id, open_now=bool(form.get("open_now")), **common))
             else:
                 proj = await run_in_threadpool(lambda: P.create_project(
-                    actor, deliverable_type=form["deliverable_type"], **common))
+                    actor, deliverable_type=form.get("deliverable_type", "document"), **common))
                 if form.get("open_now"):
                     await run_in_threadpool(P.open_project, actor, proj["id"])
         except DomainError as exc:

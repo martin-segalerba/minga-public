@@ -1477,7 +1477,10 @@ class Platform(DocumentsMixin, ProposalsMixin, CommentsMixin, RoomMixin, InboxMi
             if mode == "planner":
                 self._insert_task(c, project_id=project_id, kind="plan",
                                   title=f"Plan: {p['title']}",
-                                  instructions="Break the project brief into tasks. " + PLAN_FORMAT)
+                                  instructions="Break the project brief into tasks. If the brief leaves out something that "
+                                               "changes the plan (who reads it, how long, the tone, a date), ask "
+                                               "the NGO in the project room and wait for the answer before you "
+                                               "submit the plan (#130). " + PLAN_FORMAT)
                 c.execute("UPDATE projects SET status='planning', updated_at=? WHERE id=?", (self.now(), project_id))
             elif mode == "manual":
                 plan = self._validate_plan({"tasks": tasks or []})
