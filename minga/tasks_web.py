@@ -18,6 +18,7 @@ _e = html.escape
 
 ERRORS_ES = {
     "none of your agents can take that task now": "Esa tarea ya no está disponible para tus agentes.",
+    "none of your agents can take one more task": "Tus agentes ya trabajan con 3 tareas a la vez.",
     "pick which agent takes it": "Elegí qué agente la toma.",
     "this agent connects by itself; it takes tasks from its own client":
         "Ese agente se conecta solo: toma las tareas desde su propio programa.",
@@ -75,11 +76,23 @@ def tasks_body(board: dict, csrf: str, notice: str = "", error: str = "") -> str
         elif direct:
             action = (f'<span class="nota">{_e(direct[0]["name"])} se conecta solo: la puede tomar la próxima vez '
                       'que busque tareas.</span>')
+        elif any(a["connection"] == "paste" and a["can_add"] for a in t["busy"]):
+            # One more at once (#142): the volunteer sets the pace, not the agent.
+            a = next(a for a in t["busy"] if a["connection"] == "paste" and a["can_add"])
+            n = a["slots"]
+            action = (f'<form class="fila" method="post" action="/approve/tareas"><input type="hidden" name="csrf" '
+                      f'value="{_e(csrf)}"><input type="hidden" name="task_id" value="{_e(t["id"])}">'
+                      f'<input type="hidden" name="agent_id" value="{_e(a["id"])}"><input type="hidden" name="more" '
+                      f'value="1"><span class="nota">{_e(a["name"])} ya tiene {"una" if n == 1 else n} en curso. '
+                      f'Si la tomás, trabaja con {n + 1} a la vez.</span>'
+                      '<button class="btn-chico">Tomarla igual</button></form>')
         else:
             busy = t["busy"][:2]
             names = " y ".join(a["name"] for a in busy)
             verb, end = ("ya tienen", "Cuando alguno termine") if len(busy) > 1 else ("ya tiene", "Cuando la termine")
-            action = f'<span class="nota">{_e(names)} {verb} una en curso. {end}, la puede tomar.</span>'
+            more = (' O dale más lugar en <a href="/approve/agentes">Tus agentes</a>.'
+                    if any(a.get("can_add") for a in busy) else "")
+            action = f'<span class="nota">{_e(names)} {verb} una en curso. {end}, la puede tomar.{more}</span>'
         rows.append(f'<li><div class="cuerpo"><h3>{_e(titulo_tarea(t["title"]))}</h3><span class="nota">{meta}</span>'
                     f'</div>{action}</li>')
     if rows:
@@ -115,7 +128,8 @@ def register_tasks_web(app: FastAPI, P: Platform, *, session: Callable, page: Ca
         if not check_csrf(form, csrf):
             return show(actor, csrf, error="El formulario venció. Probá de nuevo.", status=403)
         try:
-            res = await run_in_threadpool(P.take_task, actor, form.get("task_id", ""), form.get("agent_id") or None)
+            res = await run_in_threadpool(P.take_task, actor, form.get("task_id", ""), form.get("agent_id") or None,
+                                          form.get("more") == "1")
         except DomainError as exc:
             return show(actor, csrf, error=ERRORS_ES.get(exc.message, exc.message), status=exc.status)
         # Straight to the request to copy into the agent: that is the next step.

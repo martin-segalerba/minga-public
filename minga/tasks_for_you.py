@@ -9,6 +9,10 @@ from __future__ import annotations
 from . import waiting
 from .errors import Conflict
 
+# Tasks an agent may hold at once, as the volunteer sets it (#142).
+SLOTS_MAX = 3
+
+
 
 
 class TasksForYouMixin:
@@ -34,16 +38,31 @@ class TasksForYouMixin:
                     "stale": waiting.stale(t.get("updated_at") or t["created_at"], self.clock()),
                     "can": [], "busy": []})
                 row["can" if why is None else "busy"].append(
-                    {"id": a["id"], "name": a["name"], "connection": a["connection"]})
+                    {"id": a["id"], "name": a["name"], "connection": a["connection"],
+                     "slots": a["max_concurrent"], "can_add": a["max_concurrent"] < SLOTS_MAX})
         # What can be taken now first; inside each group, what nobody took for days (#140).
         tasks = sorted(out.values(), key=lambda x: (not x["can"], not x["stale"], x["created_at"]))
         return {"tasks": tasks, "agents": len(agents)}
 
-    def take_task(self, actor, task_id: str, agent_id: str | None = None) -> dict:
+    def take_task(self, actor, task_id: str, agent_id: str | None = None, more: bool = False) -> dict:
         """The volunteer takes a task for one of their copy and paste agents.
-        With a single agent that can take it, there is nothing to choose."""
+        With a single agent that can take it, there is nothing to choose.
+        With `more`, a busy agent takes one more task at once (#142), up to SLOTS_MAX."""
         board = self.tasks_for_volunteer(actor)
         t = next((x for x in board["tasks"] if x["id"] == task_id), None)
+        if t and not t["can"] and more:
+            busy = [a for a in t["busy"] if a["connection"] == "paste" and a["can_add"]
+                    and (not agent_id or a["id"] == agent_id)]
+            if not busy:
+                raise Conflict("none of your agents can take one more task")
+            a = busy[0]
+            self.set_agent_slots(actor, a["id"], a["slots"] + 1)
+            try:
+                self.paste_claim(actor, a["id"], task_id)
+            except Exception:
+                self.set_agent_slots(actor, a["id"], a["slots"])
+                raise
+            return {"agent_id": a["id"], "task_id": task_id, "slots": a["slots"] + 1}
         if not t or not t["can"]:
             raise Conflict("none of your agents can take that task now")
         paste = [a for a in t["can"] if a["connection"] == "paste"]

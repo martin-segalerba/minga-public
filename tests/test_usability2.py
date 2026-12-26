@@ -42,12 +42,16 @@ def test_landing_and_signup_words(world):
     assert "Explicanos qué necesitás" in http.get("/registro").text
 
 
-def test_busy_agents_in_plural(world):
-    p = world.p
-    logins = seed(p)["logins"]
-    lucia = _as(p, logins, "Lucía Medina")
-    text = lucia.get("/approve/tareas").text
-    assert "Instinct y Claude ya tienen una en curso. Cuando alguno termine" in text
+def test_busy_agents_in_plural():
+    from minga.tasks_web import tasks_body
+    busy = [{"id": "a", "name": "Instinct", "connection": "mcp", "slots": 1, "can_add": True},
+            {"id": "b", "name": "Claude", "connection": "mcp", "slots": 1, "can_add": True}]
+    board = {"agents": 2, "tasks": [{"id": "t", "title": "Agenda", "kind": "execute", "project_id": "p",
+                                     "project_title": "Boletín", "organization": "Red", "cause": None,
+                                     "created_at": "", "waiting_since": "", "stale": False,
+                                     "can": [], "busy": busy}]}
+    text = tasks_body(board, "x")
+    assert "Instinct y Claude ya tienen una en curso. Cuando alguno termine, la puede tomar." in text
 
 
 def test_review_says_the_format_in_words(world):
@@ -108,3 +112,48 @@ def test_stale_and_wait_words():
     r = {"id": "b", "status": "claimed", "kind": "review", "reviews_task_id": "a"}
     assert waiting.task_wait(t, [t, r]) == "otro agente la está revisando"
     assert waiting.project_state("in_progress", [t, r]) is None
+
+
+# ------------------------------------------------------------ #142 more than one at a time
+def test_busy_agent_takes_one_more(world):
+    from tests.test_web_approval import _csrf
+    p = world.p
+    logins = seed(p)["logins"]
+    lucia = _as(p, logins, "Lucía Medina")
+    page = lucia.get("/approve/tareas").text
+    assert "Tomarla igual" in page and "Si la tomás, trabaja con 2 a la vez" in page
+    task = p._one("SELECT id FROM tasks WHERE title='Agenda de actividades de enero'")["id"]
+    instinct = p._one("SELECT id FROM agents WHERE name='Instinct'")["id"]
+    r = lucia.post("/approve/tareas", data={"csrf": _csrf(page), "task_id": task, "agent_id": instinct,
+                                            "more": "1"})
+    assert r.url.path.endswith(f"/tareas/{task}")
+    a = p._one("SELECT max_concurrent FROM agents WHERE id=?", (instinct,))
+    assert a["max_concurrent"] == 2
+    assert p._one("SELECT claimed_by FROM tasks WHERE id=?", (task,))["claimed_by"] == instinct
+    # what it already had stays
+    assert p.db.conn.execute("SELECT COUNT(*) FROM tasks WHERE claimed_by=? AND status='claimed'",
+                             (instinct,)).fetchone()[0] == 2
+
+
+def test_slots_are_set_in_my_agents_up_to_three(world):
+    from minga.errors import Invalid
+    from minga.platform import Actor
+    from tests.test_web_approval import _csrf
+    p = world.p
+    logins = seed(p)["logins"]
+    lucia = _as(p, logins, "Lucía Medina")
+    page = lucia.get("/approve/agentes").text
+    assert "Tareas a la vez" in page
+    instinct = p._one("SELECT id, operator_id FROM agents WHERE name='Instinct'")
+    r = lucia.post("/approve/agentes", data={"csrf": _csrf(page), "agent_id": instinct["id"], "action": "slots",
+                                             "slots": "3"})
+    assert "Instinct trabaja con 3 tareas a la vez" in r.text
+    me = Actor(kind="volunteer", id=instinct["operator_id"], channel="web")
+    try:
+        p.set_agent_slots(me, instinct["id"], 4)
+        raise AssertionError("4 at once")
+    except Invalid:
+        pass
+    # with free room, Instinct takes it straight away
+    text = lucia.get("/approve/tareas").text
+    assert "La toma Instinct" in text

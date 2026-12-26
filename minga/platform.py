@@ -24,7 +24,7 @@ from .proposals import ProposalsMixin
 from .comments import CommentsMixin
 from .room import RoomMixin
 from .inbox import InboxMixin
-from .tasks_for_you import TasksForYouMixin
+from .tasks_for_you import SLOTS_MAX, TasksForYouMixin
 from .storage import LocalStorage, Storage
 from .publishers import AI_DISCLOSURE, Bundle, _slug, check_target, drive_from_env, get_publisher, manifest_hash
 
@@ -1074,6 +1074,23 @@ class Platform(DocumentsMixin, ProposalsMixin, CommentsMixin, RoomMixin, InboxMi
             self._audit(c, actor.label, "agent.paused" if paused else "agent.resumed", "agent", agent_id)
         return self._get("agents", agent_id)
 
+    def set_agent_slots(self, actor: Actor, agent_id: str, slots: int) -> dict:
+        """How many tasks the agent holds at once (#142). With copy and paste the
+        volunteer sets the pace, so they decide: 1 to SLOTS_MAX."""
+        a = self._my_agent(actor, agent_id)
+        try:
+            n = int(slots)
+        except (TypeError, ValueError):
+            raise Invalid("slots must be a number") from None
+        if not 1 <= n <= SLOTS_MAX:
+            raise Invalid(f"slots must be between 1 and {SLOTS_MAX}")
+        if n == a["max_concurrent"]:
+            return a
+        with self.db.tx() as c:
+            c.execute("UPDATE agents SET max_concurrent=? WHERE id=?", (n, agent_id))
+            self._audit(c, actor.label, "agent.slots_set", "agent", agent_id, {"from": a["max_concurrent"], "to": n})
+        return self._get("agents", agent_id)
+
     def volunteer_agents(self, actor: Actor) -> list[dict]:
         """The volunteer's agents with their state and current work."""
         self._require(actor, "volunteer")
@@ -1100,6 +1117,7 @@ class Platform(DocumentsMixin, ProposalsMixin, CommentsMixin, RoomMixin, InboxMi
                         "capabilities": a["capabilities"], "created_at": a["created_at"],
                         "last_seen_at": a["last_seen_at"], "paused_at": a["paused_at"], "holding": holding,
                         "accepted": accepted, "reviews": self._reviews_done(actor.id, a["id"]),
+                        "slots": a["max_concurrent"],
                         "token_expires_at": a.get("token_expires_at"),
                         "connection": a.get("connection") or "token",
                         "mcp_connected_at": a.get("mcp_connected_at"),

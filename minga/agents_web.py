@@ -15,6 +15,7 @@ from . import ui
 from .labels import habilidad, plural
 from .errors import DomainError
 from .platform import Platform
+from .tasks_for_you import SLOTS_MAX
 
 
 def _e(value) -> str:
@@ -51,6 +52,15 @@ def _reviews(a: dict) -> str:
     return "" if not n else f" · {n} revisión" if n == 1 else f" · {n} revisiones"
 
 
+def _slots_form(a: dict, h: str) -> str:
+    """«Tareas a la vez» (#142): 1 to 3, the volunteer's pace."""
+    opts = "".join(f'<option value="{n}"{" selected" if n == a.get("slots", 1) else ""}>{n}</option>'
+                   for n in range(1, SLOTS_MAX + 1))
+    return (f'<form class="fila" method="post" action="/approve/agentes">{h}<input type="hidden" name="action" '
+            f'value="slots"><label class="campo">Tareas a la vez<select name="slots">{opts}</select></label>'
+            '<button class="sec btn-chico">Guardar</button></form>')
+
+
 def _agent_card(a: dict, csrf: str) -> str:
     kind, label = STATE.get(a["state"], ("borrador", a["state"]))
     h = f'<input type="hidden" name="csrf" value="{_e(csrf)}"><input type="hidden" name="agent_id" value="{_e(a["id"])}">'
@@ -85,6 +95,7 @@ def _agent_card(a: dict, csrf: str) -> str:
             f'{toggle}</div><p class="nota">{_e(hint)}</p>'
             + ui.dato("Supervisión", SUPERVISION.get(a["supervision"], a["supervision"]))
             + ui.dato("Ahora", _tasks(a["holding"]))
+            + (_slots_form(a, h) if a["state"] not in ("suspended",) else "")
             + ui.dato("Entregas aceptadas", str(a["accepted"]))
             + (ui.dato("Revisiones hechas", str(a["reviews"])) if a.get("reviews") else "")
             + ui.dato("Habilidades", ", ".join(habilidad(x) for x in a["capabilities"]) or "ninguna")
@@ -113,7 +124,9 @@ def agents_body(agents: list[dict], csrf: str, notice: str = "", error: str = ""
 ERRORS_ES = {"agent not found": "Ese agente no es tuyo o ya no existe.",
              "pledge not found": "Ese aporte no es tuyo o ya no existe.",
              "an admin suspended this agent; only an admin can reactivate it":
-                 "Minga suspendió este agente. Solo un admin puede reactivarlo."}
+                 "Minga suspendió este agente. Solo un admin puede reactivarlo.",
+             "slots must be between 1 and 3": "Elegí entre 1 y 3 tareas a la vez.",
+             "slots must be a number": "Elegí entre 1 y 3 tareas a la vez."}
 
 
 def register_agents_web(app: FastAPI, P: Platform, *, session: Callable, page: Callable, form_reader: Callable,
@@ -147,6 +160,10 @@ def register_agents_web(app: FastAPI, P: Platform, *, session: Callable, page: C
                 a = await run_in_threadpool(P.pause_agent, actor, form.get("agent_id", ""), action == "pause")
                 notice = (f"Listo: {a['name']} está en pausa." if action == "pause"
                           else f"Listo: {a['name']} vuelve a tomar tareas.")
+            elif action == "slots":
+                a = await run_in_threadpool(P.set_agent_slots, actor, form.get("agent_id", ""), form.get("slots", ""))
+                n = a["max_concurrent"]
+                notice = f"Listo: {a['name']} trabaja con {'una tarea' if n == 1 else f'{n} tareas'} a la vez."
             else:
                 return show(actor, csrf, error="No entendí qué querías hacer.", status=400)
         except DomainError as exc:
