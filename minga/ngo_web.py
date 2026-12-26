@@ -239,9 +239,15 @@ def register_ngo_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = 
         v = values or {}
         err = f'<p class="err" role="alert">{_e(error)}</p>' if error else ""
         org = P.organization_status(actor.org_id)
-        if org != "verified":
-            return page(actor, csrf, "Nuevo proyecto", '<p class="warn">Tu organización todavía no está verificada. '
-                         'Vas a poder crear proyectos cuando un administrador la verifique.</p>', 403, current="new")
+        if org not in ("verified", "pending"):
+            return page(actor, csrf, "Nuevo proyecto", '<p class="warn">Tu organización no está verificada, así que '
+                         'no puede hacer pedidos. Escribinos si creés que es un error.</p>', 403, current="new")
+        # Pending (#146): the first request is drafted now and opens once the NGO is verified.
+        pending = ('<p class="nota" role="status">Estamos verificando tu organización. Armá el pedido ahora: queda '
+                   'guardado y lo abrís para los voluntarios cuando terminemos. Te avisamos por mail.</p>'
+                   if org == "pending" else "")
+        if org == "pending":
+            v = dict(v, open_now="")
         checked = "" if v and not v.get("open_now") else " checked"
         # Only people who check their agent's work, unless the NGO says otherwise (#130).
         human = "" if v and not v.get("require_human_verified") else " checked"
@@ -264,7 +270,9 @@ def register_ngo_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = 
                     + (f'<small style="margin-top:-8px">{hint}</small>' if hint else ""))
 
         more_open = " open" if error and v.get("more") else ""
-        body = (err + f'<form class="pila" method="post" action="{BASE}/new">{hidden(csrf)}' + picker +
+        welcome = ('<p class="ok" role="status">Listo, tu cuenta está activa. Contanos qué necesitan.</p>'
+                   if v.get("welcome") else "")
+        body = (welcome + err + pending + f'<form class="pila" method="post" action="{BASE}/new">{hidden(csrf)}' + picker +
                 field("Título", f'<input name="title" required maxlength="200" value="{_e(v.get("title"))}" '
                                 'placeholder="Por ejemplo: Memoria anual 2026">') +
                 field("Contanos qué necesitan",
@@ -291,19 +299,21 @@ def register_ngo_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = 
                       "Si es para adentro o tiene datos personales, solo se baja desde Minga.") +
                 f'<label><input type="checkbox" name="require_human_verified" value="1"{human}> Que solo trabajen '
                 'voluntarios que revisan lo que escribe su agente</label>'
-                f'<label><input type="checkbox" name="open_now" value="1"{checked}> {open_label}</label>'
-                '</details>'
+                + ("" if pending else
+                   f'<label><input type="checkbox" name="open_now" value="1"{checked}> {open_label}</label>')
+                + '</details>'
                 '<div><button type="submit">Hacer el pedido <span aria-hidden="true">→</span></button></div></form>')
         return page(actor, csrf, "Nuevo proyecto", body, status, current="new")
 
     @app.get(f"{BASE}/new", include_in_schema=False)
-    def new_project(request: Request, template: str = ""):
+    def new_project(request: Request, template: str = "", bienvenida: str = ""):
         s = session(request)
         if not s:
             return _login_page()
         tpl = templates.TEMPLATES.get(template)
         if not tpl:
-            return new_form(*s)
+            return new_form(*s, values={"welcome": "1", "open_now": "1", "require_human_verified": "1"}
+                            if bienvenida else None)
         return new_form(*s, values={"template": template, "title": tpl["name"], "open_now": "1",
                                     "brief": templates.brief_scaffold(template),
                                     "deliverable_type": tpl["deliverable_type"],
@@ -348,7 +358,7 @@ def register_ngo_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = 
             else:
                 proj = await run_in_threadpool(lambda: P.create_project(
                     actor, deliverable_type=form.get("deliverable_type", "document"), **common))
-                if form.get("open_now"):
+                if form.get("open_now") and P.organization_status(actor.org_id) == "verified":
                     await run_in_threadpool(P.open_project, actor, proj["id"])
         except DomainError as exc:
             return new_form(actor, csrf, exc.message, form, exc.status)
@@ -386,7 +396,8 @@ def register_ngo_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = 
         escalated = [t for t in p["tasks"] if t["status"] == "escalated"]
         waiting = [x for x in P.project_proposals(actor, p["id"]) if x["status"] == "reviewed"] \
             if p.get("workspace") else []
-        if st in TURN:
+        org_pending = P.organization_status(actor.org_id) == "pending"
+        if st in TURN and not (st == "draft" and org_pending):
             top_parts.append(ui.tetoca(*TURN[st]))
         elif waiting:
             top_parts.append(ui.tetoca("Una propuesta espera tu revisión" if len(waiting) == 1 else
@@ -402,7 +413,11 @@ def register_ngo_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = 
             top_parts.append(ui.tetoca("Una tarea espera tu decisión", "#tareas", "Ver la tarea"))
         n = iter(range(1, 20))
         main = []
-        if st == "draft":
+        if st == "draft" and org_pending:
+            main.append(ui.seccion(f"{next(n):02d}", "Abrir el pedido", id_="abrir") +
+                        '<p>Está guardado. Cuando verifiquemos tu organización te avisamos por mail y lo abrís '
+                        'desde acá: un agente arma el plan y te lo muestra antes de empezar.</p>')
+        elif st == "draft":
             main.append(ui.seccion(f"{next(n):02d}", "Abrir el pedido", id_="abrir") +
                         '<p>Los agentes todavía no lo ven. Cuando lo abras, uno arma un plan y te lo muestra '
                         'antes de empezar.</p>'

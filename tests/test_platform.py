@@ -25,9 +25,14 @@ def test_end_to_end_demo(tmp_path):
 
 
 def test_unverified_org_cannot_create_projects(world):
-    _, member = world.org(verified=False)
+    # A pending NGO drafts (#146) but cannot open the request until it is verified.
+    org, member = world.org(verified=False)
+    proj = world.p.create_project(member, title="X", brief="b" * 30, deliverable_type="document")
     with pytest.raises(Forbidden):
-        world.p.create_project(member, title="X", brief="b" * 30, deliverable_type="document")
+        world.p.open_project(member, proj["id"])
+    world.p.verify_organization(world.admin_actor, org["id"], "rejected")
+    with pytest.raises(Forbidden):
+        world.p.create_project(member, title="Y", brief="b" * 30, deliverable_type="document")
 
 
 def test_minga_never_accepts_provider_api_keys(world):

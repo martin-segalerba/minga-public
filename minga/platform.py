@@ -318,6 +318,12 @@ class Platform(DocumentsMixin, ProposalsMixin, CommentsMixin, RoomMixin, InboxMi
             for r in self._mail_recipients(c, "kind='admin'", ()):
                 self._enqueue(c, r, "report_filed", data.get("entity_id"), title=label,
                               link=f"{base}/admin/reports")
+        elif action == "organization.verified":
+            # The NGO hears it is in (#146): what it drafted while pending can open now.
+            row = c.execute("SELECT name FROM organizations WHERE id=?", (entity_id,)).fetchone()
+            for r in self._mail_recipients(c, "kind='ngo_member' AND org_id=?", (entity_id,)):
+                self._enqueue(c, r, "org_verified", entity_id, title=row["name"] if row else "",
+                              link=f"{base}/ngo")
         elif action == "organization.registered":
             for r in self._mail_recipients(c, "kind='admin'", ()):
                 self._enqueue(c, r, "org_pending", entity_id, title=data.get("name", ""),
@@ -403,7 +409,8 @@ class Platform(DocumentsMixin, ProposalsMixin, CommentsMixin, RoomMixin, InboxMi
             raise Invalid("agents do not get email")
         p = self._get("principals", actor.id)
         return {"email": p["email"], "status": p["notify_email"], "events": {
-            "ngo_member": ["plan_ready", "delivery_ready", "task_escalated", "agent_question", "proposal_ready"],
+            "ngo_member": ["plan_ready", "delivery_ready", "task_escalated", "agent_question", "proposal_ready",
+                           "org_verified"],
             "volunteer": ["approval_requested", "agent_connected", "suggestion_left", "suggestion_applied",
                           "work_accepted",
                           "skill_validated"], "admin": ["org_pending", "report_filed"]}.get(p["kind"], [])}
@@ -863,6 +870,10 @@ class Platform(DocumentsMixin, ProposalsMixin, CommentsMixin, RoomMixin, InboxMi
             raise Forbidden("this code is no longer valid; ask for a new one")
         ok = security.hmac.compare_digest(security.sha256(f"signup:{p['id']}:{(code or '').strip()}"),
                                           p["notify_code_hash"])
+        # The code proves the mailbox, as a login link would: the person goes in
+        # straight away instead of typing mail and password again (#146).
+        token, csrf = security.new_token("web"), security.new_token("csrf")
+        expires = _iso(self.clock() + timedelta(hours=WEB_SESSION_HOURS))
         with self.db.tx() as c:
             if not ok:
                 c.execute("UPDATE principals SET notify_code_attempts=notify_code_attempts+1 WHERE id=?", (p["id"],))
@@ -870,13 +881,19 @@ class Platform(DocumentsMixin, ProposalsMixin, CommentsMixin, RoomMixin, InboxMi
                 c.execute("UPDATE principals SET signup_state=NULL, email_confirmed_at=?, notify_email='on', "
                           "notify_code_hash=NULL WHERE id=?", (self.now(), p["id"]))
                 self._audit(c, "self", "signup.confirmed", "principal", p["id"], {"kind": p["kind"]})
+                c.execute("INSERT INTO web_sessions(token_hash,principal_id,csrf,created_at,expires_at) "
+                          "VALUES (?,?,?,?,?)", (security.hash_token(token), p["id"], csrf, self.now(), expires))
+                self._audit(c, f"{p['kind']}:{p['id']}",
+                            "volunteer.web_login" if p["kind"] == "volunteer" else "member.web_login",
+                            "principal", p["id"], {"second_factor": None, "via": "signup"})
                 if p["kind"] == "ngo_member" and p["org_id"]:
                     org = c.execute("SELECT name, country FROM organizations WHERE id=?", (p["org_id"],)).fetchone()
                     self._audit(c, "self", "organization.registered", "organization", p["org_id"],
                                 {"name": org["name"], "country": org["country"], "via": "web"})
         if not ok:
             raise Forbidden("wrong code")
-        return {"login": p["email"], "kind": p["kind"], "path": "/approve" if p["kind"] == "volunteer" else "/ngo"}
+        return {"login": p["email"], "kind": p["kind"], "path": "/approve" if p["kind"] == "volunteer" else "/ngo",
+                "session": {"token": token, "csrf": csrf, "expires_at": expires}}
 
     def resend_signup_code(self, signup_id: str) -> dict:
         p = self.db.conn.execute("SELECT * FROM principals WHERE id=?", (signup_id or "",)).fetchone()
@@ -1281,7 +1298,8 @@ class Platform(DocumentsMixin, ProposalsMixin, CommentsMixin, RoomMixin, InboxMi
         living document, with `sections` as its first sections."""
         self._require(actor, "ngo_member")
         org = self._get("organizations", actor.org_id)
-        if org["status"] != "verified":
+        # A pending NGO drafts its first request while we verify it (#146); it opens once verified.
+        if org["status"] not in ("verified", "pending"):
             raise Forbidden("organization is not verified yet")
         if sensitivity not in {"public", "internal", "personal_data"}:
             raise Invalid("sensitivity must be public, internal or personal_data")
@@ -1336,7 +1354,7 @@ class Platform(DocumentsMixin, ProposalsMixin, CommentsMixin, RoomMixin, InboxMi
         secret = view.get("webhook_secret")
         with self.db.tx() as c:
             self._audit(c, actor.label, "project.from_template", "project", view["id"], {"template": template_id})
-        if open_now:
+        if open_now and self.organization_status(actor.org_id) == "verified":
             view = self.open_project(actor, view["id"], mode="manual", tasks=t["plan"])
         if secret:
             view["webhook_secret"] = secret
@@ -1503,6 +1521,8 @@ class Platform(DocumentsMixin, ProposalsMixin, CommentsMixin, RoomMixin, InboxMi
         p = self._project_for_member(actor, project_id)
         if p["status"] != "draft":
             raise Conflict(f"project is {p['status']}, expected draft")
+        if self._get("organizations", p["org_id"])["status"] != "verified":
+            raise Forbidden("organization is not verified yet")
         with self.db.tx() as c:
             if mode == "planner":
                 self._insert_task(c, project_id=project_id, kind="plan",

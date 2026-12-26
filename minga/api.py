@@ -791,7 +791,7 @@ def create_app(platform: Platform, rate_per_minute: int = 240, cookie_secure: bo
     from .landing import register_landing
     register_landing(app)
     from .signup_web import register_signup
-    register_signup(app, P, trust_proxy=trust_proxy)
+    register_signup(app, P, trust_proxy=trust_proxy, cookie_secure=cookie_secure)
 
     return app
 

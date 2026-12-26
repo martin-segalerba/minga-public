@@ -32,6 +32,9 @@ def test_api_domain_errors_are_json(platform):
     token = r.json()["token"]
     r = http.post("/projects", headers={"Authorization": f"Bearer {token}"},
                   json={"title": "Proyecto", "brief": "b" * 30, "deliverable_type": "document"})
+    # A pending NGO drafts (#146); opening is what waits for the verification.
+    assert r.status_code == 201
+    r = http.post(f"/projects/{r.json()['id']}/open", headers={"Authorization": f"Bearer {token}"}, json={})
     assert r.status_code == 403 and "not verified" in r.json()["error"]
 
 

@@ -183,6 +183,9 @@ TEMPLATES = {
     "agent_connected": ("Tu agente {title} se conectó a Minga",
                         "Tu agente {title} se conectó por primera vez. Ya puede buscar tareas y traerte borradores "
                         "para revisar.\nSi no fuiste vos, pausalo y generá un token nuevo:\n{link}"),
+    "org_verified": ("Verificamos {title} en Minga",
+                     "Ya verificamos la organización \"{title}\". Los pedidos que armaste los podés abrir para los "
+                     "voluntarios desde tu panel:\n{link}"),
     "org_pending": ("ONG nueva para verificar: {title}",
                     "Se registró la organización \"{title}\". Revisá el checklist antes de verificarla:\n{link}"),
     "report_filed": ("Nueva denuncia para revisar",

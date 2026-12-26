@@ -190,6 +190,9 @@ def test_form_errors_keep_what_was_typed(world):
 def test_unverified_org_sees_why_it_cannot_create(world):
     member = _member(world, verified=False)
     http = _browser(world, member)
+    r = http.get("/ngo/new")  # pending (#146): it drafts while we verify it
+    assert r.status_code == 200 and "Estamos verificando tu organización" in r.text and 'name="open_now"' not in r.text
+    world.p.verify_organization(world.admin_actor, member.org_id, "rejected")
     r = http.get("/ngo/new")
     assert r.status_code == 403 and "no está verificada" in r.text
 

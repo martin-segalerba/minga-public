@@ -45,7 +45,8 @@ def test_volunteer_signup_confirm_then_login_on_the_site(world):
     assert r.status_code == 403 and "Primero confirmá tu mail" in r.text
     code = _codes(world, "ana@example.org")[-1]
     r = http.post("/registro/confirmar", data={"s": signup, "code": code[:3] + " " + code[3:]})
-    assert r.status_code == 200 and "está activa" in r.text and 'href="/approve"' in r.text
+    # Straight in (#146): the volunteer lands on their first steps, no second login.
+    assert r.status_code == 200 and r.url.path == "/approve" and "Primeros pasos" in r.text
     r = http.post("/approve/login", data={"login": "ANA@example.org", "password": PASSWORD},
                   follow_redirects=False)
     assert r.status_code == 303
@@ -142,7 +143,8 @@ def test_ngo_signup_tells_admins_only_after_the_mail_is_confirmed(world):
     r = http.post("/registro/confirmar", data={"s": signup, "code": _wrong(_codes(world, "coord@red.uy")[-1])})
     assert r.status_code == 403 and "no es correcto" in r.text
     r = http.post("/registro/confirmar", data={"s": signup, "code": _codes(world, "coord@red.uy")[-1]})
-    assert r.status_code == 200 and 'href="/ngo"' in r.text
+    assert r.status_code == 200 and r.url.path == "/ngo/new" and "tu cuenta está activa" in r.text
+    assert "Estamos verificando tu organización" in r.text
     assert _events(world, "admin@minga.org") == ["org_pending"]
     org = world.p.db.conn.execute("SELECT o.* FROM organizations o JOIN principals p ON p.org_id=o.id "
                                   "WHERE p.id=?", (signup,)).fetchone()

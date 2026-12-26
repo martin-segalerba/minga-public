@@ -187,3 +187,26 @@ def test_room_picks_the_agent_that_asked(world):
     from urllib.parse import quote
     page = norma.get(f"/ngo/projects/{q['project_id']}/sala?hilo={quote(q['thread'], safe='')}").text
     assert f'<option value="{q["author_id"]}" selected>' in page
+
+
+# ------------------------------------------------------------ #146 straight in
+def test_pending_ngo_drafts_then_opens_once_verified(world):
+    from tests.test_ngo_web import _browser, _member
+    from tests.test_web_approval import _csrf
+    p = world.p
+    member = _member(world, verified=False)
+    p.db.conn.execute("UPDATE principals SET email='coord@ong.example.org', notify_email='on' WHERE id=?",
+                      (member.id,))
+    http = _browser(world, member)
+    page = http.get("/ngo/new").text
+    r = http.post("/ngo/new", data={"csrf": _csrf(page), "title": "Memoria", "brief": "Una memoria de dos páginas "
+                                    "con lo que hicimos este año.", "open_now": "1"})
+    assert r.status_code == 200
+    proj = p._one("SELECT id, status FROM projects WHERE title='Memoria'")
+    assert proj["status"] == "draft"
+    page = http.get(f"/ngo/projects/{proj['id']}").text
+    assert "Cuando verifiquemos tu organización te avisamos por mail" in page and "Pedir el plan" not in page
+    p.verify_organization(world.admin_actor, member.org_id, "verified")
+    assert p._one("SELECT COUNT(*) n FROM notifications WHERE event='org_verified' AND principal_id=?",
+                  (member.id,))["n"] == 1
+    assert "Pedir el plan" in http.get(f"/ngo/projects/{proj['id']}").text

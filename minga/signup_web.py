@@ -177,7 +177,8 @@ def legal_page(path: str) -> HTMLResponse:
     return _page(title, body)
 
 
-def register_signup(app: FastAPI, platform: Platform, *, trust_proxy: bool | str = False) -> None:
+def register_signup(app: FastAPI, platform: Platform, *, trust_proxy: bool | str = False,
+                    cookie_secure: bool = True) -> None:
     P = platform
 
     def _mail_now(response: HTMLResponse) -> HTMLResponse:
@@ -240,11 +241,14 @@ def register_signup(app: FastAPI, platform: Platform, *, trust_proxy: bool | str
             res = await run_in_threadpool(P.confirm_signup, signup, form.get("code", "").replace(" ", ""))
         except DomainError as exc:
             return confirmar_page(signup, error=_es(exc), status=403)
-        area = "voluntario" if res["kind"] == "volunteer" else "ONG"
-        body = (f'<p class="ok" role="status">Listo, tu cuenta de {area} está activa.</p>'
-                '<p>Entrá con tu mail y la contraseña que elegiste.</p>'
-                f'<p><a class="btn" href="{res["path"]}">Entrar <span aria-hidden="true">→</span></a></p>')
-        return _page("Cuenta confirmada", body)
+        # Straight in (#146): the volunteer lands on their first steps, the NGO on its first request.
+        volunteer = res["kind"] == "volunteer"
+        where = "/approve" if volunteer else "/ngo/new?bienvenida=1"
+        resp = RedirectResponse(where, status_code=303)
+        resp.set_cookie("minga_web" if volunteer else "minga_ngo", res["session"]["token"], httponly=True,
+                        samesite="strict", secure=cookie_secure, path="/approve" if volunteer else "/ngo",
+                        max_age=12 * 3600)
+        return resp
 
     @app.post("/registro/reenviar", include_in_schema=False)
     async def registro_reenviar(request: Request):
