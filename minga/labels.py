@@ -8,6 +8,16 @@ def plural(n: int, one: str, many: str) -> str:
     return one if n == 1 else many
 
 
+# What the NGO gets, in its words (#130), for the volunteer too (#138).
+FORMAT_WORDS = {"docx": "un archivo de Word", "google_doc": "un documento de Google Docs", "html": "una página web",
+                "text": "texto sin formato", "markdown": "texto con formato simple", "csv": "una planilla",
+                "json": "datos para otro sistema"}
+
+
+def formato(key: str) -> str:
+    return FORMAT_WORDS.get(str(key or "").lower(), str(key or ""))
+
+
 SKILL_LABEL = {"writing": "Redacción", "research": "Investigación", "translation": "Traducción",
                "review": "Revisión", "planning": "Planificación", "integration": "Integración"}
 

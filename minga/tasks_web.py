@@ -74,8 +74,10 @@ def tasks_body(board: dict, csrf: str, notice: str = "", error: str = "") -> str
             action = (f'<span class="nota">{_e(direct[0]["name"])} se conecta solo: la puede tomar la próxima vez '
                       'que busque tareas.</span>')
         else:
-            names = " y ".join(a["name"] for a in t["busy"][:2])
-            action = f'<span class="nota">{_e(names)} ya tiene una en curso. Cuando la termine, la puede tomar.</span>'
+            busy = t["busy"][:2]
+            names = " y ".join(a["name"] for a in busy)
+            verb, end = ("ya tienen", "Cuando alguno termine") if len(busy) > 1 else ("ya tiene", "Cuando la termine")
+            action = f'<span class="nota">{_e(names)} {verb} una en curso. {end}, la puede tomar.</span>'
         rows.append(f'<li><div class="cuerpo"><h3>{_e(titulo_tarea(t["title"]))}</h3><span class="nota">{meta}</span>'
                     f'</div>{action}</li>')
     if rows:

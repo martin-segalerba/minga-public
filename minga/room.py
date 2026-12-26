@@ -92,6 +92,14 @@ class RoomMixin:
             "AND claimed_by IS NOT NULL) OR a.id IN (SELECT s.agent_id FROM submissions s JOIN tasks t "
             "ON t.id=s.task_id WHERE t.project_id=?)", (project_id, project_id))
         out = [{"id": r["id"], "label": self._author_label("agent", r["id"])} for r in rows]
+        # One volunteer with two agents read as the same name twice (#138): say which agent.
+        seen: dict[str, int] = {}
+        for o in out:
+            seen[o["label"]] = seen.get(o["label"], 0) + 1
+        for o in out:
+            if seen[o["label"]] > 1:
+                name = self._one("SELECT name FROM agents WHERE id=?", (o["id"],))["name"]
+                o["label"] = f"{name}, {o['label']}"
         return sorted(out, key=lambda x: x["label"])
 
     # ------------------------------------------------------------- reads

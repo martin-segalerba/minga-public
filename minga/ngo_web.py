@@ -46,7 +46,7 @@ STATUS_SELLO = {"draft": ("borrador", "Sin abrir"), "planning": ("trabajando", "
                 "plan_review": ("revisar", "Te toca: el plan"), "in_progress": ("trabajando", "Agentes trabajando"),
                 "awaiting_approval": ("revisar", "Te toca: la entrega"), "approved": ("revisar", "Falta publicar"),
                 "published": ("ok", "Publicado"), "cancelled": ("cancelado", "Cancelado")}
-STEPS = ("Pedido", "Plan aprobado", "Trabajo", "Tu revisión", "Publicado")
+STEPS = ("Pedido", "Plan", "Trabajo", "Tu revisión", "Publicado")
 STEP_NOW = {"draft": 0, "planning": 1, "plan_review": 1, "in_progress": 2, "awaiting_approval": 3, "approved": 4,
             "published": 5}
 TURN = {"plan_review": ("El plan está listo para que lo revises", "#plan", "Revisar el plan"),

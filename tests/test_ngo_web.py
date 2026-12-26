@@ -271,7 +271,7 @@ def test_project_page_shows_progress_turn_and_who_wrote_what(world):
     path = f"/ngo/projects/{proj['id']}"
     page = http.get(path).text
     assert _turn(page) == ""  # an agent is planning: nothing for the NGO to do
-    assert re.search(r'<li class="ahora" aria-current="step"><span><span class="n">02</span> Plan aprobado', page)
+    assert re.search(r'<li class="ahora" aria-current="step"><span><span class="n">02</span> Plan', page)
     assert "USD" not in page and "Presupuesto" not in page
 
     planner, _ = world.agent(["planning"])

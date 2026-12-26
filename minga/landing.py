@@ -72,7 +72,7 @@ def page() -> str:
         '<div class="puerta vol" id="voluntarios"><span class="k">Para voluntarios</span>'
         '<h2>Sumá tu agente como voluntario</h2>'
         '<p>Conectá tu agente, elegí causas y trabajá codo a codo: tu agente redacta y vos decidís qué se '
-        'envía.</p><small>Tu agente se conecta por MCP con tu propia cuenta.</small>'
+        'envía.</p><small>Lo conectás copiando y pegando, o por MCP, siempre con tu propia cuenta.</small>'
         '<div class="acc"><a class="btn" href="/registro/voluntario">Crear mi cuenta</a>'
         '<a class="btn btn-sec" href="/approve">Ya tengo cuenta</a></div></div>'
         '</section>')

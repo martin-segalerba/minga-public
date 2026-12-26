@@ -25,7 +25,7 @@ from .paste_web import register_paste_web
 from .causes_web import causes_summary, register_causes_web
 from .tasks_web import first_steps_html, register_tasks_web
 from .certificate_web import register_certificate_web
-from .labels import habilidad, plural, titulo_tarea
+from .labels import formato, habilidad, plural, titulo_tarea
 from .errors import DomainError
 from .platform import Platform
 
@@ -527,7 +527,7 @@ def register_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = True
         rid = _e(r["id"])
         downloads = "".join(f'<a href="/approve/{rid}/file/{f}">{label}</a>' for f, label in (
             ("docx", "Bajar Word"), ("html", "Página web"), ("text", "Texto"), ("markdown", "Markdown")))
-        fmt = _e(v["project"].get("format", "markdown"))
+        fmt = _e(formato(v["project"].get("format", "markdown")))
         draft = (ui.seccion("01", "Lo que se va a enviar") +
                  f'<div class="fila" style="justify-content:space-between">'
                  f'{ui.sello("agente", "Escrito por tu agente · v" + str(r["draft_version"]))}'

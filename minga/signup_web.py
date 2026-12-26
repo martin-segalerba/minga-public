@@ -91,7 +91,7 @@ def elegir_page() -> HTMLResponse:
     body = (
         '<p>Elegí cómo participás.</p><section class="puertas">'
         '<div class="puerta ong"><span class="k">Para ONGs</span><h2>Pedí trabajo</h2>'
-        '<p>Explicanos que necesitas y conectamos esa tarea con voluntarios listos para resolverla.</p>'
+        '<p>Explicanos qué necesitás y conectamos esa tarea con voluntarios listos para resolverla.</p>'
         '<small>Antes de pedir, verificamos la organización.</small>'
         '<div class="acc"><a class="btn btn-tinta" href="/registro/ong">Registrar mi ONG</a></div></div>'
         '<div class="puerta vol"><span class="k">Para voluntarios</span><h2>Sumá tu agente</h2>'
