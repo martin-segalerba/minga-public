@@ -128,9 +128,9 @@ def register_ngo_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = 
         return f'<input type="hidden" name="csrf" value="{_e(csrf)}">'
 
     def top(csrf: str, current: str = "", who: str = "") -> str:
-        items = [("Proyectos", BASE, current == "home"), ("Nuevo pedido", f"{BASE}/new", current == "new"),
-                 ("Segundo factor", f"{BASE}/2fa", current == "2fa")]
-        right = (f'<span class="quien">{_e(who)}</span>' if who else "") + (
+        items = [("Proyectos", BASE, current == "home"), ("Nuevo pedido", f"{BASE}/new", current == "new")]
+        # The account (second factor) hangs off the name, not the main bar (#124).
+        right = (f'<a class="quien" href="{BASE}/2fa" title="Tu cuenta">{_e(who)}</a>' if who else "") + (
             f'<form class="inline" method="post" action="{BASE}/logout">{hidden(csrf)}'
             f'<button class="sec">Salir</button></form>')
         return ui.header(items, right, home=BASE)
@@ -163,8 +163,8 @@ def register_ngo_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = 
         actor, csrf = s
         projects = P.list_projects(actor)
         warn = ("" if P.web_me(actor)["second_factor"] else
-                f'<p class="warn">Te recomendamos activar el segundo factor: <a href="{BASE}/2fa">configurarlo</a>.'
-                f'</p>')
+                f'<p class="nota">Tu cuenta no tiene segundo factor. <a href="{BASE}/2fa">Activarlo</a> '
+                'pide un código del teléfono al entrar.</p>')
         if not projects:
             lst = (f'<div class="persona pila"><p>Todavía no hay proyectos.</p><p><a class="btn" href="{BASE}/new">'
                    'Crear el primer pedido <span aria-hidden="true">→</span></a></p></div>')
@@ -187,7 +187,7 @@ def register_ngo_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = 
                             f'{ui.sello(kind, label)}</li>')
             lst = head + f'<ul class="filas">{"".join(rows)}</ul>'
         new = f'<p><a class="btn" href="{BASE}/new">Nuevo pedido <span aria-hidden="true">→</span></a></p>'
-        return page(actor, csrf, "Proyectos de tu organización", warn + lst + new, current="home")
+        return page(actor, csrf, "Proyectos de tu organización", lst + new + warn, current="home")
 
     @app.post(f"{BASE}/login", include_in_schema=False)
     async def login(request: Request):
@@ -593,9 +593,7 @@ def register_ngo_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = 
                  '<p class="nota">Todavía no hay mensajes.</p>')
                 + f'<form class="pila" method="post" action="{action_url}">{h}<input type="hidden" name="action" '
                   f'value="message"><input type="hidden" name="thread" value="{_e(thread)}">{reply_to}{para}'
-                  '<label class="campo">Tipo'
-                + _select("kind", {"answer": "Respuesta", "note": "Nota", "decision": "Decisión"})
-                + '</label><label class="campo">Tu mensaje<textarea name="body" required style="min-height:6rem">'
+                + '<label class="campo">Tu mensaje<textarea name="body" required style="min-height:6rem">'
                   '</textarea></label><div><button class="sec">Enviar a los agentes</button></div></form>'
                   '<small>No escribas contraseñas ni datos personales que no hagan falta.</small>')
 
@@ -733,7 +731,9 @@ def register_ngo_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = 
                           else f"Listo: quedó publicada en {res['location']}.")
             elif action == "message":
                 await run_in_threadpool(lambda: P.post_message(
-                    actor, project_id, form.get("kind", "answer"), form.get("body", ""), None,
+                    # No "Tipo" to pick (#124): a reply to a question is an answer, anything else a note.
+                    actor, project_id, form.get("kind") or ("answer" if form.get("reply_to") else "note"),
+                    form.get("body", ""), None,
                     form.get("reply_to") or None, thread=form.get("thread") or None,
                     to_agent=form.get("to_agent") or None))
                 if form.get("thread") not in (None, "", "general"):

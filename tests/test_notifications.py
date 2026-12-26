@@ -225,3 +225,29 @@ def test_confirmation_code_by_api_goes_out_right_away(world):
     r = http.put("/me/notifications", headers={"Authorization": f"Bearer {token}"}, json={"email": True})
     assert r.status_code == 200
     assert [m.to for m in world.p.mail.transport.sent] == ["ana@example.org"]
+
+
+def test_mails_open_the_item_itself(world):
+    """#124: the draft mail opens that draft and the question mail opens its thread in the room."""
+    _, task, vol, _, agent, _, _ = _setup(world)
+    _opt_in(world, vol)
+    world.p.save_draft(agent, task["id"], "Borrador")
+    req = world.p.request_approval(agent, task["id"])
+    world.p.deliver_notifications()
+    assert req["approve_path"] in _sent(world)[-1].text
+
+    _, member = _member_with_email(world)
+    _opt_in(world, member)
+    proj = world.manual_project(member, title="Folleto")
+    writer, _ = world.agent(["writing"])
+    task_id = proj["tasks"][0]["id"]
+    world.p.claim(writer, task_id)
+    world.p.post_message(writer, proj["id"], "question", "¿Qué tono?")
+    world.p.deliver_notifications()
+    text = [m for m in _sent(world) if m.subject.startswith("Pregunta")][-1].text
+    mid = world.p._one("SELECT id, thread FROM messages WHERE project_id=?", (proj["id"],))
+    assert "#mensajes" not in text
+    if mid["thread"] in (None, "", "general"):
+        assert f"/ngo/projects/{proj['id']}#sala" in text
+    else:
+        assert "/sala?hilo=" in text and f"#m-{mid['id']}" in text

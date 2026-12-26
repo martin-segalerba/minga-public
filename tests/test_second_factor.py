@@ -172,7 +172,8 @@ def test_web_pages_set_up_the_second_factor(world):
     http = _browser(world)
     assert http.post("/approve/login", data={"login": vol.id, "password": PASSWORD}).status_code == 200
     home = http.get("/approve").text
-    assert "segundo factor" in home
+    assert "segundo factor" not in home.lower()  # #124: no longer in the bar or on top of the inbox
+    assert "Activar el segundo factor" in http.get("/approve/perfil").text
     page = http.get("/approve/2fa").text
     page = http.post("/approve/2fa", data={"csrf": _csrf(page), "action": "begin"}).text
     secret = re.search(r"<pre>([A-Z2-7]+)</pre>", page).group(1)
@@ -219,4 +220,4 @@ def test_login_and_second_factor_pages_use_the_shared_forms(world):
         assert 'class="campo"' in page and 'autocomplete="one-time-code"' in page
     http.post("/approve/login", data={"login": vol.id, "password": PASSWORD})
     page = http.get("/approve/2fa").text
-    assert '<a href="/approve/2fa" aria-current=page>Segundo factor</a>' in page
+    assert '<a href="/approve/perfil" aria-current=page>Mi perfil</a>' in page  # #124: the account lives in the profile

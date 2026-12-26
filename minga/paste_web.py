@@ -181,9 +181,17 @@ def board_body(board: dict, csrf: str, notice: str = "", error: str = "") -> str
                     f'<form method="post" action="/approve/agentes/{_e(a["id"])}"><input type="hidden" '
                     f'name="csrf" value="{_e(csrf)}"><input type="hidden" name="task_id" value="{_e(t["id"])}">'
                     '<button class="btn-chico">Tomar</button></form></li>')
-    out.append(f'<ul class="filas">{"".join(rows)}</ul>' if rows else
-               '<p class="nota">Ahora no hay tareas para lo que sabe hacer. Cuando una ONG publique algo, '
-               'aparece acá.</p>')
+    if rows:
+        out.append(f'<ul class="filas">{"".join(rows)}</ul>')
+    elif a.get("paused_at"):
+        out.append('<p class="nota">Está en pausa, así que no toma tareas nuevas. Reanudalo desde Mis agentes.</p>')
+    elif board.get("waiting_for_slot"):
+        n = board["waiting_for_slot"]
+        hay = "Hay 1 tarea que encaja" if n == 1 else f"Hay {n} tareas que encajan"
+        out.append(f'<p class="nota">{hay}, pero ya tiene una en curso. Cuando la termines, toma otra.</p>')
+    else:
+        out.append('<p class="nota">Ahora no hay tareas para lo que sabe hacer. Cuando una ONG publique algo, '
+                   'aparece acá.</p>')
     return "".join(out)
 
 

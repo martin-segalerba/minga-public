@@ -137,3 +137,23 @@ def test_room_and_document_read_well(world):
     page = http.get(f"/ngo/projects/{pid}/docs/{doc}").text
     assert "Propuesta para «Qué hicimos». Pasá el mouse" in page
     assert "» en «" not in page
+
+
+def test_busy_paste_agent_says_why_it_sees_no_tasks(world):
+    """#124: an agent at its limit used to say «no hay tareas» while some fit."""
+    from minga.paste_web import board_body
+    p = world.p
+    seed(p)
+    busy = p._all("SELECT a.id, a.operator_id FROM agents a WHERE a.connection='paste' AND (SELECT COUNT(*) "
+                  "FROM tasks t WHERE t.claimed_by=a.id AND t.status='claimed') >= a.max_concurrent")
+    assert busy
+    found = False
+    for a in busy:
+        from minga.platform import Actor
+        vol = Actor(kind="volunteer", id=a["operator_id"], channel="web")
+        board = p.paste_board(vol, a["id"])
+        if board["waiting_for_slot"]:
+            found = True
+            html = board_body(board, "x")
+            assert "pero ya tiene una en curso" in html and "no hay tareas" not in html
+    assert found

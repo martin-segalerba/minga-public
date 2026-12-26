@@ -380,9 +380,8 @@ def register_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = True
     def top(actor, csrf, current: str = "") -> str:
         n = len(P.pending_approvals(actor))
         items = [(f"Para revisar{f' ({n})' if n else ''}", "/approve", current == "home"),
-                 ("Mi perfil", "/approve/perfil", current == "perfil"),
-                 ("Mis agentes", "/approve/agentes", current == "agentes"),
-                 ("Segundo factor", "/approve/2fa", current == "2fa")]
+                 ("Mi perfil", "/approve/perfil", current in ("perfil", "2fa")),
+                 ("Mis agentes", "/approve/agentes", current == "agentes")]
         who = f'<span class="quien">{_e(P.web_me(actor)["name"])}</span>'
         return ui.header(items, who + logout_form(csrf), home="/approve")
 
@@ -406,14 +405,10 @@ def register_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = True
                        f'<span class="nota">Proyecto «{_e(i["project_title"])}» · {_e(i["agent_name"])} · '
                        f'borrador v{_e(i["draft_version"])}</span></div>{ui.sello("revisar", "Te toca")}</li>'
                        for i in items) + "</ul>")
-        me = P.web_me(actor)
-        factor = ("" if me["second_factor"] else
-                  '<p class="warn">Te recomendamos activar el segundo factor: '
-                  '<a href="/approve/2fa">configurarlo</a>.</p>')
         done = ('<p class="ok" role="status">Listo: aplicaste la sugerencia en la propuesta.</p>'
                 if request.query_params.get("aplicada") else "")
         return page(actor, csrf, "Borradores para aprobar",
-                    done + factor + lst + suggestions_block(P.volunteer_suggestions(actor), csrf), current="home")
+                    done + lst + suggestions_block(P.volunteer_suggestions(actor), csrf), current="home")
 
     @app.post("/approve/sugerencias/{comment_id}", include_in_schema=False)
     async def apply_suggestion(comment_id: str, request: Request):

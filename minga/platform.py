@@ -12,6 +12,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Callable
+from urllib.parse import quote
 
 from . import notify, paste, security
 from .db import Database
@@ -243,13 +244,15 @@ class Platform(DocumentsMixin, ProposalsMixin, CommentsMixin, RoomMixin):
                 project = c.execute("SELECT id, org_id, title FROM projects WHERE id=?", (entity_id,)).fetchone()
                 event = "agent_question"
             if project:
-                self._enqueue_org(c, project, event, entity_id, f"{base}/ngo/projects/{project['id']}#mensajes")
+                self._enqueue_org(c, project, event, entity_id, self._question_link(c, project["id"], data))
         elif action == "approval.requested" and actor.startswith("agent:"):
             row = c.execute("SELECT a.operator_id, p.title FROM agents a, tasks t JOIN projects p ON p.id=t.project_id "
                             "WHERE a.id=? AND t.id=?", (actor.split(":", 1)[1], entity_id)).fetchone()
             if row:
                 for r in self._mail_recipients(c, "id=?", (row["operator_id"],)):
-                    self._enqueue(c, r, "approval_requested", entity_id, title=row["title"], link=f"{base}/approve")
+                    rid = data.get("request_id")
+                    self._enqueue(c, r, "approval_requested", entity_id, title=row["title"],
+                                  link=f"{base}/approve/{rid}" if rid else f"{base}/approve")
         elif action == "agent.connected":
             row = c.execute("SELECT operator_id, name FROM agents WHERE id=?", (entity_id,)).fetchone()
             if row:
@@ -265,6 +268,15 @@ class Platform(DocumentsMixin, ProposalsMixin, CommentsMixin, RoomMixin):
             for r in self._mail_recipients(c, "kind='admin'", ()):
                 self._enqueue(c, r, "org_pending", entity_id, title=data.get("name", ""),
                               link=f"{base}/admin/organizations/{entity_id}/verification-checklist")
+
+    def _question_link(self, c, project_id: str, data: dict) -> str:
+        """A question goes straight to its thread in the room; anything else to the project's room (#124)."""
+        base = f"{self.mail.base_url}/ngo/projects/{project_id}"
+        mid = data.get("message_id")
+        m = c.execute("SELECT thread FROM messages WHERE id=?", (mid,)).fetchone() if mid else None
+        if m and m["thread"] and m["thread"] != "general":
+            return f"{base}/sala?hilo={quote(m['thread'], safe='')}#m-{mid}"
+        return f"{base}#sala"
 
     def _mail_recipients(self, c, where: str, args: tuple) -> list:
         return c.execute(f"SELECT id, email, notify_unsub FROM principals WHERE notify_email='on' "
@@ -1054,7 +1066,15 @@ class Platform(DocumentsMixin, ProposalsMixin, CommentsMixin, RoomMixin):
         for t in open_:
             t["organization"] = self._one("SELECT o.name FROM projects p JOIN organizations o ON o.id=p.org_id "
                                           "WHERE p.id=?", (t["project_id"],))["name"]
-        return {"agent": self._get("agents", ag.id), "held": held, "available": open_}
+        agent = self._get("agents", ag.id)
+        # Tasks it would see with a free slot (#124): "no hay tareas" was wrong when the agent was only busy.
+        waiting = 0
+        if not open_ and len(held) >= agent["max_concurrent"]:
+            free = dict(agent, max_concurrent=len(held) + 1)
+            for t in self._all("SELECT * FROM tasks WHERE status='open'"):
+                _, pledge, project, org = self._ctx(ag.id, t)
+                waiting += self._eligibility(free, pledge, t, project, org) is None
+        return {"agent": agent, "held": held, "available": open_, "waiting_for_slot": waiting}
 
     def paste_claim(self, actor: Actor, agent_id: str, task_id: str) -> dict:
         return self.claim(self._paste_actor(actor, agent_id), task_id)
@@ -2242,7 +2262,8 @@ class Platform(DocumentsMixin, ProposalsMixin, CommentsMixin, RoomMixin):
                       "AND status='pending'", (self.now(), t["id"]))
             c.execute("INSERT INTO approval_requests(id,task_id,agent_id,volunteer_id,draft_version,created_at) "
                       "VALUES (?,?,?,?,?,?)", (rid, t["id"], actor.id, agent["operator_id"], d["version"], self.now()))
-            self._audit(c, actor.label, "approval.requested", "task", t["id"], {"draft_version": d["version"]})
+            self._audit(c, actor.label, "approval.requested", "task", t["id"],
+                        {"draft_version": d["version"], "request_id": rid})
         return self._approval_out(self._get("approval_requests", rid))
 
     @staticmethod
