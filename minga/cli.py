@@ -232,6 +232,7 @@ def build_parser() -> argparse.ArgumentParser:
     g.add_argument("--cmd", dest="brain_cmd", help="command for the command brain, e.g. 'instinct run --stdin'")
     g.add_argument("--max-tasks", type=int, default=5, help="stop claiming after this many tasks in one run")
     g.add_argument("--once", action="store_true")
+    g.add_argument("--task", dest="task_id", help="work on this task id only (implies --once)")
     g.add_argument("--require-sandbox", action="store_true",
                    help="refuse to start unless egress is limited to the platform and the provider")
     sb = sub.add_parser("sandbox", help="check the runner container's network egress")
@@ -307,8 +308,9 @@ def main(argv=None):
                 return 2
         client = MingaClient(os.environ["MINGA_AGENT_TOKEN"], os.environ.get("MINGA_URL"))
         runner = Runner(client, brain_from_env(args.brain, args.brain_cmd), max_tasks=args.max_tasks)
-        if args.once:
-            print(json.dumps({"task": runner.run_once(), "log": runner.log}, indent=2))
+        if args.once or args.task_id:
+            done = runner.run_once(args.task_id) if args.task_id else runner.run_once()
+            print(json.dumps({"task": done, "log": runner.log}, indent=2))
         else:
             runner.run_forever()
     elif args.cmd == "mcp":

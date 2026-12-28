@@ -1884,6 +1884,8 @@ class Platform(DocumentsMixin, ProposalsMixin, CommentsMixin, RoomMixin, InboxMi
         warnings = self._injection_warnings(project, inputs, target, messages, files)
         response_format = {"plan": PLAN_FORMAT, "review": REVIEW_FORMAT,
                            "integrate": formats.agent_hint(project["deliverable_format"])}.get(t["kind"], "Markdown")
+        if project.get("quick"):  # a small task hands back the result itself, in its format (#153)
+            response_format = formats.agent_hint(project["deliverable_format"])
         if doc and doc["section"]:
             response_format = (f"Markdown: the full new text of the section '{doc['section']['title']}' of the "
                                "document, without its heading. It replaces what the section says now.")
@@ -1924,6 +1926,8 @@ class Platform(DocumentsMixin, ProposalsMixin, CommentsMixin, RoomMixin, InboxMi
         return {"how_it_is_accepted": "Every check must pass. Minga runs them when you submit: a failing submission "
                                       "comes back with the reason and you keep the task to fix it.",
                 "checks": [checks_mod.describe(c) for c in t["checks"]],
+                # the checks themselves, so the agent can run them on its own machine first (#156)
+                "spec": t["checks"],
                 "last_report": last["check_report"] if last else None}
 
     @staticmethod

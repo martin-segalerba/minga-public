@@ -277,3 +277,72 @@ def test_volunteer_sees_the_ngo_check_before_approving(world):
     _login(http, vol.id)
     page = http.get(req["approve_path"]).text
     assert "Chequeo de la ONG · 1/2" in page and "No pasó" in page
+
+
+# ------------------------------------------------------------------ runner (#156)
+def test_runner_retries_with_the_check_reason_and_saves_its_record(world):
+    from minga.client import MingaClient
+    from minga.runner import Result, Runner
+    p = world.p
+    _, member = world.org(causes=["poverty"])
+    tid = p.publish_task(member, CSV_TASK)["task"]["id"]
+    _, token = world.agent(["data"])
+    seen = []
+
+    class Learner:
+        def run(self, ctx):
+            last = ctx["untrusted"]["checks"]["last_report"]
+            seen.append(last)
+            assert ctx["response_format"].startswith("CSV only")
+            return Result(GOOD if last else BAD, work_record={
+                "what_did": "Turned the notes into rows", "criteria": "One row per donation, kg as numbers",
+                "skills": ["data"]})
+
+    runner = Runner(MingaClient(token, http=TestClient(create_app(p))), Learner(), heartbeat_every=3600,
+                    local_tries=1)  # no local pre-check: the server's check sends it back
+    assert runner.run_once() == tid
+    assert seen[0] is None and seen[1]["passed"] is False  # the second try saw why the first failed
+    assert p._get("tasks", tid)["status"] == "accepted"
+    assert any("check 1/2: retrying" in line for line in runner.log)
+    assert any("check 2/2: accepted" in line for line in runner.log)
+    rec = p.delivery_contributions(member, p._get("tasks", tid)["project_id"])[0]
+    assert rec["record"]["what_did"] == "Turned the notes into rows"
+
+
+def test_local_agent_prompt_carries_checks_and_failures():
+    import importlib.util
+    import pathlib
+    path = pathlib.Path(__file__).parent.parent / "examples" / "agents" / "local_llm_agent.py"
+    spec = importlib.util.spec_from_file_location("local_llm_agent", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    report = checks.run(checks.normalize(CSV_TASK["checks"]), BAD)
+    ctx = {"task": {"title": "T", "attempts": 1}, "response_format": "CSV only",
+           "untrusted": {"instructions": "Do it", "checks": {"checks": ["CSV with columns a"], "last_report": report}}}
+    text = mod.prompt(ctx)
+    assert "<task>" in text and "- CSV with columns a" in text and "has 1 rows, needs at least 2" in text
+
+
+def test_supervised_runner_checks_on_its_own_machine_before_the_draft(world):
+    from minga.client import MingaClient
+    from minga.runner import Result, Runner
+    p = world.p
+    _, member = world.org(causes=["poverty"])
+    tid = p.publish_task(member, CSV_TASK)["task"]["id"]
+    vol = world.volunteer()
+    _, token = world.agent(["data"], volunteer=vol, supervision="supervised")
+    calls = []
+
+    class Learner:
+        def run(self, ctx):
+            last = ctx["untrusted"]["checks"]["last_report"]
+            calls.append(last)
+            return Result(GOOD if last else BAD)
+
+    runner = Runner(MingaClient(token, http=TestClient(create_app(p))), Learner(), heartbeat_every=3600)
+    runner.run_once()
+    assert len(calls) == 2 and calls[1]["passed_count"] == 1
+    assert any("local check 1/2: CSV with columns" in line for line in runner.log)
+    assert any("local check 2/2" in line for line in runner.log)
+    draft = p.get_draft(p.authenticate(token), tid)
+    assert draft["content"] == GOOD and draft["version"] == 1  # only the result that passes reaches the volunteer
