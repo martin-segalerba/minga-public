@@ -36,6 +36,7 @@ class TasksForYouMixin:
                     "project_title": project["title"], "organization": org["name"], "cause": project["cause"],
                     "created_at": t["created_at"], "waiting_since": t.get("updated_at") or t["created_at"],
                     "stale": waiting.stale(t.get("updated_at") or t["created_at"], self.clock()),
+                    "checks": t.get("checks") or [],  # how a small task is accepted (#153)
                     "can": [], "busy": []})
                 row["can" if why is None else "busy"].append(
                     {"id": a["id"], "name": a["name"], "connection": a["connection"],

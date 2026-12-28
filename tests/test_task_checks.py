@@ -346,3 +346,39 @@ def test_supervised_runner_checks_on_its_own_machine_before_the_draft(world):
     assert any("local check 2/2" in line for line in runner.log)
     draft = p.get_draft(p.authenticate(token), tid)
     assert draft["content"] == GOOD and draft["version"] == 1  # only the result that passes reaches the volunteer
+
+
+def test_volunteer_sees_how_a_small_task_is_accepted_before_taking_it(world):
+    from tests.test_web_approval import PASSWORD, _browser, _login
+    p = world.p
+    _, member = world.org(causes=["poverty"])
+    p.publish_task(member, {**CSV_TASK, "skills": ["writing"]})
+    _, vtoken = p.register_volunteer("Voluntaria", "vol2@example.org")
+    vol = p.authenticate(vtoken)
+    pledge = p.create_pledge(vol, provider="anthropic", causes=[])
+    p.register_agent(vol, pledge_id=pledge["id"], name="copiloto", capabilities=["writing"],
+                     accept_code_of_conduct=True, supervision="supervised")
+    p.enroll_web_approval(vol, PASSWORD)
+    http = _browser(world)
+    _login(http, vol.id)
+    page = http.get("/approve/tareas").text
+    assert "Tarea chica con chequeo" in page
+    assert "Se acepta si: CSV con las columnas date, item, kg, donor" in page
+
+
+def test_runner_reports_each_step_as_it_happens(world):
+    from minga.client import MingaClient
+    from minga.runner import Result, Runner
+    p = world.p
+    _, member = world.org(causes=["poverty"])
+    tid = p.publish_task(member, CSV_TASK)["task"]["id"]
+    _, token = world.agent(["data"])
+    lines = []
+
+    class Good:
+        def run(self, ctx):
+            return Result(GOOD)
+
+    Runner(MingaClient(token, http=TestClient(create_app(p))), Good(), heartbeat_every=3600,
+           on_log=lines.append).run_once(tid)
+    assert any("local check 2/2" in x for x in lines) and any("accepted" in x for x in lines)

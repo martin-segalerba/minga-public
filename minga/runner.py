@@ -118,6 +118,18 @@ class Runner:
     done: int = 0
     log: list = field(default_factory=list)
     _supervised: bool | None = None
+    # called with each log line as it happens, so a person sees what their agent is doing
+    on_log: object = None
+
+    def __post_init__(self):
+        runner = self
+
+        class _Log(list):
+            def append(self, line):
+                super().append(line)
+                if callable(runner.on_log):
+                    runner.on_log(line)
+        self.log = _Log(self.log)
 
     @property
     def supervised(self) -> bool:
@@ -151,6 +163,8 @@ class Runner:
             except MingaError as e:
                 self.log.append(f"claim {t['id'][:8]} failed: {e.message}")
                 continue
+            self.log.append(f"claimed {t['id'][:8]}: {t['title']}"
+                            + (f" ({len(t['checks'])} checks)" if t.get("checks") else ""))
             return self._work(t["id"])
         return None
 
@@ -199,6 +213,7 @@ class Runner:
         """Run the brain. When the task has automatic checks, run them here
         first and give the brain the reasons until they pass (#156): the
         server runs the same checks and its answer is the one that counts."""
+        self.log.append(f"{task_id[:8]} agent working")
         res = self.brain.run(ctx)
         spec = ((ctx.get("untrusted") or {}).get("checks") or {}).get("spec")
         if not spec:
@@ -215,6 +230,7 @@ class Runner:
                 return res
             ctx = {**ctx, "previous_result": res.content, "local_attempt": ctx.get("local_attempt", 1) + 1,
                    "untrusted": {**ctx["untrusted"], "checks": {**ctx["untrusted"]["checks"], "last_report": report}}}
+            self.log.append(f"{task_id[:8]} agent working on the reasons")
             res = self.brain.run(ctx)
         return res
 
