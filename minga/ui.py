@@ -61,6 +61,7 @@ CSS = (
     "border-bottom:3px solid transparent}"
     f".top nav a[aria-current]{{font-weight:700;color:{TIERRA};border-color:{MAIZ}}}"
     f".quien{{font-size:14px;color:{SECUNDARIO}}}"
+    f".idioma{{font-size:14px;font-weight:600;color:{SECUNDARIO}}}"
     "main.wrap{max-width:1200px;margin:0 auto;padding:28px 20px 64px;display:flex;flex-direction:column;gap:28px}"
     "main.angosto{max-width:760px}"
     ".titulo{display:flex;flex-direction:column;gap:12px}"
@@ -281,13 +282,17 @@ def marca(href: str = "/") -> str:
     return f'<a class="marca" href="{_e(href)}">{LOGO}<span>minga</span></a>'
 
 
+# The language switch (#161): the English pages swap it for "Español".
+SWITCH = '<a class="idioma" href="?lang=en" hreflang="en" lang="en">English</a>'
+
+
 def header(nav: list[tuple[str, str, bool]] | None = None, right: str = "", home: str = "/") -> str:
     """Top bar with the woven band. nav items are (label, href, current)."""
     links = "".join(f'<a href="{_e(h)}"{" aria-current=page" if cur else ""}>{_e(t)}</a>'
                     for t, h, cur in (nav or []))
     nav_html = f'<nav aria-label="Principal">{links}</nav>' if links else '<span style="flex:1"></span>'
     return (f'<header class="top"><div class="aguayo" aria-hidden="true"></div><div class="in">'
-            f'{marca(home)}{nav_html}{right}</div></header>')
+            f'{marca(home)}{nav_html}{right}{SWITCH}</div></header>')
 
 
 SELLOS = {"borrador": "s-borrador", "trabajando": "s-trabajando", "revisar": "s-revisar", "ok": "s-ok",

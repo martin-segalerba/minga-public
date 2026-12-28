@@ -1588,7 +1588,7 @@ class Platform(DocumentsMixin, ProposalsMixin, CommentsMixin, RoomMixin, InboxMi
                 self._project_for_member(actor, t["project_id"])
             where, args = "", (task_id,)
         rows = self._all("SELECT s.id, s.agent_id, a.name AS agent_name, pr.name AS volunteer_name, s.verdict, "
-                         "s.check_report, s.created_at FROM submissions s JOIN agents a ON a.id=s.agent_id "
+                         "s.check_report, s.notes, s.created_at FROM submissions s JOIN agents a ON a.id=s.agent_id "
                          "JOIN principals pr ON pr.id=a.operator_id WHERE s.task_id=? AND s.check_report IS NOT NULL"
                          + where + " ORDER BY s.created_at DESC, s.rowid DESC", args)
         return {"task": self._task_out(t), "submissions": rows}

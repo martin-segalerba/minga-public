@@ -84,12 +84,13 @@ def _login_page(error: str = "", status: int = 200) -> HTMLResponse:
         kicker=ui.sello("agente", "Codo a codo con tu agente"))
 
 
-async def _form(request: Request) -> dict[str, str]:
+async def _form(request: Request, multi: bool = False) -> dict:
+    """The urlencoded form: the first value of each field, or every value with multi."""
     raw = await request.body()
     if len(raw) > MAX_FORM_BYTES:
         raise DomainError("form too large")
     parsed = parse_qs(raw.decode("utf-8", errors="replace"), keep_blank_values=True)
-    return {k: v[0] for k, v in parsed.items()}
+    return parsed if multi else {k: v[0] for k, v in parsed.items()}
 
 
 def client_ip(request: Request, trust_proxy: bool | str) -> str:

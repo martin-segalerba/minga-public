@@ -16,7 +16,7 @@ import unicodedata
 
 _EMAIL = re.compile(r"\b[\w.+-]+@[\w-]+(?:\.[\w-]+)+\b")
 _PLACEHOLDER_DOMAINS = {"example.com", "example.org", "example.net", "ejemplo.com", "ejemplo.org"}
-_PHONE = re.compile(r"(?<![\w.])(\+?\(?\d[\d\s().\-]{6,}\d)(?![\w])")
+_PHONE = re.compile(r"(?<![\w.])(\+?\(?\d[\d \t().\-]{6,}\d)(?![\w])")  # never across lines
 _PHONE_CONTEXT = re.compile(r"(tel[eé]?f?o?n?o?|tel\.|cel(?:ular)?|m[oó]vil|whats?app|phone|mobile|llam[aá])",
                             re.I)
 _DNI_DOTTED = re.compile(r"(?<![\d.])\d{1,2}\.\d{3}\.\d{3}(?![\d.])")
@@ -78,6 +78,13 @@ def _mask(value: str) -> str:
 
 def detect_pii(text: str) -> list[dict]:
     """Findings as {"kind", "confidence": "high"|"medium", "sample"} (sample is masked)."""
+    return [{"kind": f["kind"], "confidence": f["confidence"], "sample": _mask(f["value"])}
+            for f in pii_spans(text)]
+
+
+def pii_spans(text: str) -> list[dict]:
+    """Like detect_pii but with where each finding is and its exact text:
+    {"kind", "confidence", "start", "end", "value"}, in the order found."""
     text = text or ""
     found: list[dict] = []
     taken: list[tuple[int, int]] = []
@@ -87,7 +94,8 @@ def detect_pii(text: str) -> list[dict]:
         if any(a < span[1] and span[0] < b for a, b in taken):
             return
         taken.append(span)
-        found.append({"kind": kind, "confidence": confidence, "sample": _mask(m.group(group))})
+        found.append({"kind": kind, "confidence": confidence, "start": span[0], "end": span[1],
+                      "value": m.group(group)})
 
     for m in _EMAIL.finditer(text):
         if m.group(0).split("@", 1)[1].lower() not in _PLACEHOLDER_DOMAINS:
