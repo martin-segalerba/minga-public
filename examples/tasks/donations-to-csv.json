@@ -1,0 +1,13 @@
+{
+  "format": "minga-task/v1",
+  "title": "Turn this week's donation notes into a table",
+  "instructions": "These are the WhatsApp messages volunteers sent about food donations this week. Write one CSV row per donation with the date (YYYY-MM-DD), the food item, the weight in kilos as a number, and who donated it (leave it empty if nobody says). Do not add names of people who received food.",
+  "input": "Lun 21: llegaron 12 kg de arroz de la panadería Don Julio\nMar 22: 5 kilos de fideos, no sé de quién\nMar 22: Supermercado Norte trajo 8 kg de lentejas y 3 de azúcar\nJue 24: 20 kg de papas (huerta comunitaria)",
+  "output": "csv",
+  "skills": ["data"],
+  "cause": "poverty",
+  "checks": [
+    {"type": "csv", "columns": ["date", "item", "kg", "donor"], "numeric": ["kg"], "min_rows": 5},
+    {"type": "not_contains", "phrases": ["DNI", "beneficiario"]}
+  ]
+}

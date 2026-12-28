@@ -36,6 +36,13 @@ class MingaClient:
         return r.json()
 
     # agent protocol
+    def publish_task(self, spec: dict):
+        """An NGO member publishes one task in the open task format (#153)."""
+        return self._call("POST", "/tasks/publish", spec)
+
+    def task_checks(self, task_id: str):
+        return self._call("GET", f"/tasks/{task_id}/checks")
+
     def me(self):
         return self._call("GET", "/agent/me")
 

@@ -6,6 +6,7 @@
   agent        run the reference agent runner against a server
   mcp          run the MCP stdio bridge for an MCP-capable agent
   volunteer    review your agent's drafts; `volunteer enroll` turns on web approval
+  task         the open task format: validate a task, run its checks offline, publish it
 """
 from __future__ import annotations
 
@@ -249,6 +250,16 @@ def build_parser() -> argparse.ArgumentParser:
     vl = vs.add_parser("release")
     vl.add_argument("task_id")
     vl.add_argument("--note", default="")
+    tk = sub.add_parser("task", help="the open task format (minga-task/v1): validate, check offline, publish")
+    tks = tk.add_subparsers(dest="action", required=True)
+    tv = tks.add_parser("validate", help="check that a task file is valid")
+    tv.add_argument("file")
+    tc = tks.add_parser("check", help="run a task's checks on a result, offline; exit 1 if any fails")
+    tc.add_argument("file")
+    tc.add_argument("output", help="file with the result, or - for stdin")
+    tc.add_argument("--json", action="store_true", help="print the full report as JSON")
+    tp = tks.add_parser("publish", help="publish a task on MINGA_URL with MINGA_TOKEN (an NGO member)")
+    tp.add_argument("file")
     db = sub.add_parser("db", help="schema version and migrations of the database in MINGA_DB")
     dbs = db.add_subparsers(dest="action", required=True)
     dbs.add_parser("status")
@@ -305,6 +316,8 @@ def main(argv=None):
         serve_stdio()
     elif args.cmd == "volunteer":
         return _volunteer(args)
+    elif args.cmd == "task":
+        return _task(args)
     elif args.cmd == "db":
         return _db(args)
     elif args.cmd == "registry":
@@ -346,6 +359,37 @@ def _seed_demo(args) -> int:
     result = seed(platform)
     write_logins(args.logins_file, result.pop("logins"))
     print(json.dumps({**result, "logins_file": args.logins_file}))
+    return 0
+
+
+def _task(args) -> int:
+    from . import checks, task_format
+    try:
+        with open(args.file, encoding="utf-8") as f:
+            spec = task_format.parse(json.load(f))
+    except (OSError, ValueError) as exc:  # TaskFormatError and JSON errors are ValueErrors
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    if args.action == "validate":
+        print(f"ok: {spec['format']} · {spec['title']}")
+        for c in spec["checks"]:
+            print(f"  - {checks.describe(c)}")
+        return 0
+    if args.action == "check":
+        text = sys.stdin.read() if args.output == "-" else open(args.output, encoding="utf-8").read()
+        report = checks.run(spec["checks"], text)
+        if args.json:
+            print(json.dumps(report, indent=2, ensure_ascii=False))
+        else:
+            for r in report["results"]:
+                print(f"{'PASS' if r['passed'] else 'FAIL'}  {r['check']} — {r['detail']}")
+            print(f"{report['passed_count']}/{report['total']} checks passed"
+                  + (": accepted" if report["passed"] else ": not accepted"))
+        return 0 if report["passed"] else 1
+    from .client import MingaClient
+    out = MingaClient(os.environ["MINGA_TOKEN"], os.environ.get("MINGA_URL")).publish_task(spec)
+    print(json.dumps({"task_id": out["task"]["id"], "project_id": out["project"]["id"],
+                      "checks": [c["describe"] for c in out["task"]["checks"]]}, indent=2, ensure_ascii=False))
     return 0
 
 

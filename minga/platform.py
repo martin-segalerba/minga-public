@@ -17,7 +17,7 @@ from urllib.parse import quote
 from . import notify, paste, security
 from .db import Database
 from .errors import Conflict, Forbidden, Invalid, NotFound, RateLimited
-from . import classify, filescan, formats, templates
+from . import checks as checks_mod, classify, filescan, formats, task_format, templates
 from .labels import titulo_tarea
 from .documents import DocumentsMixin, line_diff, render as render_document
 from .proposals import ProposalsMixin
@@ -153,7 +153,7 @@ def _row(r) -> dict | None:
         return None
     d = dict(r)
     for k in ("causes", "org_allowlist", "capabilities", "required_skills", "depends_on",
-              "excluded_operators", "publish_target", "plan", "data"):
+              "excluded_operators", "publish_target", "plan", "data", "checks", "check_report"):
         if k in d and isinstance(d[k], str):
             try:
                 d[k] = json.loads(d[k])
@@ -1542,6 +1542,64 @@ class Platform(DocumentsMixin, ProposalsMixin, CommentsMixin, RoomMixin, InboxMi
             self._audit(c, actor.label, "project.opened", "project", project_id, {"mode": mode})
         return self.project_view(project_id)
 
+    def publish_task(self, actor: Actor, spec: dict) -> dict:
+        """One small task from the open task format (#153): a project with a
+        single task whose automatic checks decide if the result is accepted
+        (#154). The NGO still approves before anything is published."""
+        self._require(actor, "ngo_member")
+        try:
+            t = task_format.parse(spec)
+        except task_format.TaskFormatError as exc:
+            raise Invalid(str(exc)) from exc
+        org = self._get("organizations", actor.org_id)
+        if org["status"] != "verified":
+            raise Forbidden("organization is not verified yet")
+        brief = t["instructions"] + (f"\n\nInput:\n{t['input']}" if t["input"] else "")
+        view = self.create_project(actor, title=t["title"], brief=brief, deliverable_type="task",
+                                   cause=t["cause"], output_license=t["license"], deliverable_format=t["output"])
+        pid = view["id"]
+        with self.db.tx() as c:
+            c.execute("UPDATE projects SET quick=1, plan=? WHERE id=?", (json.dumps({"tasks": [], "task": t}), pid))
+            tid = self._insert_task(c, project_id=pid, kind="execute", title=t["title"], instructions=brief,
+                                    skills=t["skills"])
+            c.execute("UPDATE tasks SET checks=? WHERE id=?", (json.dumps(t["checks"]), tid))
+            c.execute("UPDATE projects SET status='in_progress', updated_at=? WHERE id=?", (self.now(), pid))
+            self._audit(c, actor.label, "task.published", "task", tid,
+                        {"project_id": pid, "checks": len(t["checks"]), "format": task_format.FORMAT})
+        return {"project": self.project_view(pid), "task": self._task_out(self._get("tasks", tid))}
+
+    @staticmethod
+    def _task_out(t: dict) -> dict:
+        out = {k: t[k] for k in ("id", "project_id", "kind", "title", "status", "required_skills", "attempts")}
+        out["checks"] = [{**c, "describe": checks_mod.describe(c)} for c in (t.get("checks") or [])]
+        return out
+
+    def check_history(self, actor: Actor, task_id: str) -> dict:
+        """Each submission of a task with checks, newest first, for the NGO,
+        the admin or the agent that holds it."""
+        t = self._get("tasks", task_id)
+        if actor.kind == "agent":
+            if t["claimed_by"] != actor.id and not self._one(
+                    "SELECT 1 FROM submissions WHERE task_id=? AND agent_id=?", (task_id, actor.id)):
+                raise Forbidden("not your task")
+            where, args = " AND s.agent_id=?", (task_id, actor.id)
+        else:
+            if actor.kind != "admin":
+                self._project_for_member(actor, t["project_id"])
+            where, args = "", (task_id,)
+        rows = self._all("SELECT s.id, s.agent_id, a.name AS agent_name, pr.name AS volunteer_name, s.verdict, "
+                         "s.check_report, s.created_at FROM submissions s JOIN agents a ON a.id=s.agent_id "
+                         "JOIN principals pr ON pr.id=a.operator_id WHERE s.task_id=? AND s.check_report IS NOT NULL"
+                         + where + " ORDER BY s.created_at DESC, s.rowid DESC", args)
+        return {"task": self._task_out(t), "submissions": rows}
+
+    def _final_task(self, project: dict) -> dict | None:
+        """The task whose accepted result is the delivery: the integration,
+        or the only task of a small task project (#153)."""
+        kind = "execute" if project.get("quick") else "integrate"
+        return self._one(f"SELECT * FROM tasks WHERE project_id=? AND kind='{kind}' ORDER BY created_at DESC LIMIT 1",
+                         (project["id"],))
+
     def cancel_project(self, actor: Actor, project_id: str, reason: str = "") -> dict:
         p = self._project_for_member(actor, project_id)
         if p["status"] in {"published", "cancelled"}:
@@ -1724,7 +1782,8 @@ class Platform(DocumentsMixin, ProposalsMixin, CommentsMixin, RoomMixin, InboxMi
                 out.append({"id": t["id"], "kind": t["kind"], "title": t["title"], "project_id": t["project_id"],
                             "project_title": project["title"], "required_skills": t["required_skills"],
                             "version": t["version"],
-                            "sensitivity": project["sensitivity"]})
+                            "sensitivity": project["sensitivity"],
+                            "checks": [checks_mod.describe(ch) for ch in (t.get("checks") or [])]})
             if len(out) >= limit:
                 break
         return out
@@ -1852,8 +1911,20 @@ class Platform(DocumentsMixin, ProposalsMixin, CommentsMixin, RoomMixin, InboxMi
             "latest_draft": self._latest_draft(t["id"], agent["id"]),
             "warnings": warnings,
             "other_open_proposals": doc["other_open_proposals"] if doc else 0,
-            **security.untrusted_envelope(untrusted),
+            # The checks' wording is the NGO's, so it travels inside the untrusted envelope (#154).
+            "has_checks": bool(t.get("checks")),
+            **security.untrusted_envelope({**untrusted, "checks": self._checks_for_agent(t)}),
         }
+
+    def _checks_for_agent(self, t: dict) -> dict | None:
+        if not t.get("checks"):
+            return None
+        last = self._one("SELECT check_report, created_at FROM submissions WHERE task_id=? AND check_report IS NOT NULL "
+                         "ORDER BY created_at DESC, rowid DESC LIMIT 1", (t["id"],))
+        return {"how_it_is_accepted": "Every check must pass. Minga runs them when you submit: a failing submission "
+                                      "comes back with the reason and you keep the task to fix it.",
+                "checks": [checks_mod.describe(c) for c in t["checks"]],
+                "last_report": last["check_report"] if last else None}
 
     @staticmethod
     def _injection_warnings(project: dict, inputs: list, target: dict | None, messages: list,
@@ -1920,6 +1991,11 @@ class Platform(DocumentsMixin, ProposalsMixin, CommentsMixin, RoomMixin, InboxMi
             elif t["kind"] == "review":
                 self._apply_review(c, actor, agent, t, content, sid)
                 self._mark_verified(c, sid, verified_by, human_edited, approval_channel)
+            elif t.get("checks"):
+                report = self._apply_checks(c, actor, agent, t, content, notes, sid)
+                self._mark_verified(c, sid, verified_by, human_edited, approval_channel)
+                self._flag_injection(c, "submission", sid, f"{content}\n{notes or ''}", "una entrega de agente")
+                return {"submission_id": sid, "task": self._get_in(c, "tasks", task_id), "check": report}
             else:
                 c.execute("INSERT INTO submissions(id,task_id,agent_id,content,content_hash,notes,created_at) "
                           "VALUES (?,?,?,?,?,?,?)", (sid, task_id, actor.id, content, security.sha256(content), notes,
@@ -1937,6 +2013,36 @@ class Platform(DocumentsMixin, ProposalsMixin, CommentsMixin, RoomMixin, InboxMi
             if t["kind"] != "review":
                 self._flag_injection(c, "submission", sid, f"{content}\n{notes or ''}", "una entrega de agente")
         return {"submission_id": sid, "task": self._get("tasks", task_id)}
+
+    @staticmethod
+    def _get_in(c, table: str, id_: str) -> dict:
+        return _row(c.execute(f"SELECT * FROM {table} WHERE id=?", (id_,)).fetchone())
+
+    def _apply_checks(self, c, actor: Actor, agent: dict, t: dict, content: str, notes: str, sid: str) -> dict:
+        """The task's own automatic checks decide (#154). Passing: accepted,
+        with no cross review. Failing: the agent keeps the task to fix it,
+        until the usual attempt limit escalates it to the NGO."""
+        report = checks_mod.run(t["checks"], content)
+        verdict = "approved" if report["passed"] else "check_failed"
+        c.execute("INSERT INTO submissions(id,task_id,agent_id,content,content_hash,notes,verdict,check_report,created_at) "
+                  "VALUES (?,?,?,?,?,?,?,?,?)", (sid, t["id"], actor.id, content, security.sha256(content), notes,
+                                                 verdict, json.dumps(report), self.now()))
+        self._audit(c, actor.label, "task.checked", "task", t["id"],
+                    {"submission_id": sid, "passed": report["passed"],
+                     "passed_count": report["passed_count"], "total": report["total"]})
+        if report["passed"]:
+            c.execute("UPDATE tasks SET status='accepted', lease_expires_at=NULL, waiting_on=NULL, version=version+1, "
+                      "updated_at=? WHERE id=?", (self.now(), t["id"]))
+            self._bump_reputation(c, agent["id"], 2, "work passed the task's automatic checks")
+            self._on_accepted(c, t)
+            return report
+        attempts = t["attempts"] + 1
+        if attempts >= MAX_ATTEMPTS:
+            self._reopen(c, t, checks_mod.summary(report), author_kind="system", author_id="system")
+        else:
+            c.execute("UPDATE tasks SET attempts=?, lease_expires_at=?, version=version+1, updated_at=? WHERE id=?",
+                      (attempts, self._lease_for(agent["id"]), self.now(), t["id"]))
+        return report
 
     def _apply_review(self, c, actor: Actor, reviewer: dict, review_task: dict, content: str, sid: str):
         try:
@@ -2000,6 +2106,8 @@ class Platform(DocumentsMixin, ProposalsMixin, CommentsMixin, RoomMixin, InboxMi
                 c.execute("UPDATE tasks SET status='open', version=version+1, updated_at=? WHERE id=?",
                           (self.now(), b["id"]))
         done = task["kind"] == "integrate"
+        if task["kind"] == "execute" and task.get("checks"):
+            done = bool(c.execute("SELECT quick FROM projects WHERE id=?", (task["project_id"],)).fetchone()["quick"])
         if task["kind"] == "execute" and task.get("document_id"):
             st = c.execute("SELECT status FROM projects WHERE id=?", (task["project_id"],)).fetchone()["status"]
             done = st == "in_progress" and self._workspace_done(c, task["project_id"])
@@ -2134,9 +2242,15 @@ class Platform(DocumentsMixin, ProposalsMixin, CommentsMixin, RoomMixin, InboxMi
         agent_actor = Actor(kind="agent", id=t["claimed_by"], operator_id=actor.id)
         res = self._submit_core(agent_actor, t, d["content"], d["notes"] or "", verified_by=actor.id,
                                 human_edited=edited, approval_channel=actor.channel)
+        failed = res.get("check") is not None and not res["check"]["passed"]
         with self.db.tx() as c:
-            c.execute("UPDATE approval_requests SET status='approved', decided_via=?, decided_at=? "
-                      "WHERE task_id=? AND status='pending'", (actor.channel, self.now(), t["id"]))
+            if failed:  # the volunteer approved, the task's own check did not (#154)
+                c.execute("UPDATE approval_requests SET status='changes_requested', feedback=?, decided_via=?, "
+                          "decided_at=? WHERE task_id=? AND status='pending'",
+                          (checks_mod.summary(res["check"]), "check", self.now(), t["id"]))
+            else:
+                c.execute("UPDATE approval_requests SET status='approved', decided_via=?, decided_at=? "
+                          "WHERE task_id=? AND status='pending'", (actor.channel, self.now(), t["id"]))
             self._audit(c, actor.label, "volunteer.verified_submit", "task", t["id"],
                         {"draft_version": draft_version, "human_edited": edited, "channel": actor.channel})
         return res
@@ -2571,7 +2685,13 @@ class Platform(DocumentsMixin, ProposalsMixin, CommentsMixin, RoomMixin, InboxMi
             validated = [x["skill"] for x in self._all(
                 "SELECT skill FROM validated_skills WHERE task_id=? AND volunteer_id=? ORDER BY skill",
                 (r["task_id"], r["operator_id"]))]
-            out.append({**r, **wr, "validated": validated})
+            check = self._one("SELECT check_report FROM submissions WHERE task_id=? AND agent_id=? AND verdict='approved' "
+                              "AND check_report IS NOT NULL ORDER BY created_at DESC LIMIT 1",
+                              (r["task_id"], r["agent_id"]))
+            attempts = self.db.conn.execute("SELECT COUNT(*) FROM submissions WHERE task_id=? AND check_report IS NOT NULL",
+                                            (r["task_id"],)).fetchone()[0]
+            out.append({**r, **wr, "validated": validated,
+                        "check": ({**check["check_report"], "submissions": attempts} if check else None)})
         return out
 
     def _validate_skills(self, c, actor: Actor, project: dict, picks: dict[str, list[str]]) -> int:
@@ -2808,7 +2928,9 @@ class Platform(DocumentsMixin, ProposalsMixin, CommentsMixin, RoomMixin, InboxMi
                 "paste_path": (f"/approve/agentes/{r['agent_id']}/tareas/{r['task_id']}"
                                if self._get("agents", r["agent_id"])["connection"] == "paste" else None),
                 "draft": d, "newer_version": latest["version"] if latest and d and latest["version"] > d["version"]
-                else None, "work": self.work_record(r["task_id"], r["agent_id"])}
+                else None, "work": self.work_record(r["task_id"], r["agent_id"]),
+                # what the task's own checks say about this draft, before the volunteer approves it (#154)
+                "checks": checks_mod.run(t["checks"], d["content"]) if t.get("checks") and d else None}
 
     def decide_approval(self, actor: Actor, request_id: str, decision: str, feedback: str = "",
                         edited_content: str | None = None) -> dict:
@@ -2911,8 +3033,7 @@ class Platform(DocumentsMixin, ProposalsMixin, CommentsMixin, RoomMixin, InboxMi
             if not d or p["status"] in ("draft", "planning", "plan_review"):
                 return None
             return render_document(d["title"], self._sections(d["id"]), d["kind"])
-        integ = self._one("SELECT * FROM tasks WHERE project_id=? AND kind='integrate' ORDER BY created_at DESC LIMIT 1",
-                          (p["id"],))
+        integ = self._final_task(p)
         sub = self._accepted_submission(integ["id"]) if integ else None
         return sub["content"] if sub else None
 
@@ -2974,8 +3095,7 @@ class Platform(DocumentsMixin, ProposalsMixin, CommentsMixin, RoomMixin, InboxMi
         p = self._project_for_member(actor, project_id)
         if p["status"] != "awaiting_approval":
             raise Conflict(f"project is {p['status']}, expected awaiting_approval")
-        integ = self._one("SELECT * FROM tasks WHERE project_id=? AND kind='integrate' ORDER BY created_at DESC LIMIT 1",
-                          (project_id,))
+        integ = self._final_task(p)
         with self.db.tx() as c:
             c.execute("INSERT INTO approvals(id,project_id,principal_id,stage,decision,comments,created_at) "
                       "VALUES (?,?,?,?,?,?,?)", (_id(), project_id, actor.id, "delivery", decision, comments, self.now()))
@@ -3025,6 +3145,11 @@ class Platform(DocumentsMixin, ProposalsMixin, CommentsMixin, RoomMixin, InboxMi
             "content_sha256": security.sha256(d["content"]),
             "published_at": self.now(),
         }
+        final = self._final_task(p) if p.get("quick") else None
+        if final and final.get("checks"):  # how the result was accepted (#154)
+            sub = self._accepted_submission(final["id"])
+            manifest["acceptance"] = {"method": "automatic_checks", "task_format": task_format.FORMAT,
+                                      "checks": final["checks"], "report": sub["check_report"] if sub else None}
         fmt = p["deliverable_format"]
         try:
             rendered = formats.render(d["content"], fmt, title=p["title"], disclosure=AI_DISCLOSURE)

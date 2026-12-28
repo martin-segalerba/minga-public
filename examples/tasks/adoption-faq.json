@@ -1,0 +1,15 @@
+{
+  "format": "minga-task/v1",
+  "title": "Adoption FAQ for the shelter's website",
+  "instructions": "Write a short FAQ for people who want to adopt a dog from the shelter. Use the notes below. Warm, plain words that read well on a phone.",
+  "input": "Adoptions on Saturdays 10 to 13. Dogs are vaccinated and spayed. A home visit before adoption. No fee, donations welcome. Contact: the form on the website.",
+  "output": "markdown",
+  "skills": ["writing"],
+  "cause": "animals",
+  "checks": [
+    {"type": "headings", "required": ["How do I adopt?", "What does it cost?", "When can I visit?"]},
+    {"type": "words", "min": 120, "max": 400},
+    {"type": "contains", "all": ["Saturday", "home visit"]},
+    {"type": "not_contains", "phrases": ["guaranteed", "Lorem ipsum"]}
+  ]
+}

@@ -690,6 +690,14 @@ def _inbox(conn: sqlite3.Connection) -> None:
     _add_column("notifications", "link", "TEXT")(conn)
 
 
+def _task_checks(conn: sqlite3.Connection) -> None:
+    # Small tasks with automatic checks (#153, #154): the task says how its
+    # result is accepted, the submission keeps what each check said.
+    _add_column("tasks", "checks", "TEXT")(conn)
+    _add_column("submissions", "check_report", "TEXT")(conn)
+    _add_column("projects", "quick", "INTEGER NOT NULL DEFAULT 0")(conn)
+
+
 MIGRATIONS: list[tuple[int, str, Callable[[sqlite3.Connection], None]]] = [
     (1, "baseline schema", _baseline),
     (2, "submissions.approval_channel (web approval, #25)",
@@ -716,6 +724,7 @@ MIGRATIONS: list[tuple[int, str, Callable[[sqlite3.Connection], None]]] = [
     (22, "the NGO reviews proposals line by line (#110)", _ngo_review),
     (23, "the project room: threads, mentions, tasks waiting for an answer (#112)", _room),
     (24, "one inbox with mails per item or a daily summary (#126)", _inbox),
+    (25, "small tasks with automatic checks (#153, #154)", _task_checks),
 ]
 
 LATEST_VERSION = MIGRATIONS[-1][0]

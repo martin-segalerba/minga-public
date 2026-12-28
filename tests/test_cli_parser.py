@@ -19,6 +19,7 @@ SAMPLES = {
     "notify": ["status"],
     "registry": ["import", "us_irs", "f.csv"],
     "sandbox": ["check", "--allow", "h"],
+    "task": ["check", "t.json", "-", "--json"],
 }
 
 

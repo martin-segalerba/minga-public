@@ -28,6 +28,7 @@ from .doc_web import (activity_section, documents_section, documents_side, propo
 from .labels import habilidad, titulo_tarea
 from .errors import DomainError
 from .platform import CAUSES, Platform
+from .quick_task_web import checks_section, register_quick_task_pages
 from .web import (_e, _form, _page, client_ip, login_error_es, register_mail_page, register_second_factor,
                   work_record_html)
 
@@ -89,6 +90,7 @@ TARGETS_NGO = {"filesystem": "Lo bajás desde Minga", "google_drive": "Lo subimo
                "webhook": "Lo mandamos a un sistema tuyo (webhook)"}
 TYPES = {"document": "Documento", "translation": "Traducción", "research": "Investigación",
          "dataset": "Datos", "code": "Código", "campaign": "Campaña", "other": "Otro"}
+TYPE_LABEL = {**TYPES, "task": "Tarea chica con chequeo"}
 SENSITIVITY = {"public": "Público", "internal": "Interno de la ONG", "personal_data": "Con datos personales"}
 TARGETS = {"filesystem": "Descarga privada desde Minga", "webhook": "Enviarlo a una URL de la ONG (webhook)",
            "google_drive": "Subirlo a una carpeta de Google Drive"}
@@ -168,6 +170,8 @@ def register_ngo_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = 
 
     register_doc_pages(app, P, base=BASE, session=session, page=page, hidden=hidden, login_page=_login_page,
                        expired=expired, rejected=rejected)
+    register_quick_task_pages(app, P, base=BASE, session=session, page=page, hidden=hidden, login_page=_login_page,
+                              expired=expired, rejected=rejected, causes=CAUSES)
 
     @app.get(BASE, include_in_schema=False)
     def home(request: Request):
@@ -204,7 +208,8 @@ def register_ngo_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = 
                             f'</a></h3><span class="nota">{_e(text)}</span></div>'
                             f'{ui.sello(kind, label)}</li>')
             lst = head + f'<ul class="filas">{"".join(rows)}</ul>'
-        new = f'<p><a class="btn" href="{BASE}/new">Nuevo pedido <span aria-hidden="true">→</span></a></p>'
+        new = (f'<div class="fila"><a class="btn" href="{BASE}/new">Nuevo pedido <span aria-hidden="true">→</span></a>'
+               f'<a class="btn btn-sec" href="{BASE}/tarea">Tarea chica con chequeo</a></div>')
         done = ('<p class="ok" role="status">Listo: le mandamos tu respuesta al agente.</p>'
                 if request.query_params.get("respondido") else "")
         return page(actor, csrf, "Proyectos de tu organización", done + lst + new + warn, current="home")
@@ -265,7 +270,9 @@ def register_ngo_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = 
             links = "".join(f'<a class="btn btn-sec btn-chico" href="{BASE}/new?template={_e(k)}">{_e(t["name"])}</a>'
                             for k, t in templates.TEMPLATES.items())
             picker = (f'<div class="pila"><p class="nota">¿Es algo de esto? Empezá con las preguntas armadas.</p>'
-                      f'<div class="fila">{links}</div></div>')
+                      f'<div class="fila">{links}</div><p class="nota">¿Es algo chico que se puede comprobar solo, '
+                      f'como pasar notas a una tabla? <a href="{BASE}/tarea">Publicá una tarea chica con su '
+                      'chequeo</a>.</p></div>')
             open_label = "Que un agente arme el plan ya"
 
         def field(label: str, control: str, hint: str = "") -> str:
@@ -447,6 +454,10 @@ def register_ngo_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = 
         props = proposals_section(P, actor, p, BASE)
         if props:
             main.append(ui.seccion(f"{next(n):02d}", "Propuestas", id_="propuestas") + props)
+        if p.get("quick"):
+            chk = checks_section(P, actor, p, when)
+            if chk:
+                main.append(ui.seccion(f"{next(n):02d}", "Cómo se acepta", id_="chequeo") + chk)
         main.append(ui.seccion(f"{next(n):02d}", "Sala", id_="sala") + room_summary(room, pid, action_url, h))
         activity, n_events = activity_section(P, actor, p)
         if activity:
@@ -473,7 +484,7 @@ def register_ngo_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = 
                       '<input name="reason" aria-label="Motivo" placeholder="Motivo (opcional)">'
                       '<button class="peligro">Cancelar el proyecto</button></form></details>')
         side = [ui.seccion("·", "Pedido", small=True) +
-                ui.dato("Tipo", TYPES.get(p.get("deliverable_type"), p.get("deliverable_type") or "")) +
+                ui.dato("Tipo", TYPE_LABEL.get(p.get("deliverable_type"), p.get("deliverable_type") or "")) +
                 ui.dato("Lo recibís", FORMAT_NGO.get(p["deliverable_format"], p["deliverable_format"])) +
                 ui.dato("Dónde", TARGETS_NGO.get(target, target)) +
                 f'<details><summary>Lo que pidieron</summary><pre>{_e(p["brief"])}</pre></details>' + cancel]
@@ -520,8 +531,11 @@ def register_ngo_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = 
         pid = _e(p["id"])
         links = "".join(f'<a class="btn btn-sec btn-chico" href="{BASE}/projects/{pid}/file/{f}">'
                         f'{_e(FORMAT_LABEL[f])}</a>' for f in REVIEW_FORMATS)
-        out = ['<p>La hicieron agentes de voluntarios y cada voluntario la revisó antes de enviarla. Bajala para '
-               'revisarla en el formato que te quede cómodo.</p>',
+        made = ('<p>La hizo el agente de un voluntario y pasó todos los chequeos de la tarea. Bajala para '
+                'revisarla en el formato que te quede cómodo.</p>' if p.get("quick") else
+                '<p>La hicieron agentes de voluntarios y cada voluntario la revisó antes de enviarla. Bajala para '
+                'revisarla en el formato que te quede cómodo.</p>')
+        out = [made,
                f'<div class="fila">{links}</div>',
                f'<p><a href="{BASE}/projects/{pid}/file/final">Así la van a recibir</a></p>']
         if d["format_error"]:
@@ -668,7 +682,8 @@ def register_ngo_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = 
         s = session(request)
         if not s:
             return _login_page()
-        return project_page(*s, project_id)
+        notice = "Listo: la tarea está publicada y los agentes ya la ven." if request.query_params.get("publicada") else ""
+        return project_page(*s, project_id, notice)
 
     @app.get(f"{BASE}/projects/{{project_id}}/sala", include_in_schema=False)
     def room_page(project_id: str, request: Request, hilo: str = "general", ok: str = ""):

@@ -572,6 +572,8 @@ def register_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = True
         if r["status"] != "pending":
             state = {"approved": "Aprobado y enviado.", "changes_requested": "Le pediste cambios a tu agente.",
                      "superseded": "Hay un pedido más nuevo para esta tarea."}.get(r["status"], r["status"])
+            if r["status"] == "changes_requested" and r.get("decided_via") == "check":
+                state = "No pasó el chequeo de la ONG: tu agente lo tiene que corregir."
             kind = {"approved": "ok", "changes_requested": "trabajando"}.get(r["status"], "borrador")
             again = (f'<p><a href="{_e(v["paste_path"])}">Copiar el nuevo pedido para tu agente</a></p>'
                      if r["status"] == "changes_requested" and v.get("paste_path") else "")
@@ -614,10 +616,19 @@ def register_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = True
                        '<p class="nota">Pedile a tu agente que lo arme antes de aprobar: la ONG valida tus '
                        'habilidades a partir de él.</p>')
                     + work_record_html(v["work"], "vos", "Escrito por tu agente"))
+        check = ""
+        if v.get("checks"):  # the NGO's automatic checks on this draft (#154)
+            from .quick_task_web import report_html
+            rep_ = v["checks"]
+            verdict = ("Pasa todos los chequeos de la ONG." if rep_["passed"] else
+                       "No pasa todos los chequeos de la ONG: si lo aprobás así, vuelve a tu agente para corregir.")
+            check = (ui.seccion("·", f'Chequeo de la ONG · {rep_["passed_count"]}/{rep_["total"]}', small=True)
+                     + f'<p class="{"ok" if rep_["passed"] else "warn"}">{verdict}</p>' + report_html(rep_))
         body = (msg + intro + newer +
                 f'<div class="cols"><div class="principal"><section class="pila">{draft}</section>'
                 f'<section class="pila">{registro}</section></div>'
-                f'<aside aria-label="Tu decisión">{turn}<section class="pila">{changes}</section>'
+                f'<aside aria-label="Tu decisión">{turn}' + (f'<section class="pila">{check}</section>' if check else "")
+                + f'<section class="pila">{changes}</section>'
                 f'<section class="pila">{instructions}</section></aside></div>')
         return page(actor, csrf, "Revisar borrador", body, status, current="home", wide=True,
                     kicker=f'<div class="fila">{ui.sello("revisar", "Te toca revisar")}<span class="nota">'

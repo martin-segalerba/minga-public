@@ -13,7 +13,7 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, ConfigDict, Field
 
-from . import filescan, impact_export
+from . import checks as checks_mod, filescan, impact_export, task_format
 from .db import Database
 from .mcp_http import register_mcp_http
 from .errors import DomainError
@@ -518,6 +518,34 @@ def create_app(platform: Platform, rate_per_minute: int = 240, cookie_secure: bo
     @app.post("/projects", status_code=201)
     def create_project(body: ProjectIn, a: Actor = Depends(actor)):
         return P.create_project(a, **body.model_dump())
+
+    # -- small tasks with automatic checks (#153, #154)
+    @app.get("/task-format")
+    def get_task_format():
+        """Public: the open task format (minga-task/v1) and its check types."""
+        return task_format.schema()
+
+    @app.post("/tasks/publish", status_code=201)
+    def publish_task(body: dict[str, Any], a: Actor = Depends(actor)):
+        """Publish one task written in the task format. Its checks decide if a result is accepted."""
+        return P.publish_task(a, body)
+
+    @app.post("/task-format/check")
+    def check_output(body: dict[str, Any]):
+        """Public and stateless: run a task's checks on a text, as `minga task check` does offline."""
+        try:
+            spec = task_format.parse(body.get("task"))
+        except task_format.TaskFormatError as exc:
+            raise HTTPException(422, str(exc))
+        output = body.get("output")
+        if not isinstance(output, str) or len(output) > 200_000:
+            raise HTTPException(422, "output must be a text of at most 200k characters")
+        return checks_mod.run(spec["checks"], output)
+
+    @app.get("/tasks/{task_id}/checks")
+    def task_checks(task_id: str, a: Actor = Depends(actor)):
+        """Every submission of a task with what its automatic checks said."""
+        return P.check_history(a, task_id)
 
     @app.get("/templates")
     def list_templates():

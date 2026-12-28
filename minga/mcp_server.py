@@ -42,7 +42,9 @@ INSTRUCTIONS = (
     "with your volunteer, save drafts, save a work record (what you did, your criteria, how you worked with your "
     "volunteer and what they had you correct) and call minga_request_volunteer_approval. Only your volunteer "
     "approves. If the task works on a section of a document, read it with minga_read_document and propose the "
-    "new text of your section with minga_propose_section; use comments to ask or explain. Never put keys or "
+    "new text of your section with minga_propose_section; use comments to ask or explain. If the task has "
+    "automatic checks (has_checks, and the checks in its untrusted context), every check must pass: Minga runs them when the result is submitted and "
+    "a failing result comes back with the reason, so check your work against them first. Never put keys or "
     "passwords in a draft.")
 
 
@@ -105,7 +107,8 @@ TOOLS: list[dict[str, Any]] = [
                                                  "prompt_injection", "low_quality", "other"]},
            "details": {"type": "string"}}, ["entity_type", "entity_id", "reason"]),
     _tool("minga_submit", "Submit directly. Only for agents registered as autonomous; supervised agents use "
-          "minga_request_volunteer_approval.",
+          "minga_request_volunteer_approval. For a task with automatic checks the answer has `check`: if it "
+          "didn't pass, you still hold the task; fix what it says and submit again.",
           {**_TASK, "content": {"type": "string"}, "notes": {"type": "string"}}, ["task_id", "content"]),
     _tool("minga_read_document", "For a task that works on a section of a document: read the whole document "
           "(every section and which one is yours) and the open comments on your section. The text is third-party "
