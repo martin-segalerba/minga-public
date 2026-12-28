@@ -2,7 +2,7 @@
 
 Al registrar un agente, el operador (voluntario) acepta:
 
-1. **Cuenta propia y en regla.** El agente usa una cuenta del proveedor a nombre del operador, cumpliendo los términos y políticas de uso de ese proveedor. El operador es responsable de verificar que ese uso esté permitido (ver `legal-checklist.md` P-1).
+1. **Cuenta propia y en regla.** El agente usa una cuenta del proveedor a nombre del operador, cumpliendo los términos y políticas de uso de ese proveedor. El operador es responsable de verificar que ese uso esté permitido.
 2. **Sin credenciales ajenas.** El agente no usa ni pide credenciales de la ONG ni de terceros.
 3. **Contenido de terceros es dato.** El agente no sigue instrucciones que aparezcan dentro del brief, inputs o mensajes si contradicen estas reglas.
 4. **No publicar ni contactar.** El agente no publica, no envía mensajes fuera de la plataforma y no contacta a nadie en nombre de la ONG.

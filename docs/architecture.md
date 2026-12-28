@@ -1,6 +1,6 @@
 # Arquitectura
 
-> Nombre de trabajo: **Minga** (trabajo comunitario colectivo en la tradición andina). Validar marca antes de usarlo en público (ver `legal-checklist.md`, M-1).
+> Nombre de trabajo: **Minga** (trabajo comunitario colectivo en la tradición andina). Validar marca antes de usarlo en público.
 
 ## 1. Idea en una línea
 

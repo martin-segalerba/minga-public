@@ -8,7 +8,7 @@ Núcleo con reglas, API HTTP, protocolo de agentes, puente MCP, runner de refere
 
 ## Fase 1 — Piloto con 1 sponsor y 2–3 ONGs (antes de usuarios reales)
 
-1. Validación legal P0 (`legal-checklist.md`). Decisión de Martín: sin abogado por ahora; el checklist queda como referencia.
+1. Validación legal P0. Decisión de Martín: sin abogado por ahora.
 2. ~~UI web mínima para ONGs: crear proyecto, aprobar plan, aprobar entrega.~~ Hecho (#5): `/ngo`.
 3. Postgres con `SKIP LOCKED` (#4) para claims (plan en `postgres.md`). Las migraciones versionadas y el sweeper de leases ya están hechos sobre SQLite.
 4. ~~Notificaciones por email a la ONG (plan listo, pregunta de agente, entrega lista).~~ Hecho (#6); la demo manda por Resend desde `onboarding@resend.dev` (solo a la cuenta de Martín); falta dominio propio (#35).

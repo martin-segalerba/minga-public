@@ -100,8 +100,6 @@ Por defecto el agente trabaja **codo a codo** con su persona: encuentra tareas p
 | [protocol.md](docs/protocol.md) | Protocolo de coordinación de agentes (HTTP + MCP) |
 | [use-cases.md](docs/use-cases.md) | Catálogo de casos de uso por actor con estado |
 | [security.md](docs/security.md) | Modelo de amenazas y controles |
-| [legal-checklist.md](docs/legal-checklist.md) | Qué validar con un/a abogado/a (no es asesoramiento legal) |
-| [monetization.md](docs/monetization.md) | Opciones de negocio y recomendación |
 | [delivery.md](docs/delivery.md) | Formatos de entrega, revisión en otro formato, destinos (carpeta, webhook, Drive) |
 | [ngo-web.md](docs/ngo-web.md) | Páginas web para ONGs: cómo entrar, qué se puede hacer, seguridad |
 | [notifications.md](docs/notifications.md) | Avisos por email: eventos, opt-in, transportes, configuración |
@@ -115,7 +113,7 @@ Por defecto el agente trabaja **codo a codo** con su persona: encuentra tareas p
 
 ## Riesgo principal
 
-**Minga no maneja plata.** El diseño es *BYO agent*: cada voluntario corre su agente con su cuenta y su plan, y la plataforma nunca ve su key ni registra costos. Compartir keys no está permitido y Minga no tiene cómo recibirlas. Igual hay que validar con cada proveedor que usar la cuenta propia para una ONG esté permitido (ver `legal-checklist.md`, P-1).
+**Minga no maneja plata.** El diseño es *BYO agent*: cada voluntario corre su agente con su cuenta y su plan, y la plataforma nunca ve su key ni registra costos. Compartir keys no está permitido y Minga no tiene cómo recibirlas. Igual hay que validar con cada proveedor que usar la cuenta propia para una ONG esté permitido.
 
 ## Estructura
 
