@@ -11,7 +11,7 @@ SAMPLES = {
     "init": [],
     "demo": [],
     "seed-demo": ["--logins-file", "l.txt"],
-    "agent": ["--brain", "command", "--cmd", "x", "--require-sandbox"],
+    "agent": ["--brain", "command", "--cmd", "x", "--require-sandbox", "--task", "t1"],
     "mcp": [],
     "volunteer": ["review", "t1", "--edit"],
     "db": ["status"],

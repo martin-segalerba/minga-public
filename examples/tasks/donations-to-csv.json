@@ -1,13 +1,42 @@
 {
   "format": "minga-task/v1",
   "title": "Turn this week's donation notes into a table",
-  "instructions": "These are the WhatsApp messages volunteers sent about food donations this week. Write one CSV row per donation with the date (YYYY-MM-DD), the food item, the weight in kilos as a number, and who donated it (leave it empty if nobody says). Do not add names of people who received food.",
-  "input": "Lun 21: llegaron 12 kg de arroz de la panadería Don Julio\nMar 22: 5 kilos de fideos, no sé de quién\nMar 22: Supermercado Norte trajo 8 kg de lentejas y 3 de azúcar\nJue 24: 20 kg de papas (huerta comunitaria)",
+  "instructions": "These are the WhatsApp messages volunteers sent about food donations this week (Monday 2026-12-21 to Sunday 2026-12-27). Write one CSV row per donation with the date (YYYY-MM-DD), the food item, the weight in kilos as a number, and who donated it: the shop, group or person the message names (leave it empty if nobody says). Do not add names of people who received food.",
+  "input": "Lun 21: la panadería Don Julio trajo 12 kg de arroz\nMar 22: 5 kilos de fideos, no sé de quién\nMar 22: Supermercado Norte trajo 8 kg de lentejas y 3 de azúcar\nJue 24: 20 kg de papas (huerta comunitaria)\nVie 25: Don Julio otra vez, 6 kg de harina",
   "output": "csv",
-  "skills": ["data"],
+  "skills": [
+    "writing"
+  ],
   "cause": "poverty",
   "checks": [
-    {"type": "csv", "columns": ["date", "item", "kg", "donor"], "numeric": ["kg"], "min_rows": 5},
-    {"type": "not_contains", "phrases": ["DNI", "beneficiario"]}
+    {
+      "type": "csv",
+      "columns": [
+        "date",
+        "item",
+        "kg",
+        "donor"
+      ],
+      "numeric": [
+        "kg"
+      ],
+      "min_rows": 6
+    },
+    {
+      "type": "contains",
+      "all": [
+        "Don Julio",
+        "Supermercado Norte",
+        "huerta comunitaria"
+      ],
+      "label": "Names every donor in the notes"
+    },
+    {
+      "type": "not_contains",
+      "phrases": [
+        "DNI",
+        "beneficiario"
+      ]
+    }
   ]
 }

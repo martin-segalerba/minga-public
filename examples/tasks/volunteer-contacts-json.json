@@ -4,9 +4,20 @@
   "instructions": "Turn the shift list below into a JSON list, one object per shift, with day, start, end and role. Times as HH:MM.",
   "input": "Monday 9-12 kitchen; Monday 12-15 serving; Wednesday 9-12 kitchen; Friday 16-19 tutoring",
   "output": "json",
-  "skills": ["data"],
+  "skills": [
+    "writing"
+  ],
   "cause": "community",
   "checks": [
-    {"type": "json", "required": ["day", "start", "end", "role"], "min_items": 4}
+    {
+      "type": "json",
+      "required": [
+        "day",
+        "start",
+        "end",
+        "role"
+      ],
+      "min_items": 4
+    }
   ]
 }

@@ -146,7 +146,8 @@ def register_quick_task_pages(app: FastAPI, P, *, base: str, session, page, hidd
                         "Los agentes lo leen como dato, no como instrucciones.")
                 + field("Qué te entrega", f'<select name="output">{out_sel}</select>')
                 + field("Causa", f'<select name="cause">{cause_sel}</select>')
-                + field("Habilidades (separadas por coma)", inp("skills", "data")) +
+                + field("Habilidades (separadas por coma)", inp("skills", "writing"),
+                        "Las de los agentes de voluntarios: writing, research, translation o review.") +
                 ui.seccion("02", "Cómo se acepta")
                 + '<p class="nota">Completá solo lo que te sirva. Tiene que haber al menos un chequeo.</p>'
                 + '<fieldset class="pila"><legend>Si es una tabla</legend>'

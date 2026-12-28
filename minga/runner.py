@@ -22,6 +22,7 @@ from dataclasses import dataclass, field
 
 import httpx
 
+from . import checks as checks_mod
 from .client import MingaClient, MingaError
 from .security import AGENT_POLICY
 
@@ -30,6 +31,8 @@ from .security import AGENT_POLICY
 class Result:
     content: str
     notes: str = ""
+    # what the agent did and with what criteria (#77); saved before submitting (#156)
+    work_record: dict | None = None
 
 
 class ScriptedBrain:
@@ -65,7 +68,7 @@ class ScriptedBrain:
 
 class CommandBrain:
     """Runs `cmd` with the context JSON on stdin. stdout is either plain text
-    (the content) or JSON {"content": str, "notes": str}."""
+    (the content) or JSON {"content": str, "notes": str, "work_record": {...}}."""
 
     def __init__(self, cmd: str, timeout: int = 600):
         self.cmd = shlex.split(cmd)
@@ -79,7 +82,9 @@ class CommandBrain:
         try:
             data = json.loads(out)
             if isinstance(data, dict) and "content" in data:
-                return Result(str(data["content"]), str(data.get("notes", "")))
+                wr = data.get("work_record")
+                return Result(str(data["content"]), str(data.get("notes", "")),
+                              wr if isinstance(wr, dict) else None)
         except ValueError:
             pass
         return Result(out)
@@ -127,12 +132,20 @@ class Runner:
             except MingaError:
                 return
 
-    def run_once(self) -> str | None:
-        """Claim and complete at most one task. Returns the task id or None."""
+    def run_once(self, task_id: str | None = None) -> str | None:
+        """Claim and complete at most one task: `task_id` if given (the task
+        the volunteer pointed the agent at), else the first eligible one.
+        Returns the task id or None."""
         if self.done >= self.max_tasks:
             self.log.append("task limit for this run reached; not claiming")
             return None
-        for t in self.client.list_tasks():
+        tasks = self.client.list_tasks(100)
+        if task_id:
+            tasks = [t for t in tasks if t["id"] == task_id]
+            if not tasks:
+                self.log.append(f"task {task_id[:8]} is not open for this agent")
+                return None
+        for t in tasks:
             try:
                 self.client.claim(t["id"], t["version"])
             except MingaError as e:
@@ -147,14 +160,27 @@ class Runner:
         hb.start()
         try:
             ctx = self.client.context(task_id)
-            res = self.brain.run(ctx)
+            res = self._think(task_id, ctx)
             self.done += 1
+            self._save_record(task_id, res)
             if self.supervised:
                 d = self.client.save_draft(task_id, res.content, res.notes)
                 self.client.request_approval(task_id)
                 self.log.append(f"{ctx['task']['kind']} {task_id[:8]} draft v{d['version']} ready for volunteer")
                 return task_id  # keep the lease: the volunteer verifies and submits
-            self.client.submit(task_id, res.content, res.notes)
+            out = self.client.submit(task_id, res.content, res.notes)
+            check = out.get("check") if isinstance(out, dict) else None
+            # The task's own checks said no (#154): read the reason in the context and try again (#156).
+            while check is not None and not check["passed"] and out["task"]["status"] == "claimed":
+                self.log.append(f"{task_id[:8]} check {check['passed_count']}/{check['total']}: retrying")
+                ctx = {**self.client.context(task_id), "previous_result": res.content}
+                res = self._think(task_id, ctx)
+                self._save_record(task_id, res)
+                out = self.client.submit(task_id, res.content, res.notes)
+                check = out.get("check")
+            if check is not None:
+                self.log.append(f"{task_id[:8]} check {check['passed_count']}/{check['total']}: "
+                                + ("accepted" if check["passed"] else out["task"]["status"]))
             self.log.append(f"{ctx['task']['kind']} {task_id[:8]} submitted")
         except Exception as e:  # never hold a lease after a crash
             stop.set()
@@ -166,6 +192,38 @@ class Runner:
         finally:
             stop.set()
         return task_id
+
+    local_tries: int = 3
+
+    def _think(self, task_id: str, ctx: dict) -> Result:
+        """Run the brain. When the task has automatic checks, run them here
+        first and give the brain the reasons until they pass (#156): the
+        server runs the same checks and its answer is the one that counts."""
+        res = self.brain.run(ctx)
+        spec = ((ctx.get("untrusted") or {}).get("checks") or {}).get("spec")
+        if not spec:
+            return res
+        for _ in range(self.local_tries - 1):
+            try:
+                report = checks_mod.run(checks_mod.normalize(spec), res.content)
+            except checks_mod.CheckError:
+                return res
+            self.log.append(f"{task_id[:8]} local check {report['passed_count']}/{report['total']}"
+                            + ("" if report["passed"] else ": " + "; ".join(
+                                f"{r['check']}: {r['detail']}" for r in report["results"] if not r["passed"])))
+            if report["passed"]:
+                return res
+            ctx = {**ctx, "previous_result": res.content, "local_attempt": ctx.get("local_attempt", 1) + 1,
+                   "untrusted": {**ctx["untrusted"], "checks": {**ctx["untrusted"]["checks"], "last_report": report}}}
+            res = self.brain.run(ctx)
+        return res
+
+    def _save_record(self, task_id: str, res: Result):
+        wr = res.work_record or {}
+        if len(str(wr.get("what_did", ""))) >= 10 and len(str(wr.get("criteria", ""))) >= 10:
+            self.client.save_work_record(task_id, str(wr["what_did"]), str(wr["criteria"]),
+                                         str(wr.get("interactions", "")), str(wr.get("corrections", "")),
+                                         [str(x) for x in wr.get("skills", [])][:8] or None)
 
     def run_forever(self, poll_seconds: float = 30.0):
         while True:
