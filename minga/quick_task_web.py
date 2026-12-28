@@ -106,8 +106,12 @@ def checks_section(P, actor, p: dict, when) -> str:
         head = (f'<div class="fila">{ui.sello("ok" if ok else "revisar", "Aceptado" if ok else "Rechazado")}'
                 f'<span class="nota">Intento {len(hist) - i} · {_e(s["agent_name"])} de {_e(s["volunteer_name"])} · '
                 f'{rep["passed_count"]}/{rep["total"]} chequeos · {_e(when(s["created_at"]))}</span></div>')
-        out.append(f'<div class="pila">{head}{report_html(rep)}</div>' if i == 0 else
-                   f'<details class="pila"><summary>{head}</summary>{report_html(rep)}</details>')
+        notes = ""
+        if (s.get("notes") or "").strip():
+            notes = (f'<div class="pila"><b>Lo que decidieron {_e(s["volunteer_name"])} y su agente</b>'
+                     f'<blockquote class="agente" style="white-space:pre-wrap">{_e(s["notes"].strip())}</blockquote></div>')
+        out.append(f'<div class="pila">{head}{report_html(rep)}{notes}</div>' if i == 0 else
+                   f'<details class="pila"><summary>{head}</summary>{report_html(rep)}{notes}</details>')
     return "".join(out)
 
 
@@ -134,7 +138,9 @@ def register_quick_task_pages(app: FastAPI, P, *, base: str, session, page, hidd
                           for k, t in OUTPUT_NGO.items())
         cause_sel = "".join(f'<option value="{k}"{" selected" if v.get("cause") == k else ""}>{_e(t)}</option>'
                             for k, t in {"": "Cualquier causa", **causes}.items())
-        body = (err + '<p>Para algo chico que se puede comprobar solo. Decís qué hay que hacer y cómo se acepta el '
+        body = (err + f'<p class="nota">¿Tenés la planilla que te piden y los mensajes con los datos? '
+                f'<a href="{base}/pedido">Subilos y Minga arma la tarea</a>.</p>'
+                '<p>Para algo chico que se puede comprobar solo. Decís qué hay que hacer y cómo se acepta el '
                 'resultado. Cualquier voluntario puede apuntar su agente a la tarea, Minga corre los chequeos y '
                 'queda registrado quién la hizo. Vos decidís qué se publica.</p>'
                 f'<form class="pila" method="post" action="{base}/tarea">{hidden(csrf)}'

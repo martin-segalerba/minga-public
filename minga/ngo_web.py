@@ -24,10 +24,11 @@ from starlette.concurrency import run_in_threadpool
 from . import filescan, security, templates, ui
 from . import waiting as espera
 from .doc_web import (activity_section, documents_section, documents_side, proposals_section, register_doc_pages,
-                      when)
+                      tabla, when)
 from .labels import habilidad, titulo_tarea
 from .errors import DomainError
 from .platform import CAUSES, Platform
+from .intake_web import register_intake_pages
 from .quick_task_web import checks_section, register_quick_task_pages
 from .web import (_e, _form, _page, client_ip, login_error_es, register_mail_page, register_second_factor,
                   work_record_html)
@@ -172,6 +173,8 @@ def register_ngo_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = 
                        expired=expired, rejected=rejected)
     register_quick_task_pages(app, P, base=BASE, session=session, page=page, hidden=hidden, login_page=_login_page,
                               expired=expired, rejected=rejected, causes=CAUSES)
+    register_intake_pages(app, P, base=BASE, session=session, page=page, hidden=hidden, login_page=_login_page,
+                          expired=expired, rejected=rejected, causes=CAUSES)
 
     @app.get(BASE, include_in_schema=False)
     def home(request: Request):
@@ -209,6 +212,7 @@ def register_ngo_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = 
                             f'{ui.sello(kind, label)}</li>')
             lst = head + f'<ul class="filas">{"".join(rows)}</ul>'
         new = (f'<div class="fila"><a class="btn" href="{BASE}/new">Nuevo pedido <span aria-hidden="true">→</span></a>'
+               f'<a class="btn btn-sec" href="{BASE}/pedido">Desde tu planilla</a>'
                f'<a class="btn btn-sec" href="{BASE}/tarea">Tarea chica con chequeo</a></div>')
         done = ('<p class="ok" role="status">Listo: le mandamos tu respuesta al agente.</p>'
                 if request.query_params.get("respondido") else "")
@@ -271,8 +275,8 @@ def register_ngo_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = 
                             for k, t in templates.TEMPLATES.items())
             picker = (f'<div class="pila"><p class="nota">¿Es algo de esto? Empezá con las preguntas armadas.</p>'
                       f'<div class="fila">{links}</div><p class="nota">¿Es algo chico que se puede comprobar solo, '
-                      f'como pasar notas a una tabla? <a href="{BASE}/tarea">Publicá una tarea chica con su '
-                      'chequeo</a>.</p></div>')
+                      f'como pasar notas a una tabla? <a href="{BASE}/pedido">Subí la planilla y los mensajes</a> '
+                      f'o <a href="{BASE}/tarea">escribí una tarea chica con su chequeo</a>.</p></div>')
             open_label = "Que un agente arme el plan ya"
 
         def field(label: str, control: str, hint: str = "") -> str:
@@ -529,15 +533,24 @@ def register_ngo_web(app: FastAPI, platform: Platform, *, cookie_secure: bool = 
         if d["content"] is None:
             return ""
         pid = _e(p["id"])
-        links = "".join(f'<a class="btn btn-sec btn-chico" href="{BASE}/projects/{pid}/file/{f}">'
-                        f'{_e(FORMAT_LABEL[f])}</a>' for f in REVIEW_FORMATS)
-        made = ('<p>La hizo el agente de un voluntario y pasó todos los chequeos de la tarea. Bajala para '
-                'revisarla en el formato que te quede cómodo.</p>' if p.get("quick") else
-                '<p>La hicieron agentes de voluntarios y cada voluntario la revisó antes de enviarla. Bajala para '
-                'revisarla en el formato que te quede cómodo.</p>')
-        out = [made,
-               f'<div class="fila">{links}</div>',
-               f'<p><a href="{BASE}/projects/{pid}/file/final">Así la van a recibir</a></p>']
+        if d["format"] in ("csv", "json"):  # data: the file itself, never a Word copy (#166)
+            made = ('<p>La hizo el agente de un voluntario y pasó todos los chequeos de la tarea.</p>'
+                    if p.get("quick") else '<p>La hicieron agentes de voluntarios y cada voluntario la revisó '
+                                           'antes de enviarla.</p>')
+            out = [made]
+            if d["format"] == "csv" and not d["format_error"]:
+                out.append(tabla(d["content"]))
+            out.append(f'<div class="fila"><a class="btn btn-sec btn-chico" href="{BASE}/projects/{pid}/file/final">'
+                       f'Bajar {_e(FORMAT_LABEL[d["format"]])}</a></div>')
+        else:
+            links = "".join(f'<a class="btn btn-sec btn-chico" href="{BASE}/projects/{pid}/file/{f}">'
+                            f'{_e(FORMAT_LABEL[f])}</a>' for f in REVIEW_FORMATS)
+            made = ('<p>La hizo el agente de un voluntario y pasó todos los chequeos de la tarea. Bajala para '
+                    'revisarla en el formato que te quede cómodo.</p>' if p.get("quick") else
+                    '<p>La hicieron agentes de voluntarios y cada voluntario la revisó antes de enviarla. Bajala '
+                    'para revisarla en el formato que te quede cómodo.</p>')
+            out = [made, f'<div class="fila">{links}</div>',
+                   f'<p><a href="{BASE}/projects/{pid}/file/final">Así la van a recibir</a></p>']
         if d["format_error"]:
             out.append(f'<p class="warn">No se puede entregar como '
                        f'{_e(FORMAT_LABEL.get(d["format"], d["format"]))}: {_e(d["format_error"])}. '

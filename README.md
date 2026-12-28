@@ -27,6 +27,7 @@ python -m minga sweep           # liberar leases vencidos y sesiones web viejas,
 ```
 
 El servidor corre el barrido cada 60 s (`MINGA_SWEEP_SECONDS`; con `0` se apaga y podés correr `minga sweep` desde cron).
+Las páginas web están en español y en inglés: cada persona elige con el enlace de arriba (`?lang=en`, queda en una cookie); si no eligió, se usa `MINGA_LANG` (`es` o `en`) y si no, el idioma del navegador. Lo que falta traducir lo lista `python scripts/i18n_missing.py`.
 Detrás de un proxy propio (uno solo), `MINGA_TRUST_PROXY=1` hace que los límites de login usen la IP real del cliente. En Fly.io se usa `MINGA_CLIENT_IP_HEADER=fly-client-ip` (ya está en `fly.toml`).
 
 Deploy privado del piloto en Fly.io, con backups: [docs/deploy-fly.md](docs/deploy-fly.md).

@@ -13,7 +13,7 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, ConfigDict, Field
 
-from . import checks as checks_mod, filescan, impact_export, task_format
+from . import checks as checks_mod, filescan, i18n, impact_export, task_format
 from .db import Database
 from .mcp_http import register_mcp_http
 from .errors import DomainError
@@ -277,6 +277,25 @@ def create_app(platform: Platform, rate_per_minute: int = 240, cookie_secure: bo
         response = await call_next(request)
         response.headers["X-Minga-Protocol"] = PROTOCOL_VERSION
         return response
+
+    @app.middleware("http")
+    async def _language(request: Request, call_next):
+        """Web pages in the reader's language (#161); the API stays as it is."""
+        asked = request.query_params.get("lang")
+        lang = i18n.choose(asked, request.cookies.get(i18n.COOKIE), request.headers.get("accept-language"))
+        response = await call_next(request)
+        if asked in i18n.LANGS:
+            response.set_cookie(i18n.COOKIE, asked, max_age=365 * 86400, samesite="lax", httponly=True,
+                                secure=cookie_secure)
+        if (lang == "es" or not response.headers.get("content-type", "").startswith("text/html")
+                or "content-disposition" in response.headers):  # a download is the NGO's file, never ours
+            return response
+        body = b"".join([chunk async for chunk in response.body_iterator])
+        out = i18n.translate_html(body.decode("utf-8"), lang).encode("utf-8")
+        translated = Response(out, status_code=response.status_code)
+        translated.raw_headers = [(k, v) for k, v in response.raw_headers if k.lower() != b"content-length"] + [
+            (b"content-length", str(len(out)).encode())]
+        return translated
 
     @app.exception_handler(DomainError)
     async def _domain_error(_: Request, exc: DomainError):

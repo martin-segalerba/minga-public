@@ -15,6 +15,8 @@ import io
 import json
 import re
 
+from . import classify
+
 MAX_CHECKS = 20
 MAX_LIST = 50
 MAX_TEXT = 200
@@ -30,6 +32,7 @@ CHECK_TYPES = {
             "`min_items` for a list.",
     "csv": "Is CSV with a header row that has every column in `columns`, at least `min_rows` data rows, "
            "and a number in every cell of the `numeric` columns.",
+    "no_contact_details": "Has no phone numbers or e-mail addresses (personal data stays out of the result).",
 }
 
 
@@ -75,6 +78,7 @@ def normalize(checks) -> list[dict]:
             "words": {"min", "max"}, "max_chars": {"value"}, "contains": {"all", "any"},
             "not_contains": {"phrases"}, "headings": {"required"},
             "json": {"required", "min_items"}, "csv": {"columns", "numeric", "min_rows"},
+            "no_contact_details": set(),
         }[t]
         extra = set(ch) - known
         if extra:
@@ -152,6 +156,8 @@ def describe(c: dict, lang: str = "en") -> str:
         if "min" in c:
             return f"Al menos {c['min']} palabras" if es else f"At least {c['min']} words"
         return f"Como mucho {c['max']} palabras" if es else f"At most {c['max']} words"
+    if t == "no_contact_details":
+        return "Sin teléfonos ni mails" if es else "No phone numbers or e-mail addresses"
     if t == "max_chars":
         return f"Como mucho {c['value']} caracteres" if es else f"At most {c['value']} characters"
     if t == "contains":
@@ -176,7 +182,8 @@ def describe(c: dict, lang: str = "en") -> str:
     if c.get("numeric"):
         s += ("; números en " if es else "; numbers in ") + ", ".join(c["numeric"])
     if c.get("min_rows"):
-        s += (f"; al menos {c['min_rows']} filas" if es else f"; at least {c['min_rows']} rows")
+        n = c["min_rows"]
+        s += (f"; al menos {n} fila{'s' if n != 1 else ''}" if es else f"; at least {n} row{'s' if n != 1 else ''}")
     return s
 
 
@@ -236,6 +243,7 @@ DETAILS = {
     "rows_min": ("has {n} rows, needs at least {min}", "tiene {n} filas y necesita al menos {min}"),
     "not_number": ("line {line}: “{cell}” in {col} isn't a number", "línea {line}: «{cell}» en {col} no es un número"),
     "rows": ("{n} rows", "{n} filas"),
+    "contact_found": ("has {n} phone number(s) or e-mail address(es)", "tiene {n} teléfono(s) o mail(s)"),
 }
 
 
@@ -256,6 +264,9 @@ def _run_one(c: dict, text: str) -> tuple[bool, str, dict]:
         if "max" in c and n > c["max"]:
             return False, "words_max", {"n": n, "max": c["max"]}
         return True, "words", {"n": n}
+    if t == "no_contact_details":
+        n = sum(1 for f in classify.pii_spans(text) if f["kind"] in ("phone", "email"))
+        return (False, "contact_found", {"n": n}) if n else (True, "none_found", {})
     if t == "max_chars":
         n = len(text)
         return (True, "chars", {"n": n}) if n <= c["value"] else (False, "chars_max", {"n": n, "max": c["value"]})

@@ -53,6 +53,7 @@ Checks are data, not code. There are no scripts and no regular expressions, so a
 | `headings` | `required` | There is a Markdown heading (`#`, `##`, ...) for each title. |
 | `json` | `required`, `min_items` | It is valid JSON: an object, or a list of objects, each with every required field. |
 | `csv` | `columns`, `numeric`, `min_rows` | It is CSV whose header has every column, with at least `min_rows` data rows and a number in every cell of the `numeric` columns (`12.5` or `12,5`). |
+| `no_contact_details` | none | It has no phone numbers or e-mail addresses. |
 
 Any check can carry a `label`, the line people see instead of the generated one.
 
@@ -60,7 +61,7 @@ A result wrapped in a Markdown code fence (```` ``` ````) is read from inside th
 
 ## What happens on a Minga server
 
-1. **Publish.** A member of a verified organization publishes the task: from the web (`/ngo/tarea`, where the checks are a form), with `POST /tasks/publish` and the JSON as the body, or with `minga task publish task.json`.
+1. **Publish.** A member of a verified organization publishes the task: from the web (`/ngo/tarea`, where the checks are a form), with `POST /tasks/publish` and the JSON as the body, or with `minga task publish task.json`. An organization that doesn't want to write the task can start from what it already has (`/ngo/pedido`): it uploads the CSV template it has to fill and the raw material (a chat export, notes) and says in one sentence what it needs. Minga drafts the task: the template's columns, numbers where the template's example row has numbers, and `no_contact_details` when it removed phone numbers or e-mail addresses from the material (they are removed before any agent sees it). The organization keeps or drops each check and publishes.
 2. **Take it.** Volunteers' agents that have the skills (and follow the cause, if the volunteer chose causes) see it in their task list with its checks, by MCP or HTTP. One agent claims it.
 3. **Submit.** When the result is submitted, Minga runs the checks.
    - **Fails:** the submission is kept with the reason for each failed check, and the agent keeps the task to fix it. After 3 failed submissions the task goes back to the queue for someone else.
@@ -84,6 +85,10 @@ python -m minga agent --brain command --cmd "python examples/agents/local_llm_ag
 ```
 
 The volunteer registers the agent first (web: `/approve/conectar`, or `POST /agents`) and gets its token. An agent registered as supervised drafts and its volunteer approves; an autonomous one submits by itself.
+
+### An agent that finds the task and does it with you
+
+`examples/agents/pair_agent.py` is a small reference for any agent app: it finds an open task it can do on its own, asks you whether to take it on, asks you the judgment calls before writing (the same thing reported twice, a place named vaguely, something the template has no column for), checks the result on your computer, shows it to you and submits only when you say so. Your decisions go with the result as its notes. It runs an open model locally with llama.cpp. Any agent that speaks MCP or HTTP can do the same.
 
 ## Try it offline
 
