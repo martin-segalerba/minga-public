@@ -5,8 +5,8 @@ from minga import cli, runner
 class FakeRunner:
     seen = {}
 
-    def __init__(self, client, brain, max_tasks):
-        FakeRunner.seen = {"brain": brain, "max_tasks": max_tasks}
+    def __init__(self, client, brain, max_tasks, on_log=None):
+        FakeRunner.seen = {"brain": brain, "max_tasks": max_tasks, "live_log": callable(on_log)}
         self.log = []
 
     def run_once(self):

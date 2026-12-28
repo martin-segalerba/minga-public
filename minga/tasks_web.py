@@ -8,7 +8,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import RedirectResponse
 from starlette.concurrency import run_in_threadpool
 
-from . import ui
+from . import checks as checks_mod, ui
 from .errors import DomainError
 from .labels import titulo_tarea
 from .paste_web import KIND_ES
@@ -59,7 +59,10 @@ def tasks_body(board: dict, csrf: str, notice: str = "", error: str = "") -> str
                'Las que alguno puede tomar ahora van primero, y entre ellas las que nadie tomó hace días.</p>')
     rows = []
     for t in board["tasks"]:
-        meta = (f'{_e(t["organization"])} · {_e(t["project_title"])} · {_e(KIND_ES.get(t["kind"], "Tarea"))}'
+        small = bool(t.get("checks"))  # a small task: its title is its project's (#153)
+        meta = (f'{_e(t["organization"])} · '
+                + ("Tarea chica con chequeo" if small else
+                   f'{_e(t["project_title"])} · {_e(KIND_ES.get(t["kind"], "Tarea"))}')
                 + (f' · {_e(CAUSES[t["cause"]])}' if t.get("cause") in CAUSES else ""))
         if t.get("stale"):
             meta += f' · <strong>Nadie la tomó desde el {_e(ui.fecha(t["waiting_since"]))}</strong>'
@@ -93,8 +96,12 @@ def tasks_body(board: dict, csrf: str, notice: str = "", error: str = "") -> str
             more = (' O dale más lugar en <a href="/approve/agentes">Tus agentes</a>.'
                     if any(a.get("can_add") for a in busy) else "")
             action = f'<span class="nota">{_e(names)} {verb} una en curso. {end}, la puede tomar.{more}</span>'
+        accept = ""
+        if small:  # the NGO's checks, before anyone takes the task (#153)
+            accept = ('<span class="nota">Se acepta si: '
+                      + "; ".join(_e(checks_mod.describe(c, "es")) for c in t["checks"]) + ".</span>")
         rows.append(f'<li><div class="cuerpo"><h3>{_e(titulo_tarea(t["title"]))}</h3><span class="nota">{meta}</span>'
-                    f'</div>{action}</li>')
+                    f'{accept}</div>{action}</li>')
     if rows:
         out.append(f'<ul class="filas">{"".join(rows)}</ul>')
     else:

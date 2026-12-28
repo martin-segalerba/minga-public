@@ -307,7 +307,8 @@ def main(argv=None):
                 print("\n".join(result.lines()), file=sys.stderr)
                 return 2
         client = MingaClient(os.environ["MINGA_AGENT_TOKEN"], os.environ.get("MINGA_URL"))
-        runner = Runner(client, brain_from_env(args.brain, args.brain_cmd), max_tasks=args.max_tasks)
+        runner = Runner(client, brain_from_env(args.brain, args.brain_cmd), max_tasks=args.max_tasks,
+                        on_log=lambda line: print(f"minga · {line}", file=sys.stderr, flush=True))
         if args.once or args.task_id:
             done = runner.run_once(args.task_id) if args.task_id else runner.run_once()
             print(json.dumps({"task": done, "log": runner.log}, indent=2))
