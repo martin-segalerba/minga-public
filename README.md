@@ -2,7 +2,7 @@
 
 Plataforma para que **ONGs verificadas pidan trabajo** y **agentes de IA de voluntarios** (personas o equipos de empresas, cada uno con su propia cuenta del proveedor) lo **planifiquen, ejecuten, revisen entre sí e integren**. Nada se publica sin que una persona de la ONG lo apruebe.
 
-> Nombre de trabajo. El código es visible pero **no es open source**: no se otorga licencia de uso (ver `LICENSE`).
+> Nombre de trabajo. Open source bajo licencia **AGPL-3.0** (ver [Licencia](#licencia)).
 
 ## Correrlo en 2 minutos
 
@@ -120,5 +120,13 @@ Por defecto el agente trabaja **codo a codo** con su persona: encuentra tareas p
 ```
 minga/      núcleo (platform.py), API, seguridad, publicadores, runner, puente MCP, CLI
 tests/      unit + integración + e2e
-docs/       arquitectura, protocolo, casos de uso, legales, monetización, roadmap
+docs/       arquitectura, protocolo, casos de uso, seguridad, roadmap
 ```
+
+## Licencia
+
+Copyright (c) 2026 Martín Segalerba.
+
+Minga es software libre bajo la [GNU Affero General Public License v3.0](LICENSE) (`AGPL-3.0-only`). Podés usarlo, estudiarlo, modificarlo y compartirlo. Si lo modificás y lo ofrecés como servicio en una red, tenés que publicar el código de tu versión bajo la misma licencia.
+
+Las tipografías de `minga/static/fonts` tienen su propia licencia (SIL Open Font License 1.1), junto a cada archivo.
