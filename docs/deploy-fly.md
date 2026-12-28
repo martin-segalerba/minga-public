@@ -108,7 +108,7 @@ export MINGA_PUBLISH_DIR="$DATA/published"
 export MINGA_OUTBOX_DIR="$DATA/outbox"
 export MINGA_MAIL_TRANSPORT=outbox
 export MINGA_SWEEP_SECONDS=60
-export MINGA_BASE_URL=https://minga-demo-b7zmi.sprites.app
+export MINGA_BASE_URL=https://<tu-sprite>.sprites.app
 # Clave de Resend: va solo en este archivo del Sprite (permiso 600), nunca en el repo.
 # Con resend.dev los mails solo llegan a la dirección de la cuenta de Resend.
 SECRETS=/home/sprite/minga-secrets.env
